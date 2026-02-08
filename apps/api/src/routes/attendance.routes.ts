@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { body, query } from 'express-validator';
 import dayjs from 'dayjs';
-import { prisma, paginate } from '../config/database';
+import { db, paginate } from '../config/database';
 import { validate } from '../middleware/validate';
 import { authenticate, requirePermissions, AuthRequest } from '../middleware/auth';
 import { NotFoundError, BadRequestError } from '../middleware/errorHandler';
@@ -35,38 +35,34 @@ router.get(
     const limit = parseInt(req.query.limit as string) || 20;
     const { employeeId, startDate, endDate, status } = req.query;
 
-    const where: any = {
+    const filter: any = {
       tenantId: req.user!.tenantId,
     };
 
-    if (employeeId) where.employeeId = employeeId;
-    if (status) where.status = status;
+    if (employeeId) filter.employeeId = employeeId;
+    if (status) filter.status = status;
     if (startDate || endDate) {
-      where.date = {};
-      if (startDate) where.date.gte = new Date(startDate as string);
-      if (endDate) where.date.lte = new Date(endDate as string);
+      filter.date = {};
+      if (startDate) filter.date.$gte = new Date(startDate as string);
+      if (endDate) filter.date.$lte = new Date(endDate as string);
     }
 
     const result = await paginate(
-      prisma.attendanceRecord,
-      {
-        where,
-        orderBy: { date: 'desc' },
-        include: {
-          employee: {
-            select: {
-              id: true,
-              firstName: true,
-              lastName: true,
-              employeeNumber: true,
-              department: { select: { name: true } },
-            },
-          },
-        },
-      },
+      db.AttendanceRecord,
+      filter,
       page,
       limit,
+      { date: -1 },
     );
+
+    // Populate employee data
+    if (result.data && result.data.length > 0) {
+      await db.AttendanceRecord.populate(result.data, {
+        path: 'employeeId',
+        select: 'firstName lastName employeeNumber departmentId',
+        populate: { path: 'departmentId', select: 'name' },
+      });
+    }
 
     res.json(result);
   },
@@ -91,20 +87,20 @@ router.get('/my', async (req: AuthRequest, res) => {
   const startDate = req.query.startDate as string || dayjs().startOf('month').format('YYYY-MM-DD');
   const endDate = req.query.endDate as string || dayjs().endOf('month').format('YYYY-MM-DD');
 
-  const result = await paginate(
-    prisma.attendanceRecord,
-    {
-      where: {
-        employeeId: req.user!.employeeId,
-        date: {
-          gte: new Date(startDate),
-          lte: new Date(endDate),
-        },
-      },
-      orderBy: { date: 'desc' },
+  const filter = {
+    employeeId: req.user!.employeeId,
+    date: {
+      $gte: new Date(startDate),
+      $lte: new Date(endDate),
     },
+  };
+
+  const result = await paginate(
+    db.AttendanceRecord,
+    filter,
     page,
     limit,
+    { date: -1 },
   );
 
   res.json(result);
@@ -133,11 +129,9 @@ router.post(
     const today = dayjs().format('YYYY-MM-DD');
 
     // Check existing record
-    const existing = await prisma.attendanceRecord.findFirst({
-      where: {
-        employeeId: req.user!.employeeId,
-        date: new Date(today),
-      },
+    const existing = await db.AttendanceRecord.findOne({
+      employeeId: req.user!.employeeId,
+      date: new Date(today),
     });
 
     if (existing && existing.clockIn) {
@@ -147,25 +141,24 @@ router.post(
     const now = new Date();
 
     const record = existing
-      ? await prisma.attendanceRecord.update({
-          where: { id: existing.id },
-          data: {
+      ? await db.AttendanceRecord.findByIdAndUpdate(
+          existing._id,
+          {
             clockIn: now,
             clockInLocation: req.body.location,
             source: 'WEB_PORTAL',
           },
-        })
-      : await prisma.attendanceRecord.create({
-          data: {
-            tenantId: req.user!.tenantId,
-            employeeId: req.user!.employeeId,
-            date: new Date(today),
-            clockIn: now,
-            clockInLocation: req.body.location,
-            status: 'PRESENT',
-            source: 'WEB_PORTAL',
-            notes: req.body.notes,
-          },
+          { new: true }
+        )
+      : await db.AttendanceRecord.create({
+          tenantId: req.user!.tenantId,
+          employeeId: req.user!.employeeId,
+          date: new Date(today),
+          clockIn: now,
+          clockInLocation: req.body.location,
+          status: 'PRESENT',
+          source: 'WEB_PORTAL',
+          notes: req.body.notes,
         });
 
     res.json(record);
@@ -194,11 +187,9 @@ router.post(
 
     const today = dayjs().format('YYYY-MM-DD');
 
-    const record = await prisma.attendanceRecord.findFirst({
-      where: {
-        employeeId: req.user!.employeeId,
-        date: new Date(today),
-      },
+    const record = await db.AttendanceRecord.findOne({
+      employeeId: req.user!.employeeId,
+      date: new Date(today),
     });
 
     if (!record || !record.clockIn) {
@@ -215,15 +206,16 @@ router.post(
     const totalBreak = record.totalBreak || 0;
     const netWorkHours = workHours - (totalBreak / 60);
 
-    const updated = await prisma.attendanceRecord.update({
-      where: { id: record.id },
-      data: {
+    const updated = await db.AttendanceRecord.findByIdAndUpdate(
+      record._id,
+      {
         clockOut: now,
         clockOutLocation: req.body.location,
         workHours: Math.round(netWorkHours * 100) / 100,
         notes: req.body.notes ? `${record.notes || ''}\n${req.body.notes}` : record.notes,
       },
-    });
+      { new: true }
+    );
 
     res.json(updated);
   },
@@ -253,43 +245,37 @@ router.post(
     const { employeeId, date, status, clockIn, clockOut, workHours, overtime, notes } = req.body;
 
     // Verify employee
-    const employee = await prisma.employee.findFirst({
-      where: { id: employeeId, tenantId: req.user!.tenantId, deletedAt: null },
+    const employee = await db.Employee.findOne({
+      _id: employeeId,
+      tenantId: req.user!.tenantId,
+      deletedAt: null,
     });
 
     if (!employee) {
       throw new BadRequestError('Invalid employee');
     }
 
-    const record = await prisma.attendanceRecord.upsert({
-      where: {
-        employeeId_date: {
-          employeeId,
-          date: new Date(date),
-        },
-      },
-      update: {
-        status,
-        clockIn: clockIn ? new Date(clockIn) : undefined,
-        clockOut: clockOut ? new Date(clockOut) : undefined,
-        workHours,
-        overtime,
-        notes,
-        source: 'MANUAL',
-      },
-      create: {
-        tenantId: req.user!.tenantId,
+    const record = await db.AttendanceRecord.findOneAndUpdate(
+      {
         employeeId,
         date: new Date(date),
-        status,
-        clockIn: clockIn ? new Date(clockIn) : undefined,
-        clockOut: clockOut ? new Date(clockOut) : undefined,
-        workHours,
-        overtime,
-        notes,
-        source: 'MANUAL',
       },
-    });
+      {
+        $set: {
+          tenantId: req.user!.tenantId,
+          employeeId,
+          date: new Date(date),
+          status,
+          clockIn: clockIn ? new Date(clockIn) : undefined,
+          clockOut: clockOut ? new Date(clockOut) : undefined,
+          workHours,
+          overtime,
+          notes,
+          source: 'MANUAL',
+        },
+      },
+      { upsert: true, new: true }
+    );
 
     res.json(record);
   },
@@ -314,31 +300,25 @@ router.post(
 
     for (const record of records) {
       try {
-        await prisma.attendanceRecord.upsert({
-          where: {
-            employeeId_date: {
-              employeeId: record.employeeId,
-              date: new Date(record.date),
-            },
-          },
-          update: {
-            status: record.status,
-            clockIn: record.clockIn ? new Date(record.clockIn) : undefined,
-            clockOut: record.clockOut ? new Date(record.clockOut) : undefined,
-            workHours: record.workHours,
-            source: 'MANUAL',
-          },
-          create: {
-            tenantId: req.user!.tenantId,
+        await db.AttendanceRecord.findOneAndUpdate(
+          {
             employeeId: record.employeeId,
             date: new Date(record.date),
-            status: record.status,
-            clockIn: record.clockIn ? new Date(record.clockIn) : undefined,
-            clockOut: record.clockOut ? new Date(record.clockOut) : undefined,
-            workHours: record.workHours,
-            source: 'MANUAL',
           },
-        });
+          {
+            $set: {
+              tenantId: req.user!.tenantId,
+              employeeId: record.employeeId,
+              date: new Date(record.date),
+              status: record.status,
+              clockIn: record.clockIn ? new Date(record.clockIn) : undefined,
+              clockOut: record.clockOut ? new Date(record.clockOut) : undefined,
+              workHours: record.workHours,
+              source: 'MANUAL',
+            },
+          },
+          { upsert: true, new: true }
+        );
         results.success++;
       } catch (error: any) {
         results.failed++;
@@ -368,35 +348,39 @@ router.get('/summary', requirePermissions('attendance:read'), async (req: AuthRe
   const endDate = req.query.endDate as string || dayjs().endOf('month').format('YYYY-MM-DD');
   const departmentId = req.query.departmentId as string;
 
-  const where: any = {
+  const filter: any = {
     tenantId: req.user!.tenantId,
     date: {
-      gte: new Date(startDate),
-      lte: new Date(endDate),
+      $gte: new Date(startDate),
+      $lte: new Date(endDate),
     },
   };
 
+  // If departmentId is specified, we need to find employees first
   if (departmentId) {
-    where.employee = { departmentId };
+    const employees = await db.Employee.find({ departmentId }).select('_id');
+    filter.employeeId = { $in: employees.map((e: any) => e._id) };
   }
 
-  const [totalRecords, statusCounts, avgWorkHours] = await Promise.all([
-    prisma.attendanceRecord.count({ where }),
-    prisma.attendanceRecord.groupBy({
-      by: ['status'],
-      where,
-      _count: true,
-    }),
-    prisma.attendanceRecord.aggregate({
-      where: { ...where, workHours: { not: null } },
-      _avg: { workHours: true },
-    }),
+  const [totalRecords, statusCounts, avgWorkHoursResult] = await Promise.all([
+    db.AttendanceRecord.countDocuments(filter),
+    db.AttendanceRecord.aggregate([
+      { $match: filter },
+      { $group: { _id: '$status', count: { $sum: 1 } } },
+    ]),
+    db.AttendanceRecord.aggregate([
+      { $match: { ...filter, workHours: { $ne: null } } },
+      { $group: { _id: null, avgWorkHours: { $avg: '$workHours' } } },
+    ]),
   ]);
+
+  const statusCountsMap = statusCounts.reduce((acc: any, s: any) => ({ ...acc, [s._id]: s.count }), {});
+  const avgWorkHours = avgWorkHoursResult.length > 0 ? avgWorkHoursResult[0].avgWorkHours : 0;
 
   res.json({
     totalRecords,
-    statusCounts: statusCounts.reduce((acc, s) => ({ ...acc, [s.status]: s._count }), {}),
-    avgWorkHours: avgWorkHours._avg.workHours || 0,
+    statusCounts: statusCountsMap,
+    avgWorkHours: avgWorkHours || 0,
     period: { startDate, endDate },
   });
 });

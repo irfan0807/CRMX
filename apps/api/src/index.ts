@@ -13,6 +13,7 @@ import { logger } from './utils/logger';
 import { errorHandler } from './middleware/errorHandler';
 import { requestLogger } from './middleware/requestLogger';
 import { swaggerSpec } from './config/swagger';
+import { connectDB } from './config/database';
 
 // Route imports
 import authRoutes from './routes/auth.routes';
@@ -110,9 +111,20 @@ app.use(errorHandler);
 // Start server
 const PORT = config.port;
 
-app.listen(PORT, () => {
-  logger.info(`🚀 Super CRM API running on http://localhost:${PORT}`);
-  logger.info(`📚 API Documentation: http://localhost:${PORT}/api/docs`);
-});
+const startServer = async () => {
+  try {
+    await connectDB();
+    
+    app.listen(PORT, () => {
+      logger.info(`🚀 Super CRM API running on http://localhost:${PORT}`);
+      logger.info(`📚 API Documentation: http://localhost:${PORT}/api/docs`);
+    });
+  } catch (error) {
+    logger.error('Failed to start server:', error);
+    process.exit(1);
+  }
+};
+
+startServer();
 
 export default app;

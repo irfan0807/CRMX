@@ -1,11 +1,10 @@
 import { Router } from 'express';
 import { body, query } from 'express-validator';
 import dayjs from 'dayjs';
-import { prisma, paginate } from '../config/database';
+import { db, paginate } from '../config/database';
 import { validate } from '../middleware/validate';
 import { authenticate, requirePermissions, AuthRequest } from '../middleware/auth';
 import { NotFoundError, BadRequestError } from '../middleware/errorHandler';
-import { Decimal } from '@prisma/client/runtime/library';
 
 const router = Router();
 
@@ -23,26 +22,21 @@ router.use(authenticate);
  *       - bearerAuth: []
  */
 router.get('/config', requirePermissions('payroll:read'), async (req: AuthRequest, res) => {
-  let config = await prisma.payrollConfig.findFirst({
-    where: { tenantId: req.user!.tenantId },
+  let config = await db.PayrollConfig.findOne({
+    tenantId: req.user!.tenantId,
   });
 
   if (!config) {
     // Create default config
-    config = await prisma.payrollConfig.create({
-      data: {
-        tenantId: req.user!.tenantId,
-        payFrequency: 'MONTHLY',
-        payDay: 25,
-        currency: 'USD',
-        overtimeMultiplier: new Decimal(1.5),
-        workingDaysPerWeek: 5,
-        workingHoursPerDay: new Decimal(8),
-        autoCalculateOT: true,
-        includeBonusInTax: true,
-        roundingSetting: 'NEAREST',
-        effectiveFrom: new Date(),
-      },
+    config = await db.PayrollConfig.create({
+      tenantId: req.user!.tenantId,
+      payFrequency: 'MONTHLY',
+      payDay: 25,
+      currency: 'USD',
+      overtimeMultiplier: 1.5,
+      workingDaysPerWeek: 5,
+      workingHoursPerDay: 8,
+      effectiveFrom: new Date(),
     });
   }
 
@@ -66,76 +60,24 @@ router.put(
     body('payDay').optional().isInt({ min: 1, max: 31 }),
   ]),
   async (req: AuthRequest, res) => {
-    const existing = await prisma.payrollConfig.findFirst({
-      where: { tenantId: req.user!.tenantId },
+    const existing = await db.PayrollConfig.findOne({
+      tenantId: req.user!.tenantId,
     });
 
     if (!existing) {
       throw new NotFoundError('Payroll config not found');
     }
 
-    const config = await prisma.payrollConfig.update({
-      where: { id: existing.id },
-      data: {
+    const config = await db.PayrollConfig.findByIdAndUpdate(
+      existing._id,
+      {
         ...req.body,
         updatedAt: new Date(),
       },
-    });
+      { new: true }
+    );
 
     res.json(config);
-  },
-);
-
-// ============ Tax Rules ============
-
-/**
- * @swagger
- * /payroll/tax-rules:
- *   get:
- *     tags: [Payroll]
- *     summary: List tax rules
- *     security:
- *       - bearerAuth: []
- */
-router.get('/tax-rules', requirePermissions('payroll:read'), async (req: AuthRequest, res) => {
-  const taxRules = await prisma.taxRule.findMany({
-    where: {
-      tenantId: req.user!.tenantId,
-      isActive: true,
-    },
-    orderBy: { minIncome: 'asc' },
-  });
-
-  res.json(taxRules);
-});
-
-/**
- * @swagger
- * /payroll/tax-rules:
- *   post:
- *     tags: [Payroll]
- *     summary: Create tax rule
- *     security:
- *       - bearerAuth: []
- */
-router.post(
-  '/tax-rules',
-  requirePermissions('payroll:manage'),
-  validate([
-    body('name').notEmpty().trim(),
-    body('type').isIn(['INCOME_TAX', 'SOCIAL_SECURITY', 'INSURANCE', 'OTHER']),
-    body('rate').isFloat({ min: 0, max: 100 }),
-  ]),
-  async (req: AuthRequest, res) => {
-    const taxRule = await prisma.taxRule.create({
-      data: {
-        tenantId: req.user!.tenantId,
-        ...req.body,
-        isActive: true,
-      },
-    });
-
-    res.status(201).json(taxRule);
   },
 );
 
@@ -160,36 +102,33 @@ router.get(
   async (req: AuthRequest, res) => {
     const page = parseInt(req.query.page as string) || 1;
     const limit = parseInt(req.query.limit as string) || 20;
-    const { employeeId, status } = req.query;
+    const { employeeId } = req.query;
 
-    const where: any = {
+    const filter: any = {
       tenantId: req.user!.tenantId,
     };
 
-    if (employeeId) where.employeeId = employeeId;
-    if (status) where.status = status;
+    if (employeeId) filter.employeeId = employeeId;
 
     const result = await paginate(
-      prisma.salaryRecord,
-      {
-        where,
-        orderBy: { effectiveFrom: 'desc' },
-        include: {
-          employee: {
-            select: {
-              id: true,
-              firstName: true,
-              lastName: true,
-              employeeNumber: true,
-              department: { select: { name: true } },
-              designation: { select: { title: true } },
-            },
-          },
-        },
-      },
+      db.SalaryRecord,
+      filter,
       page,
       limit,
+      { effectiveFrom: -1 },
     );
+
+    // Populate employee data
+    if (result.data && result.data.length > 0) {
+      await db.SalaryRecord.populate(result.data, {
+        path: 'employeeId',
+        select: 'firstName lastName employeeNumber departmentId designationId',
+        populate: [
+          { path: 'departmentId', select: 'name' },
+          { path: 'designationId', select: 'title' },
+        ],
+      });
+    }
 
     res.json(result);
   },
@@ -216,98 +155,77 @@ router.post(
     const {
       employeeId,
       basicSalary,
-      allowances,
-      deductions,
+      components,
       effectiveFrom,
       effectiveTo,
-      reason,
     } = req.body;
 
     // Verify employee exists
-    const employee = await prisma.employee.findFirst({
-      where: { id: employeeId, tenantId: req.user!.tenantId },
+    const employee = await db.Employee.findOne({
+      _id: employeeId,
+      tenantId: req.user!.tenantId,
     });
 
     if (!employee) {
       throw new NotFoundError('Employee not found');
     }
 
-    // End previous active salary record
-    await prisma.salaryRecord.updateMany({
-      where: {
+    // End previous salary record
+    await db.SalaryRecord.updateMany(
+      {
         employeeId,
-        status: 'ACTIVE',
         effectiveTo: null,
       },
-      data: {
+      {
         effectiveTo: dayjs(effectiveFrom).subtract(1, 'day').toDate(),
-        status: 'SUPERSEDED',
-      },
+      }
+    );
+
+    const salaryRecord = await db.SalaryRecord.create({
+      tenantId: req.user!.tenantId,
+      employeeId,
+      basicSalary,
+      currency: 'USD',
+      components: components || [],
+      effectiveFrom: new Date(effectiveFrom),
+      effectiveTo: effectiveTo ? new Date(effectiveTo) : null,
     });
 
-    const totalAllowances = allowances
-      ? Object.values(allowances as Record<string, number>).reduce((a, b) => a + b, 0)
-      : 0;
-    const totalDeductions = deductions
-      ? Object.values(deductions as Record<string, number>).reduce((a, b) => a + b, 0)
-      : 0;
-    const grossSalary = basicSalary + totalAllowances;
-
-    const salaryRecord = await prisma.salaryRecord.create({
-      data: {
-        tenantId: req.user!.tenantId,
-        employeeId,
-        basicSalary: new Decimal(basicSalary),
-        allowances: allowances || {},
-        totalAllowances: new Decimal(totalAllowances),
-        deductions: deductions || {},
-        totalDeductions: new Decimal(totalDeductions),
-        grossSalary: new Decimal(grossSalary),
-        effectiveFrom: new Date(effectiveFrom),
-        effectiveTo: effectiveTo ? new Date(effectiveTo) : null,
-        reason,
-        status: 'ACTIVE',
-        approvedBy: req.user!.id,
-        approvedAt: new Date(),
-      },
-      include: {
-        employee: {
-          select: { firstName: true, lastName: true, employeeNumber: true },
-        },
-      },
+    // Populate employee data
+    await db.SalaryRecord.populate(salaryRecord, {
+      path: 'employeeId',
+      select: 'firstName lastName employeeNumber',
     });
 
     // Create audit log
-    await prisma.auditLog.create({
-      data: {
-        tenantId: req.user!.tenantId,
-        userId: req.user!.id,
-        action: 'CREATE',
-        entityType: 'salary_record',
-        entityId: salaryRecord.id,
-        newValues: { basicSalary, allowances, deductions },
-        ipAddress: req.ip,
-        userAgent: req.get('user-agent'),
-      },
+    await db.AuditLog.create({
+      tenantId: req.user!.tenantId,
+      userId: req.user!.id,
+      action: 'CREATE',
+      entityType: 'salary_record',
+      entityId: salaryRecord._id?.toString(),
+      newValues: { basicSalary, components },
+      ipAddress: req.ip,
+      userAgent: req.get('user-agent'),
     });
 
     res.status(201).json(salaryRecord);
   },
 );
 
-// ============ Payroll Runs ============
+// ============ Payslips ============
 
 /**
  * @swagger
- * /payroll/runs:
+ * /payroll/payslips:
  *   get:
  *     tags: [Payroll]
- *     summary: List payroll runs
+ *     summary: List payslips
  *     security:
  *       - bearerAuth: []
  */
 router.get(
-  '/runs',
+  '/payslips',
   requirePermissions('payroll:read'),
   validate([
     query('page').optional().isInt({ min: 1 }),
@@ -316,19 +234,31 @@ router.get(
   async (req: AuthRequest, res) => {
     const page = parseInt(req.query.page as string) || 1;
     const limit = parseInt(req.query.limit as string) || 20;
+    const { employeeId, status } = req.query;
+
+    const filter: any = {
+      tenantId: req.user!.tenantId,
+    };
+
+    if (employeeId) filter.employeeId = employeeId;
+    if (status) filter.status = status;
 
     const result = await paginate(
-      prisma.payrollRun,
-      {
-        where: { tenantId: req.user!.tenantId },
-        orderBy: { createdAt: 'desc' },
-        include: {
-          _count: { select: { payslips: true } },
-        },
-      },
+      db.Payslip,
+      filter,
       page,
       limit,
+      { payPeriodStart: -1 },
     );
+
+    // Populate employee data
+    if (result.data && result.data.length > 0) {
+      await db.Payslip.populate(result.data, {
+        path: 'employeeId',
+        select: 'firstName lastName employeeNumber departmentId',
+        populate: { path: 'departmentId', select: 'name' },
+      });
+    }
 
     res.json(result);
   },
@@ -336,351 +266,128 @@ router.get(
 
 /**
  * @swagger
- * /payroll/runs:
+ * /payroll/payslips:
  *   post:
  *     tags: [Payroll]
- *     summary: Create payroll run
+ *     summary: Generate payslip
  *     security:
  *       - bearerAuth: []
  */
 router.post(
-  '/runs',
+  '/payslips',
   requirePermissions('payroll:manage'),
   validate([
-    body('name').notEmpty().trim(),
-    body('periodStart').isISO8601(),
-    body('periodEnd').isISO8601(),
-    body('payDate').isISO8601(),
+    body('employeeId').notEmpty(),
+    body('payPeriodStart').isISO8601(),
+    body('payPeriodEnd').isISO8601(),
   ]),
   async (req: AuthRequest, res) => {
-    const { name, periodStart, periodEnd, payDate, departmentIds, employeeIds, notes } = req.body;
+    const { employeeId, payPeriodStart, payPeriodEnd } = req.body;
 
-    // Check for overlapping payroll run
-    const existing = await prisma.payrollRun.findFirst({
-      where: {
-        tenantId: req.user!.tenantId,
-        status: { not: 'CANCELLED' },
-        OR: [
-          {
-            periodStart: { lte: new Date(periodEnd) },
-            periodEnd: { gte: new Date(periodStart) },
-          },
-        ],
-      },
-    });
-
-    if (existing) {
-      throw new BadRequestError('A payroll run already exists for this period');
-    }
-
-    // Get employees to include
-    const employeeWhere: any = {
+    // Get employee with salary record
+    const employee = await db.Employee.findOne({
+      _id: employeeId,
       tenantId: req.user!.tenantId,
       status: 'ACTIVE',
-    };
-
-    if (departmentIds?.length) {
-      employeeWhere.departmentId = { in: departmentIds };
-    }
-    if (employeeIds?.length) {
-      employeeWhere.id = { in: employeeIds };
-    }
-
-    const employees = await prisma.employee.findMany({
-      where: employeeWhere,
-      include: {
-        salaryRecords: {
-          where: { status: 'ACTIVE' },
-          orderBy: { effectiveFrom: 'desc' },
-          take: 1,
-        },
-      },
     });
 
-    if (employees.length === 0) {
-      throw new BadRequestError('No eligible employees found');
+    if (!employee) {
+      throw new NotFoundError('Employee not found');
+    }
+
+    // Get latest salary record
+    const salaryRecord = await db.SalaryRecord.findOne({
+      employeeId,
+      effectiveFrom: { $lte: new Date(payPeriodStart) },
+      $or: [
+        { effectiveTo: null },
+        { effectiveTo: { $gte: new Date(payPeriodEnd) } },
+      ],
+    }).sort({ effectiveFrom: -1 });
+
+    if (!salaryRecord) {
+      throw new BadRequestError('No active salary record found for this employee');
     }
 
     // Get payroll config
-    const config = await prisma.payrollConfig.findFirst({
-      where: { tenantId: req.user!.tenantId },
-    });
-
-    // Create payroll run
-    const payrollRun = await prisma.payrollRun.create({
-      data: {
-        tenantId: req.user!.tenantId,
-        name,
-        periodStart: new Date(periodStart),
-        periodEnd: new Date(periodEnd),
-        payDate: new Date(payDate),
-        status: 'DRAFT',
-        totalEmployees: employees.length,
-        totalGross: new Decimal(0),
-        totalDeductions: new Decimal(0),
-        totalNet: new Decimal(0),
-        notes,
-        processedBy: req.user!.id,
-      },
-    });
-
-    // Calculate payslips for each employee
-    let totalGross = 0;
-    let totalDeductions = 0;
-    let totalNet = 0;
-
-    const workingDays = dayjs(periodEnd).diff(dayjs(periodStart), 'day') + 1;
-
-    for (const employee of employees) {
-      const salary = employee.salaryRecords[0];
-      if (!salary) continue;
-
-      // Get attendance for period
-      const attendance = await prisma.attendanceRecord.findMany({
-        where: {
-          employeeId: employee.id,
-          date: {
-            gte: new Date(periodStart),
-            lte: new Date(periodEnd),
-          },
-        },
-      });
-
-      const presentDays = attendance.filter((a) => a.status === 'PRESENT').length;
-      const leaveDays = attendance.filter((a) => a.status === 'ON_LEAVE').length;
-      const absentDays = workingDays - presentDays - leaveDays;
-      const totalOvertimeHours = attendance.reduce((sum, a) => sum + Number(a.overtimeHours || 0), 0);
-
-      // Calculate earnings
-      const basicSalary = Number(salary.basicSalary);
-      const dailyRate = basicSalary / 30;
-      const proRatedBasic = dailyRate * (presentDays + leaveDays);
-      const overtimePay = (basicSalary / 30 / 8) * Number(config?.overtimeMultiplier || 1.5) * totalOvertimeHours;
-      const totalAllowances = Number(salary.totalAllowances);
-
-      const earnings: Record<string, number> = {
-        basic: proRatedBasic,
-        allowances: totalAllowances,
-        overtime: overtimePay,
-      };
-
-      const grossPay = proRatedBasic + totalAllowances + overtimePay;
-
-      // Calculate deductions
-      const deductions: Record<string, number> = {};
-      const taxRules = await prisma.taxRule.findMany({
-        where: {
-          tenantId: req.user!.tenantId,
-          isActive: true,
-          OR: [
-            { minIncome: null },
-            { minIncome: { lte: grossPay } },
-          ],
-        },
-      });
-
-      let totalTax = 0;
-      for (const rule of taxRules) {
-        const taxable = Math.min(grossPay, Number(rule.maxIncome) || grossPay) - Number(rule.minIncome || 0);
-        if (taxable > 0) {
-          const tax = rule.isPercentage
-            ? taxable * (Number(rule.rate) / 100)
-            : Number(rule.fixedAmount || 0);
-          deductions[rule.name] = tax;
-          totalTax += tax;
-        }
-      }
-
-      // Add salary deductions
-      const salaryDeductions = salary.deductions as Record<string, number>;
-      if (salaryDeductions) {
-        for (const [key, value] of Object.entries(salaryDeductions)) {
-          deductions[key] = value;
-          totalTax += value;
-        }
-      }
-
-      // Calculate leave without pay deduction
-      if (absentDays > 0) {
-        deductions['unpaidLeave'] = dailyRate * absentDays;
-        totalTax += deductions['unpaidLeave'];
-      }
-
-      const netPay = grossPay - totalTax;
-
-      await prisma.payslip.create({
-        data: {
-          tenantId: req.user!.tenantId,
-          payrollRunId: payrollRun.id,
-          employeeId: employee.id,
-          periodStart: new Date(periodStart),
-          periodEnd: new Date(periodEnd),
-          payDate: new Date(payDate),
-          basicSalary: new Decimal(proRatedBasic),
-          earnings,
-          totalEarnings: new Decimal(grossPay),
-          deductions,
-          totalDeductions: new Decimal(totalTax),
-          netPay: new Decimal(netPay),
-          workingDays,
-          presentDays,
-          absentDays,
-          leaveDays,
-          overtimeHours: new Decimal(totalOvertimeHours),
-          overtimePay: new Decimal(overtimePay),
-          status: 'DRAFT',
-        },
-      });
-
-      totalGross += grossPay;
-      totalDeductions += totalTax;
-      totalNet += netPay;
-    }
-
-    // Update payroll run totals
-    const updatedRun = await prisma.payrollRun.update({
-      where: { id: payrollRun.id },
-      data: {
-        totalGross: new Decimal(totalGross),
-        totalDeductions: new Decimal(totalDeductions),
-        totalNet: new Decimal(totalNet),
-      },
-      include: {
-        _count: { select: { payslips: true } },
-      },
-    });
-
-    res.status(201).json(updatedRun);
-  },
-);
-
-/**
- * @swagger
- * /payroll/runs/{id}:
- *   get:
- *     tags: [Payroll]
- *     summary: Get payroll run by ID
- *     security:
- *       - bearerAuth: []
- */
-router.get('/runs/:id', requirePermissions('payroll:read'), async (req: AuthRequest, res) => {
-  const payrollRun = await prisma.payrollRun.findFirst({
-    where: {
-      id: req.params.id,
+    const config = await db.PayrollConfig.findOne({
       tenantId: req.user!.tenantId,
-    },
-    include: {
-      payslips: {
-        include: {
-          employee: {
-            select: {
-              id: true,
-              firstName: true,
-              lastName: true,
-              employeeNumber: true,
-              department: { select: { name: true } },
-            },
-          },
-        },
-      },
-    },
-  });
+    });
 
-  if (!payrollRun) {
-    throw new NotFoundError('Payroll run not found');
-  }
-
-  res.json(payrollRun);
-});
-
-/**
- * @swagger
- * /payroll/runs/{id}/approve:
- *   post:
- *     tags: [Payroll]
- *     summary: Approve payroll run
- *     security:
- *       - bearerAuth: []
- */
-router.post(
-  '/runs/:id/approve',
-  requirePermissions('payroll:approve'),
-  async (req: AuthRequest, res) => {
-    const payrollRun = await prisma.payrollRun.findFirst({
-      where: {
-        id: req.params.id,
-        tenantId: req.user!.tenantId,
-        status: 'DRAFT',
+    // Get attendance for period
+    const attendance = await db.AttendanceRecord.find({
+      employeeId,
+      date: {
+        $gte: new Date(payPeriodStart),
+        $lte: new Date(payPeriodEnd),
       },
     });
 
-    if (!payrollRun) {
-      throw new NotFoundError('Payroll run not found or already processed');
+    const workingDays = dayjs(payPeriodEnd).diff(dayjs(payPeriodStart), 'day') + 1;
+    const presentDays = attendance.filter((a: any) => a.status === 'PRESENT').length;
+    const leaveDays = attendance.filter((a: any) => a.status === 'ON_LEAVE').length;
+    const absentDays = Math.max(0, workingDays - presentDays - leaveDays);
+    const totalOvertimeHours = attendance.reduce((sum: number, a: any) => sum + Number(a.overtime || 0), 0);
+
+    // Calculate earnings
+    const basicSalary = Number(salaryRecord.basicSalary);
+    const dailyRate = basicSalary / 30;
+    const proRatedBasic = dailyRate * (presentDays + leaveDays);
+    const overtimePay = (basicSalary / 30 / 8) * Number(config?.overtimeMultiplier || 1.5) * totalOvertimeHours;
+
+    // Calculate component-based earnings and deductions
+    const earnings: any[] = [
+      { name: 'Basic Salary', amount: proRatedBasic },
+      { name: 'Overtime', amount: overtimePay },
+    ];
+
+    const deductions: any[] = [];
+
+    // Add components from salary record
+    if (salaryRecord.components && Array.isArray(salaryRecord.components)) {
+      salaryRecord.components.forEach((comp: any) => {
+        if (comp.type === 'ALLOWANCE' || comp.type === 'EARNING') {
+          earnings.push({ name: comp.name, amount: Number(comp.amount || 0) });
+        } else if (comp.type === 'DEDUCTION') {
+          deductions.push({ name: comp.name, amount: Number(comp.amount || 0) });
+        }
+      });
     }
 
-    const updated = await prisma.payrollRun.update({
-      where: { id: req.params.id },
-      data: {
-        status: 'APPROVED',
-        approvedBy: req.user!.id,
-        approvedAt: new Date(),
-      },
-    });
-
-    // Update payslip statuses
-    await prisma.payslip.updateMany({
-      where: { payrollRunId: payrollRun.id },
-      data: { status: 'APPROVED' },
-    });
-
-    res.json(updated);
-  },
-);
-
-/**
- * @swagger
- * /payroll/runs/{id}/process:
- *   post:
- *     tags: [Payroll]
- *     summary: Process payroll run for payment
- *     security:
- *       - bearerAuth: []
- */
-router.post(
-  '/runs/:id/process',
-  requirePermissions('payroll:process'),
-  async (req: AuthRequest, res) => {
-    const payrollRun = await prisma.payrollRun.findFirst({
-      where: {
-        id: req.params.id,
-        tenantId: req.user!.tenantId,
-        status: 'APPROVED',
-      },
-    });
-
-    if (!payrollRun) {
-      throw new NotFoundError('Payroll run not found or not approved');
+    // Deduct for unpaid leave
+    if (absentDays > 0) {
+      deductions.push({ name: 'Unpaid Leave', amount: dailyRate * absentDays });
     }
 
-    const updated = await prisma.payrollRun.update({
-      where: { id: req.params.id },
-      data: {
-        status: 'PROCESSED',
-        processedAt: new Date(),
-      },
+    const totalEarnings = earnings.reduce((sum, e) => sum + e.amount, 0);
+    const totalDeductions = deductions.reduce((sum, d) => sum + d.amount, 0);
+    const grossSalary = totalEarnings;
+    const netSalary = grossSalary - totalDeductions;
+
+    const payslip = await db.Payslip.create({
+      tenantId: req.user!.tenantId,
+      employeeId,
+      payPeriodStart: new Date(payPeriodStart),
+      payPeriodEnd: new Date(payPeriodEnd),
+      basicSalary: proRatedBasic,
+      grossSalary,
+      netSalary,
+      totalDeductions,
+      earnings,
+      deductions,
+      status: 'DRAFT',
     });
 
-    // Update payslip statuses
-    await prisma.payslip.updateMany({
-      where: { payrollRunId: payrollRun.id },
-      data: { status: 'PAID', paidAt: new Date() },
+    // Populate employee data
+    await db.Payslip.populate(payslip, {
+      path: 'employeeId',
+      select: 'firstName lastName employeeNumber departmentId',
+      populate: { path: 'departmentId', select: 'name' },
     });
 
-    res.json(updated);
+    res.status(201).json(payslip);
   },
 );
-
-// ============ Payslips ============
 
 /**
  * @swagger
@@ -699,17 +406,17 @@ router.get('/payslips/my', async (req: AuthRequest, res) => {
   const page = parseInt(req.query.page as string) || 1;
   const limit = parseInt(req.query.limit as string) || 12;
 
+  const filter = {
+    employeeId: req.user!.employeeId,
+    status: 'PAID',
+  };
+
   const result = await paginate(
-    prisma.payslip,
-    {
-      where: {
-        employeeId: req.user!.employeeId,
-        status: 'PAID',
-      },
-      orderBy: { payDate: 'desc' },
-    },
+    db.Payslip,
+    filter,
     page,
     limit,
+    { payPeriodStart: -1 },
   );
 
   res.json(result);
@@ -725,38 +432,102 @@ router.get('/payslips/my', async (req: AuthRequest, res) => {
  *       - bearerAuth: []
  */
 router.get('/payslips/:id', async (req: AuthRequest, res) => {
-  const payslip = await prisma.payslip.findFirst({
-    where: {
-      id: req.params.id,
-      tenantId: req.user!.tenantId,
+  const payslip = await db.Payslip.findOne({
+    _id: req.params.id,
+    tenantId: req.user!.tenantId,
+  }).populate([
+    {
+      path: 'employeeId',
+      select: 'firstName lastName email employeeNumber departmentId designationId',
+      populate: [
+        { path: 'departmentId', select: 'name' },
+        { path: 'designationId', select: 'title' },
+      ],
     },
-    include: {
-      employee: {
-        select: {
-          id: true,
-          firstName: true,
-          lastName: true,
-          email: true,
-          employeeNumber: true,
-          department: { select: { name: true } },
-          designation: { select: { title: true } },
-        },
-      },
-      payrollRun: { select: { name: true } },
-    },
-  });
+  ]);
 
   if (!payslip) {
     throw new NotFoundError('Payslip not found');
   }
 
   // Only allow access to own payslip or with permission
-  if (payslip.employeeId !== req.user!.employeeId && !req.user!.role.permissions.includes('payroll:read')) {
+  const payslipEmployeeId = (payslip.employeeId as any)?._id?.toString() || payslip.employeeId?.toString();
+  if (payslipEmployeeId !== req.user!.employeeId && !req.user!.role.permissions.includes('payroll:read')) {
     throw new BadRequestError('Not authorized to view this payslip');
   }
 
   res.json(payslip);
 });
+
+/**
+ * @swagger
+ * /payroll/payslips/{id}/approve:
+ *   post:
+ *     tags: [Payroll]
+ *     summary: Approve payslip
+ *     security:
+ *       - bearerAuth: []
+ */
+router.post(
+  '/payslips/:id/approve',
+  requirePermissions('payroll:approve'),
+  async (req: AuthRequest, res) => {
+    const payslip = await db.Payslip.findOne({
+      _id: req.params.id,
+      tenantId: req.user!.tenantId,
+      status: 'DRAFT',
+    });
+
+    if (!payslip) {
+      throw new NotFoundError('Payslip not found or already processed');
+    }
+
+    const updated = await db.Payslip.findByIdAndUpdate(
+      req.params.id,
+      { status: 'APPROVED' },
+      { new: true }
+    );
+
+    res.json(updated);
+  },
+);
+
+/**
+ * @swagger
+ * /payroll/payslips/{id}/pay:
+ *   post:
+ *     tags: [Payroll]
+ *     summary: Mark payslip as paid
+ *     security:
+ *       - bearerAuth: []
+ */
+router.post(
+  '/payslips/:id/pay',
+  requirePermissions('payroll:process'),
+  async (req: AuthRequest, res) => {
+    const payslip = await db.Payslip.findOne({
+      _id: req.params.id,
+      tenantId: req.user!.tenantId,
+      status: 'APPROVED',
+    });
+
+    if (!payslip) {
+      throw new NotFoundError('Payslip not found or not approved');
+    }
+
+    const updated = await db.Payslip.findByIdAndUpdate(
+      req.params.id,
+      {
+        status: 'PAID',
+        paidAt: new Date(),
+        paymentReference: req.body.paymentReference,
+      },
+      { new: true }
+    );
+
+    res.json(updated);
+  },
+);
 
 /**
  * @swagger
@@ -770,46 +541,73 @@ router.get('/payslips/:id', async (req: AuthRequest, res) => {
 router.get('/summary', requirePermissions('payroll:read'), async (req: AuthRequest, res) => {
   const year = parseInt(req.query.year as string) || new Date().getFullYear();
 
-  const monthlyData = await prisma.payrollRun.groupBy({
-    by: ['periodStart'],
-    where: {
-      tenantId: req.user!.tenantId,
-      status: 'PROCESSED',
-      periodStart: {
-        gte: new Date(`${year}-01-01`),
-        lte: new Date(`${year}-12-31`),
+  // Monthly data using aggregation
+  const monthlyData = await db.Payslip.aggregate([
+    {
+      $match: {
+        tenantId: req.user!.tenantId,
+        status: 'PAID',
+        payPeriodStart: {
+          $gte: new Date(`${year}-01-01`),
+          $lte: new Date(`${year}-12-31`),
+        },
       },
     },
-    _sum: {
-      totalGross: true,
-      totalDeductions: true,
-      totalNet: true,
+    {
+      $group: {
+        _id: { $month: '$payPeriodStart' },
+        totalGross: { $sum: '$grossSalary' },
+        totalDeductions: { $sum: '$totalDeductions' },
+        totalNet: { $sum: '$netSalary' },
+        count: { $sum: 1 },
+      },
     },
-    _count: true,
-  });
+    { $sort: { _id: 1 } },
+  ]);
 
-  const totals = await prisma.payrollRun.aggregate({
-    where: {
-      tenantId: req.user!.tenantId,
-      status: 'PROCESSED',
-      periodStart: {
-        gte: new Date(`${year}-01-01`),
-        lte: new Date(`${year}-12-31`),
+  // Totals
+  const totals = await db.Payslip.aggregate([
+    {
+      $match: {
+        tenantId: req.user!.tenantId,
+        status: 'PAID',
+        payPeriodStart: {
+          $gte: new Date(`${year}-01-01`),
+          $lte: new Date(`${year}-12-31`),
+        },
       },
     },
-    _sum: {
-      totalGross: true,
-      totalDeductions: true,
-      totalNet: true,
-      totalEmployees: true,
+    {
+      $group: {
+        _id: null,
+        totalGross: { $sum: '$grossSalary' },
+        totalDeductions: { $sum: '$totalDeductions' },
+        totalNet: { $sum: '$netSalary' },
+        totalEmployees: { $addToSet: '$employeeId' },
+        count: { $sum: 1 },
+      },
     },
-    _count: true,
-  });
+    {
+      $project: {
+        totalGross: 1,
+        totalDeductions: 1,
+        totalNet: 1,
+        totalEmployees: { $size: '$totalEmployees' },
+        count: 1,
+      },
+    },
+  ]);
 
   res.json({
     year,
     monthlyData,
-    totals,
+    totals: totals.length > 0 ? totals[0] : {
+      totalGross: 0,
+      totalDeductions: 0,
+      totalNet: 0,
+      totalEmployees: 0,
+      count: 0,
+    },
   });
 });
 

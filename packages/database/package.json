@@ -2,19 +2,17 @@
   "name": "@super-crm/database",
   "version": "1.0.0",
   "private": true,
+  "main": "src/index.ts",
   "scripts": {
-    "generate": "prisma generate",
-    "migrate": "prisma migrate deploy",
-    "migrate:dev": "prisma migrate dev",
-    "seed": "ts-node prisma/seed.ts",
-    "studio": "prisma studio",
-    "reset": "prisma migrate reset"
+    "seed": "ts-node src/seed.ts",
+    "build": "tsc"
   },
   "dependencies": {
-    "@prisma/client": "^5.8.0"
+    "mongoose": "^8.0.0",
+    "bcryptjs": "^2.4.3"
   },
   "devDependencies": {
-    "prisma": "^5.8.0",
+    "@types/bcryptjs": "^2.4.6",
     "ts-node": "^10.9.2",
     "typescript": "^5.3.3"
   }

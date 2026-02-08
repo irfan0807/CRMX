@@ -1,22 +1,21 @@
 version: '3.8'
 
 services:
-  # PostgreSQL Database
-  postgres:
-    image: postgres:15-alpine
-    container_name: supercrm-postgres
+  # MongoDB Database
+  mongodb:
+    image: mongo:7
+    container_name: supercrm-mongodb
     restart: unless-stopped
     environment:
-      POSTGRES_USER: ${POSTGRES_USER:-supercrm}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-supercrm_secret}
-      POSTGRES_DB: ${POSTGRES_DB:-supercrm}
+      MONGO_INITDB_ROOT_USERNAME: ${MONGO_USER:-supercrm}
+      MONGO_INITDB_ROOT_PASSWORD: ${MONGO_PASSWORD:-supercrm_secret}
+      MONGO_INITDB_DATABASE: ${MONGO_DB:-supercrm}
     ports:
-      - "5432:5432"
+      - "27017:27017"
     volumes:
-      - postgres_data:/var/lib/postgresql/data
-      - ./infrastructure/docker/init-db.sql:/docker-entrypoint-initdb.d/init.sql
+      - mongodb_data:/data/db
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U supercrm"]
+      test: echo 'db.runCommand("ping").ok' | mongosh localhost:27017/test --quiet
       interval: 10s
       timeout: 5s
       retries: 5
@@ -168,7 +167,7 @@ services:
     ports:
       - "8000:8000"
     depends_on:
-      postgres:
+      mongodb:
         condition: service_healthy
       redis:
         condition: service_healthy
@@ -176,7 +175,7 @@ services:
       - supercrm-network
 
 volumes:
-  postgres_data:
+  mongodb_data:
   redis_data:
   rabbitmq_data:
   elasticsearch_data:

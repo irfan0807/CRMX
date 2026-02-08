@@ -17,6 +17,7 @@ const logger_1 = require("./utils/logger");
 const errorHandler_1 = require("./middleware/errorHandler");
 const requestLogger_1 = require("./middleware/requestLogger");
 const swagger_1 = require("./config/swagger");
+const database_1 = require("./config/database");
 // Route imports
 const auth_routes_1 = __importDefault(require("./routes/auth.routes"));
 const users_routes_1 = __importDefault(require("./routes/users.routes"));
@@ -100,9 +101,19 @@ app.use((req, res) => {
 app.use(errorHandler_1.errorHandler);
 // Start server
 const PORT = config_1.config.port;
-app.listen(PORT, () => {
-    logger_1.logger.info(`🚀 Super CRM API running on http://localhost:${PORT}`);
-    logger_1.logger.info(`📚 API Documentation: http://localhost:${PORT}/api/docs`);
-});
+const startServer = async () => {
+    try {
+        await (0, database_1.connectDB)();
+        app.listen(PORT, () => {
+            logger_1.logger.info(`🚀 Super CRM API running on http://localhost:${PORT}`);
+            logger_1.logger.info(`📚 API Documentation: http://localhost:${PORT}/api/docs`);
+        });
+    }
+    catch (error) {
+        logger_1.logger.error('Failed to start server:', error);
+        process.exit(1);
+    }
+};
+startServer();
 exports.default = app;
 //# sourceMappingURL=index.js.map

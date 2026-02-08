@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { body, query } from 'express-validator';
 import dayjs from 'dayjs';
-import { prisma, paginate } from '../config/database';
+import { db, paginate } from '../config/database';
 import { validate } from '../middleware/validate';
 import { authenticate, requirePermissions, AuthRequest } from '../middleware/auth';
 import { NotFoundError, BadRequestError } from '../middleware/errorHandler';
@@ -22,13 +22,10 @@ router.use(authenticate);
  *       - bearerAuth: []
  */
 router.get('/types', async (req: AuthRequest, res) => {
-  const leaveTypes = await prisma.leaveType.findMany({
-    where: {
-      tenantId: req.user!.tenantId,
-      isActive: true,
-    },
-    orderBy: { name: 'asc' },
-  });
+  const leaveTypes = await db.LeaveType.find({
+    tenantId: req.user!.tenantId,
+    isActive: true,
+  }).sort({ name: 1 });
 
   res.json(leaveTypes);
 });
@@ -70,35 +67,34 @@ router.post(
       color,
     } = req.body;
 
-    const existing = await prisma.leaveType.findFirst({
-      where: { code, tenantId: req.user!.tenantId },
+    const existing = await db.LeaveType.findOne({
+      code,
+      tenantId: req.user!.tenantId,
     });
 
     if (existing) {
       throw new BadRequestError('Leave type code already exists');
     }
 
-    const leaveType = await prisma.leaveType.create({
-      data: {
-        tenantId: req.user!.tenantId,
-        name,
-        code,
-        description,
-        defaultDays,
-        maxDays,
-        isPaid: isPaid ?? true,
-        requiresApproval: requiresApproval ?? true,
-        requiresDocument: requiresDocument ?? false,
-        minDaysNotice: minDaysNotice ?? 0,
-        maxConsecutive,
-        allowCarryForward: allowCarryForward ?? false,
-        maxCarryForward,
-        allowEncashment: allowEncashment ?? false,
-        encashmentRate,
-        applicableGender,
-        color: color || '#3B82F6',
-        isActive: true,
-      },
+    const leaveType = await db.LeaveType.create({
+      tenantId: req.user!.tenantId,
+      name,
+      code,
+      description,
+      defaultDays,
+      maxDays,
+      isPaid: isPaid ?? true,
+      requiresApproval: requiresApproval ?? true,
+      requiresDocument: requiresDocument ?? false,
+      minDaysNotice: minDaysNotice ?? 0,
+      maxConsecutive,
+      allowCarryForward: allowCarryForward ?? false,
+      maxCarryForward,
+      allowEncashment: allowEncashment ?? false,
+      encashmentRate,
+      applicableGender,
+      color: color || '#3B82F6',
+      isActive: true,
     });
 
     res.status(201).json(leaveType);
@@ -131,52 +127,31 @@ router.get(
     const limit = parseInt(req.query.limit as string) || 20;
     const { employeeId, status, leaveTypeId, startDate, endDate } = req.query;
 
-    const where: any = {
+    const filter: any = {
       tenantId: req.user!.tenantId,
     };
 
-    if (employeeId) where.employeeId = employeeId;
-    if (status) where.status = status;
-    if (leaveTypeId) where.leaveTypeId = leaveTypeId;
+    if (employeeId) filter.employeeId = employeeId;
+    if (status) filter.status = status;
+    if (leaveTypeId) filter.leaveTypeId = leaveTypeId;
     if (startDate || endDate) {
-      where.OR = [
+      filter.$or = [
         {
           startDate: {
-            ...(startDate && { gte: new Date(startDate as string) }),
-            ...(endDate && { lte: new Date(endDate as string) }),
+            ...(startDate && { $gte: new Date(startDate as string) }),
+            ...(endDate && { $lte: new Date(endDate as string) }),
           },
         },
         {
           endDate: {
-            ...(startDate && { gte: new Date(startDate as string) }),
-            ...(endDate && { lte: new Date(endDate as string) }),
+            ...(startDate && { $gte: new Date(startDate as string) }),
+            ...(endDate && { $lte: new Date(endDate as string) }),
           },
         },
       ];
     }
 
-    const result = await paginate(
-      prisma.leaveRequest,
-      {
-        where,
-        orderBy: { createdAt: 'desc' },
-        include: {
-          employee: {
-            select: {
-              id: true,
-              firstName: true,
-              lastName: true,
-              employeeNumber: true,
-              avatar: true,
-              department: { select: { name: true } },
-            },
-          },
-          leaveType: { select: { id: true, name: true, color: true, isPaid: true } },
-        },
-      },
-      page,
-      limit,
-    );
+    const result = await paginate(db.LeaveRequest, filter, page, limit, { createdAt: -1 });
 
     res.json(result);
   },
@@ -200,16 +175,11 @@ router.get('/my', async (req: AuthRequest, res) => {
   const limit = parseInt(req.query.limit as string) || 20;
 
   const result = await paginate(
-    prisma.leaveRequest,
-    {
-      where: { employeeId: req.user!.employeeId },
-      orderBy: { createdAt: 'desc' },
-      include: {
-        leaveType: { select: { id: true, name: true, color: true, isPaid: true } },
-      },
-    },
+    db.LeaveRequest,
+    { employeeId: req.user!.employeeId },
     page,
     limit,
+    { createdAt: -1 }
   );
 
   res.json(result);
@@ -231,17 +201,60 @@ router.get('/my/balances', async (req: AuthRequest, res) => {
 
   const year = parseInt(req.query.year as string) || new Date().getFullYear();
 
-  const balances = await prisma.leaveBalance.findMany({
-    where: {
-      employeeId: req.user!.employeeId,
-      year,
-    },
-    include: {
-      leaveType: true,
-    },
-  });
+  const balances = await db.LeaveBalance.find({
+    employeeId: req.user!.employeeId,
+    year,
+  }).populate('leaveTypeId');
 
   res.json(balances);
+});
+
+/**
+ * @swagger
+ * /leaves/balances:
+ *   get:
+ *     tags: [Leaves]
+ *     summary: Get leave balances (redirects to my/balances for now)
+ *     security:
+ *       - bearerAuth: []
+ */
+router.get('/balances', async (req: AuthRequest, res) => {
+  if (!req.user!.employeeId) {
+    throw new BadRequestError('No employee profile linked');
+  }
+
+  const year = parseInt(req.query.year as string) || new Date().getFullYear();
+
+  const balances = await db.LeaveBalance.find({
+    employeeId: req.user!.employeeId,
+    year,
+  }).populate('leaveTypeId');
+
+  res.json(balances);
+});
+
+/**
+ * @swagger
+ * /leaves/requests:
+ *   get:
+ *     tags: [Leaves]
+ *     summary: Get leave requests
+ *     security:
+ *       - bearerAuth: []
+ */
+router.get('/requests', async (req: AuthRequest, res) => {
+  const page = parseInt(req.query.page as string) || 1;
+  const limit = parseInt(req.query.limit as string) || 20;
+
+  const filter: any = { tenantId: req.user!.tenantId };
+  
+  if (req.user!.employeeId) {
+    filter.employeeId = req.user!.employeeId;
+  }
+
+  const result = await paginate(db.LeaveRequest, filter, page, limit, { createdAt: -1 });
+
+  res.json(result);
 });
 
 /**
@@ -254,25 +267,12 @@ router.get('/my/balances', async (req: AuthRequest, res) => {
  *       - bearerAuth: []
  */
 router.get('/:id', async (req: AuthRequest, res) => {
-  const leave = await prisma.leaveRequest.findFirst({
-    where: {
-      id: req.params.id,
-      tenantId: req.user!.tenantId,
-    },
-    include: {
-      employee: {
-        select: {
-          id: true,
-          firstName: true,
-          lastName: true,
-          email: true,
-          department: { select: { name: true } },
-          manager: { select: { id: true, firstName: true, lastName: true } },
-        },
-      },
-      leaveType: true,
-    },
-  });
+  const leave = await db.LeaveRequest.findOne({
+    _id: req.params.id,
+    tenantId: req.user!.tenantId,
+  })
+    .populate('employeeId', 'firstName lastName email departmentId')
+    .populate('leaveTypeId');
 
   if (!leave) {
     throw new NotFoundError('Leave request not found');
@@ -310,8 +310,10 @@ router.post(
     const { leaveTypeId, startDate, endDate, reason, isHalfDay, halfDayType, documents } = req.body;
 
     // Verify leave type
-    const leaveType = await prisma.leaveType.findFirst({
-      where: { id: leaveTypeId, tenantId: req.user!.tenantId, isActive: true },
+    const leaveType = await db.LeaveType.findOne({
+      _id: leaveTypeId,
+      tenantId: req.user!.tenantId,
+      isActive: true,
     });
 
     if (!leaveType) {
@@ -331,7 +333,7 @@ router.post(
 
     // Check minimum notice
     const noticeDays = start.diff(dayjs(), 'day');
-    if (noticeDays < leaveType.minDaysNotice) {
+    if (leaveType.minDaysNotice && noticeDays < leaveType.minDaysNotice) {
       throw new BadRequestError(`Minimum ${leaveType.minDaysNotice} days notice required`);
     }
 
@@ -342,82 +344,54 @@ router.post(
 
     // Check balance
     const year = start.year();
-    const balance = await prisma.leaveBalance.findFirst({
-      where: { employeeId, leaveTypeId, year },
+    const balance = await db.LeaveBalance.findOne({
+      employeeId,
+      leaveTypeId,
+      year,
     });
 
     const available = balance
-      ? Number(balance.allocated) + Number(balance.carryForward) - Number(balance.used) - Number(balance.pending)
-      : Number(leaveType.defaultDays);
+      ? Number(balance.allocated || 0) + Number(balance.carryForward || 0) - Number(balance.used || 0) - Number(balance.pending || 0)
+      : Number(leaveType.defaultDays || 0);
 
     if (totalDays > available) {
       throw new BadRequestError(`Insufficient leave balance. Available: ${available} days`);
     }
 
     // Check overlapping leaves
-    const overlapping = await prisma.leaveRequest.findFirst({
-      where: {
-        employeeId,
-        status: { in: ['PENDING', 'APPROVED'] },
-        OR: [
-          {
-            startDate: { lte: new Date(endDate) },
-            endDate: { gte: new Date(startDate) },
-          },
-        ],
-      },
+    const overlapping = await db.LeaveRequest.findOne({
+      employeeId,
+      status: { $in: ['PENDING', 'APPROVED'] },
+      $or: [
+        {
+          startDate: { $lte: new Date(endDate) },
+          endDate: { $gte: new Date(startDate) },
+        },
+      ],
     });
 
     if (overlapping) {
       throw new BadRequestError('Leave dates overlap with existing request');
     }
 
-    const leave = await prisma.leaveRequest.create({
-      data: {
-        tenantId: req.user!.tenantId,
-        employeeId,
-        leaveTypeId,
-        startDate: new Date(startDate),
-        endDate: new Date(endDate),
-        isHalfDay: isHalfDay || false,
-        halfDayType,
-        totalDays,
-        reason,
-        status: leaveType.requiresApproval ? 'PENDING' : 'APPROVED',
-        documents: documents || [],
-      },
-      include: {
-        leaveType: true,
-        employee: { select: { firstName: true, lastName: true } },
-      },
+    const leave = await db.LeaveRequest.create({
+      tenantId: req.user!.tenantId,
+      employeeId,
+      leaveTypeId,
+      startDate: new Date(startDate),
+      endDate: new Date(endDate),
+      isHalfDay: isHalfDay || false,
+      halfDayType,
+      totalDays,
+      reason,
+      status: leaveType.requiresApproval ? 'PENDING' : 'APPROVED',
+      documents: documents || [],
     });
 
     // Update pending balance
     if (balance) {
-      await prisma.leaveBalance.update({
-        where: { id: balance.id },
-        data: { pending: { increment: totalDays } },
-      });
-    }
-
-    // Create notification for manager
-    const employee = await prisma.employee.findUnique({
-      where: { id: employeeId },
-      include: { manager: { include: { user: true } } },
-    });
-
-    if (employee?.manager?.user) {
-      await prisma.notification.create({
-        data: {
-          tenantId: req.user!.tenantId,
-          userId: employee.manager.user.id,
-          type: 'LEAVE_REQUEST',
-          title: 'New Leave Request',
-          message: `${employee.firstName} ${employee.lastName} has requested ${totalDays} days of ${leaveType.name}`,
-          entityType: 'leave_request',
-          entityId: leave.id,
-          channels: ['in_app', 'email'],
-        },
+      await db.LeaveBalance.findByIdAndUpdate(balance._id, {
+        $inc: { pending: totalDays },
       });
     }
 
@@ -439,63 +413,42 @@ router.post(
   requirePermissions('leaves:approve'),
   validate([body('comment').optional()]),
   async (req: AuthRequest, res) => {
-    const leave = await prisma.leaveRequest.findFirst({
-      where: {
-        id: req.params.id,
-        tenantId: req.user!.tenantId,
-        status: 'PENDING',
-      },
+    const leave = await db.LeaveRequest.findOne({
+      _id: req.params.id,
+      tenantId: req.user!.tenantId,
+      status: 'PENDING',
     });
 
     if (!leave) {
       throw new NotFoundError('Leave request not found or already processed');
     }
 
-    const updated = await prisma.leaveRequest.update({
-      where: { id: req.params.id },
-      data: {
+    const updated = await db.LeaveRequest.findByIdAndUpdate(
+      req.params.id,
+      {
         status: 'APPROVED',
         approverId: req.user!.id,
         approverComment: req.body.comment,
         approvedAt: new Date(),
       },
-      include: { employee: true, leaveType: true },
-    });
+      { new: true }
+    ).populate('leaveTypeId');
 
     // Update leave balance
     const year = dayjs(leave.startDate).year();
-    await prisma.leaveBalance.updateMany({
-      where: {
+    await db.LeaveBalance.updateMany(
+      {
         employeeId: leave.employeeId,
         leaveTypeId: leave.leaveTypeId,
         year,
       },
-      data: {
-        used: { increment: Number(leave.totalDays) },
-        pending: { decrement: Number(leave.totalDays) },
-      },
-    });
-
-    // Notify employee
-    const employee = await prisma.employee.findUnique({
-      where: { id: leave.employeeId },
-      include: { user: true },
-    });
-
-    if (employee?.user) {
-      await prisma.notification.create({
-        data: {
-          tenantId: req.user!.tenantId,
-          userId: employee.user.id,
-          type: 'LEAVE_APPROVED',
-          title: 'Leave Request Approved',
-          message: `Your ${updated.leaveType.name} request has been approved`,
-          entityType: 'leave_request',
-          entityId: leave.id,
-          channels: ['in_app', 'email'],
+      {
+        $inc: {
+          used: Number(leave.totalDays),
+          pending: -Number(leave.totalDays),
         },
-      });
-    }
+      }
+    );
 
     res.json(updated);
   },
@@ -515,62 +468,39 @@ router.post(
   requirePermissions('leaves:approve'),
   validate([body('comment').notEmpty()]),
   async (req: AuthRequest, res) => {
-    const leave = await prisma.leaveRequest.findFirst({
-      where: {
-        id: req.params.id,
-        tenantId: req.user!.tenantId,
-        status: 'PENDING',
-      },
+    const leave = await db.LeaveRequest.findOne({
+      _id: req.params.id,
+      tenantId: req.user!.tenantId,
+      status: 'PENDING',
     });
 
     if (!leave) {
       throw new NotFoundError('Leave request not found or already processed');
     }
 
-    const updated = await prisma.leaveRequest.update({
-      where: { id: req.params.id },
-      data: {
+    const updated = await db.LeaveRequest.findByIdAndUpdate(
+      req.params.id,
+      {
         status: 'REJECTED',
         approverId: req.user!.id,
         approverComment: req.body.comment,
         approvedAt: new Date(),
       },
-      include: { leaveType: true },
-    });
+      { new: true }
+    ).populate('leaveTypeId');
 
     // Restore pending balance
     const year = dayjs(leave.startDate).year();
-    await prisma.leaveBalance.updateMany({
-      where: {
+    await db.LeaveBalance.updateMany(
+      {
         employeeId: leave.employeeId,
         leaveTypeId: leave.leaveTypeId,
         year,
       },
-      data: {
-        pending: { decrement: Number(leave.totalDays) },
-      },
-    });
-
-    // Notify employee
-    const employee = await prisma.employee.findUnique({
-      where: { id: leave.employeeId },
-      include: { user: true },
-    });
-
-    if (employee?.user) {
-      await prisma.notification.create({
-        data: {
-          tenantId: req.user!.tenantId,
-          userId: employee.user.id,
-          type: 'LEAVE_REJECTED',
-          title: 'Leave Request Rejected',
-          message: `Your ${updated.leaveType.name} request has been rejected: ${req.body.comment}`,
-          entityType: 'leave_request',
-          entityId: leave.id,
-          channels: ['in_app', 'email'],
-        },
-      });
-    }
+      {
+        $inc: { pending: -Number(leave.totalDays) },
+      }
+    );
 
     res.json(updated);
   },
@@ -589,12 +519,10 @@ router.post(
   '/:id/cancel',
   validate([body('reason').notEmpty()]),
   async (req: AuthRequest, res) => {
-    const leave = await prisma.leaveRequest.findFirst({
-      where: {
-        id: req.params.id,
-        tenantId: req.user!.tenantId,
-        status: { in: ['PENDING', 'APPROVED'] },
-      },
+    const leave = await db.LeaveRequest.findOne({
+      _id: req.params.id,
+      tenantId: req.user!.tenantId,
+      status: { $in: ['PENDING', 'APPROVED'] },
     });
 
     if (!leave) {
@@ -602,43 +530,44 @@ router.post(
     }
 
     // Only allow employee or admin to cancel
-    if (leave.employeeId !== req.user!.employeeId && !req.user!.role.permissions.includes('leaves:manage')) {
+    if (leave.employeeId?.toString() !== req.user!.employeeId && !req.user!.role.permissions.includes('leaves:manage')) {
       throw new BadRequestError('Not authorized to cancel this leave');
     }
 
-    const updated = await prisma.leaveRequest.update({
-      where: { id: req.params.id },
-      data: {
+    const updated = await db.LeaveRequest.findByIdAndUpdate(
+      req.params.id,
+      {
         status: 'CANCELLED',
         cancelReason: req.body.reason,
         cancelledAt: new Date(),
       },
-    });
+      { new: true }
+    );
 
     // Restore balance
     const year = dayjs(leave.startDate).year();
     if (leave.status === 'APPROVED') {
-      await prisma.leaveBalance.updateMany({
-        where: {
+      await db.LeaveBalance.updateMany(
+        {
           employeeId: leave.employeeId,
           leaveTypeId: leave.leaveTypeId,
           year,
         },
-        data: {
-          used: { decrement: Number(leave.totalDays) },
-        },
-      });
+        {
+          $inc: { used: -Number(leave.totalDays) },
+        }
+      );
     } else {
-      await prisma.leaveBalance.updateMany({
-        where: {
+      await db.LeaveBalance.updateMany(
+        {
           employeeId: leave.employeeId,
           leaveTypeId: leave.leaveTypeId,
           year,
         },
-        data: {
-          pending: { decrement: Number(leave.totalDays) },
-        },
-      });
+        {
+          $inc: { pending: -Number(leave.totalDays) },
+        }
+      );
     }
 
     res.json(updated);
@@ -657,45 +586,19 @@ router.post(
 router.get('/calendar/view', requirePermissions('leaves:read'), async (req: AuthRequest, res) => {
   const startDate = req.query.startDate as string || dayjs().startOf('month').format('YYYY-MM-DD');
   const endDate = req.query.endDate as string || dayjs().endOf('month').format('YYYY-MM-DD');
-  const departmentId = req.query.departmentId as string;
 
-  const where: any = {
+  const leaves = await db.LeaveRequest.find({
     tenantId: req.user!.tenantId,
-    status: { in: ['APPROVED', 'PENDING'] },
-    OR: [
-      {
-        startDate: { gte: new Date(startDate), lte: new Date(endDate) },
-      },
-      {
-        endDate: { gte: new Date(startDate), lte: new Date(endDate) },
-      },
-      {
-        startDate: { lte: new Date(startDate) },
-        endDate: { gte: new Date(endDate) },
-      },
+    status: { $in: ['APPROVED', 'PENDING'] },
+    $or: [
+      { startDate: { $gte: new Date(startDate), $lte: new Date(endDate) } },
+      { endDate: { $gte: new Date(startDate), $lte: new Date(endDate) } },
+      { startDate: { $lte: new Date(startDate) }, endDate: { $gte: new Date(endDate) } },
     ],
-  };
-
-  if (departmentId) {
-    where.employee = { departmentId };
-  }
-
-  const leaves = await prisma.leaveRequest.findMany({
-    where,
-    include: {
-      employee: {
-        select: {
-          id: true,
-          firstName: true,
-          lastName: true,
-          avatar: true,
-          department: { select: { name: true } },
-        },
-      },
-      leaveType: { select: { name: true, color: true } },
-    },
-    orderBy: { startDate: 'asc' },
-  });
+  })
+    .populate('employeeId', 'firstName lastName avatar departmentId')
+    .populate('leaveTypeId', 'name color')
+    .sort({ startDate: 1 });
 
   res.json(leaves);
 });

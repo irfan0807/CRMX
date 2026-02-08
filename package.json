@@ -13,8 +13,6 @@
     "lint": "turbo run lint",
     "test": "turbo run test",
     "test:e2e": "turbo run test:e2e",
-    "db:generate": "pnpm --filter @super-crm/database generate",
-    "db:migrate": "pnpm --filter @super-crm/database migrate",
     "db:seed": "pnpm --filter @super-crm/database seed",
     "docker:up": "docker-compose up -d",
     "docker:down": "docker-compose down",

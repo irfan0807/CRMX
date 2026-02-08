@@ -1,7 +1,7 @@
 import { Request, Response, NextFunction } from 'express';
 import jwt from 'jsonwebtoken';
 import { config } from '../config';
-import { prisma } from '../config/database';
+import { db } from '../config/database';
 import { UnauthorizedError, ForbiddenError } from './errorHandler';
 
 export interface AuthRequest extends Request {
@@ -36,30 +36,27 @@ export const authenticate = async (
     
     const decoded = jwt.verify(token, config.jwt.secret) as any;
 
-    const user = await prisma.user.findUnique({
-      where: { id: decoded.sub },
-      include: {
-        role: true,
-        tenant: true,
-      },
-    });
+    const user = await db.User.findById(decoded.sub).populate('roleId');
 
     if (!user || user.status !== 'ACTIVE' || user.deletedAt) {
       throw new UnauthorizedError('User not found or inactive');
     }
 
+    const role = user.roleId as any;
+    const tenantId = typeof user.tenantId === 'object' ? (user.tenantId as any)._id?.toString() : user.tenantId?.toString();
+
     req.user = {
-      id: user.id,
+      id: user._id.toString(),
       email: user.email,
       firstName: user.firstName,
       lastName: user.lastName,
-      tenantId: user.tenantId,
+      tenantId: tenantId || '',
       role: {
-        id: user.role.id,
-        name: user.role.name,
-        permissions: user.role.permissions as string[],
+        id: role._id.toString(),
+        name: role.name,
+        permissions: role.permissions as string[],
       },
-      employeeId: user.employeeId || undefined,
+      employeeId: user.employeeId?.toString() || undefined,
     };
 
     next();
@@ -136,24 +133,23 @@ export const optionalAuth = async (
     const token = authHeader.split(' ')[1];
     const decoded = jwt.verify(token, config.jwt.secret) as any;
 
-    const user = await prisma.user.findUnique({
-      where: { id: decoded.sub },
-      include: { role: true },
-    });
+    const user = await db.User.findById(decoded.sub).populate('roleId');
 
     if (user && user.status === 'ACTIVE' && !user.deletedAt) {
+      const role = user.roleId as any;
+      const tenantId = typeof user.tenantId === 'object' ? (user.tenantId as any)._id?.toString() : user.tenantId?.toString();
       req.user = {
-        id: user.id,
+        id: user._id.toString(),
         email: user.email,
         firstName: user.firstName,
         lastName: user.lastName,
-        tenantId: user.tenantId,
+        tenantId: tenantId || '',
         role: {
-          id: user.role.id,
-          name: user.role.name,
-          permissions: user.role.permissions as string[],
+          id: role._id.toString(),
+          name: role.name,
+          permissions: role.permissions as string[],
         },
-        employeeId: user.employeeId || undefined,
+        employeeId: user.employeeId?.toString(),
       };
     }
 

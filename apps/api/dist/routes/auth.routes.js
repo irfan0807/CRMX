@@ -26,7 +26,7 @@ const router = (0, express_1.Router)();
  *         application/json:
  *           schema:
  *             type: object
- *             required: [email, password, tenantId]
+ *             required: [email, password]
  *             properties:
  *               email:
  *                 type: string
@@ -43,20 +43,14 @@ const router = (0, express_1.Router)();
 router.post('/login', (0, validate_1.validate)([
     (0, express_validator_1.body)('email').isEmail().normalizeEmail(),
     (0, express_validator_1.body)('password').isLength({ min: 6 }),
-    (0, express_validator_1.body)('tenantId').notEmpty(),
+    (0, express_validator_1.body)('tenantId').optional(),
 ]), async (req, res) => {
     const { email, password, tenantId } = req.body;
-    const user = await database_1.prisma.user.findFirst({
-        where: {
-            email,
-            tenantId,
-            deletedAt: null,
-        },
-        include: {
-            role: true,
-            tenant: true,
-        },
-    });
+    const query = { email, deletedAt: null };
+    if (tenantId) {
+        query.tenantId = tenantId;
+    }
+    const user = await database_1.db.User.findOne(query).populate('roleId').populate('tenantId');
     if (!user) {
         throw new errorHandler_1.UnauthorizedError('Invalid credentials');
     }
@@ -67,12 +61,14 @@ router.post('/login', (0, validate_1.validate)([
     if (!isPasswordValid) {
         throw new errorHandler_1.UnauthorizedError('Invalid credentials');
     }
+    const role = user.roleId;
+    const tenant = user.tenantId;
     // Generate tokens
     const payload = {
-        sub: user.id,
+        sub: user._id.toString(),
         email: user.email,
-        tenantId: user.tenantId,
-        role: user.role.name,
+        tenantId: tenant._id.toString(),
+        role: role.name,
     };
     const accessToken = jsonwebtoken_1.default.sign(payload, config_1.config.jwt.secret, {
         expiresIn: config_1.config.jwt.expiresIn,
@@ -81,37 +77,48 @@ router.post('/login', (0, validate_1.validate)([
         expiresIn: config_1.config.jwt.refreshExpiresIn,
     });
     // Create session
-    await database_1.prisma.session.create({
-        data: {
-            userId: user.id,
-            token: accessToken,
-            refreshToken,
-            ipAddress: req.ip,
-            userAgent: req.headers['user-agent'],
-            expiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000),
-        },
+    await database_1.db.Session.create({
+        userId: user._id,
+        token: accessToken,
+        refreshToken,
+        ipAddress: req.ip,
+        userAgent: req.headers['user-agent'],
+        expiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000),
     });
     // Update last login
-    await database_1.prisma.user.update({
-        where: { id: user.id },
-        data: {
-            lastLoginAt: new Date(),
-            lastLoginIp: req.ip,
-        },
+    await database_1.db.User.updateOne({ _id: user._id }, {
+        lastLoginAt: new Date(),
+        lastLoginIp: req.ip,
     });
     // Audit log
-    await database_1.prisma.auditLog.create({
-        data: {
-            tenantId: user.tenantId,
-            userId: user.id,
-            action: 'LOGIN',
-            entityType: 'user',
-            entityId: user.id,
-            ipAddress: req.ip,
-            userAgent: req.headers['user-agent'],
-        },
+    await database_1.db.AuditLog.create({
+        tenantId: tenant._id,
+        userId: user._id,
+        action: 'LOGIN',
+        entityType: 'user',
+        entityId: user._id.toString(),
+        ipAddress: req.ip,
+        userAgent: req.headers['user-agent'],
     });
-    const { passwordHash, resetToken, resetTokenExpiry, mfaSecret, ...sanitizedUser } = user;
+    const sanitizedUser = {
+        id: user._id,
+        email: user.email,
+        firstName: user.firstName,
+        lastName: user.lastName,
+        avatar: user.avatar,
+        status: user.status,
+        tenantId: tenant._id,
+        role: {
+            id: role._id,
+            name: role.name,
+            permissions: role.permissions,
+        },
+        tenant: {
+            id: tenant._id,
+            name: tenant.name,
+            domain: tenant.domain,
+        },
+    };
     res.json({
         user: sanitizedUser,
         accessToken,
@@ -124,27 +131,6 @@ router.post('/login', (0, validate_1.validate)([
  *   post:
  *     tags: [Auth]
  *     summary: User registration
- *     requestBody:
- *       required: true
- *       content:
- *         application/json:
- *           schema:
- *             type: object
- *             required: [email, password, firstName, lastName, tenantId]
- *             properties:
- *               email:
- *                 type: string
- *               password:
- *                 type: string
- *               firstName:
- *                 type: string
- *               lastName:
- *                 type: string
- *               tenantId:
- *                 type: string
- *     responses:
- *       201:
- *         description: Registration successful
  */
 router.post('/register', (0, validate_1.validate)([
     (0, express_validator_1.body)('email').isEmail().normalizeEmail(),
@@ -157,50 +143,43 @@ router.post('/register', (0, validate_1.validate)([
 ]), async (req, res) => {
     const { email, password, firstName, lastName, tenantId } = req.body;
     // Check tenant
-    const tenant = await database_1.prisma.tenant.findUnique({
-        where: { id: tenantId },
-    });
+    const tenant = await database_1.db.Tenant.findById(tenantId);
     if (!tenant) {
         throw new errorHandler_1.BadRequestError('Invalid tenant');
     }
     // Check existing user
-    const existingUser = await database_1.prisma.user.findFirst({
-        where: { email, tenantId },
-    });
+    const existingUser = await database_1.db.User.findOne({ email, tenantId });
     if (existingUser) {
         throw new errorHandler_1.BadRequestError('Email already registered');
     }
     // Get or create default role
-    let role = await database_1.prisma.role.findFirst({
-        where: { tenantId, name: 'Employee' },
-    });
+    let role = await database_1.db.Role.findOne({ tenantId, name: 'Employee' });
     if (!role) {
-        role = await database_1.prisma.role.create({
-            data: {
-                tenantId,
-                name: 'Employee',
-                permissions: ['read:self', 'update:self'],
-                isSystem: true,
-            },
+        role = await database_1.db.Role.create({
+            tenantId,
+            name: 'Employee',
+            permissions: ['read:self', 'update:self'],
+            isSystem: true,
         });
     }
     const passwordHash = await bcryptjs_1.default.hash(password, config_1.config.security.bcryptRounds);
-    const user = await database_1.prisma.user.create({
-        data: {
-            tenantId,
-            email,
-            passwordHash,
-            firstName,
-            lastName,
-            roleId: role.id,
-            status: 'PENDING',
-        },
-        include: {
-            role: true,
-            tenant: true,
-        },
+    const user = await database_1.db.User.create({
+        tenantId,
+        email,
+        passwordHash,
+        firstName,
+        lastName,
+        roleId: role._id,
+        status: 'PENDING',
     });
-    const { passwordHash: _, ...sanitizedUser } = user;
+    const sanitizedUser = {
+        id: user._id,
+        email: user.email,
+        firstName: user.firstName,
+        lastName: user.lastName,
+        status: user.status,
+        tenantId: user.tenantId,
+    };
     res.status(201).json({
         user: sanitizedUser,
         message: 'Registration successful. Please wait for admin approval.',
@@ -212,43 +191,28 @@ router.post('/register', (0, validate_1.validate)([
  *   post:
  *     tags: [Auth]
  *     summary: Refresh access token
- *     requestBody:
- *       required: true
- *       content:
- *         application/json:
- *           schema:
- *             type: object
- *             required: [refreshToken]
- *             properties:
- *               refreshToken:
- *                 type: string
- *     responses:
- *       200:
- *         description: Token refreshed
  */
 router.post('/refresh', (0, validate_1.validate)([(0, express_validator_1.body)('refreshToken').notEmpty()]), async (req, res) => {
     const { refreshToken } = req.body;
     try {
         const decoded = jsonwebtoken_1.default.verify(refreshToken, config_1.config.jwt.secret);
-        const session = await database_1.prisma.session.findFirst({
-            where: {
-                refreshToken,
-                userId: decoded.sub,
-            },
-            include: {
-                user: {
-                    include: { role: true },
-                },
-            },
+        const session = await database_1.db.Session.findOne({
+            refreshToken,
+            userId: decoded.sub,
+        }).populate({
+            path: 'userId',
+            populate: { path: 'roleId' },
         });
         if (!session || session.expiresAt < new Date()) {
             throw new errorHandler_1.UnauthorizedError('Invalid refresh token');
         }
+        const user = session.userId;
+        const role = user.roleId;
         const payload = {
-            sub: session.user.id,
-            email: session.user.email,
-            tenantId: session.user.tenantId,
-            role: session.user.role.name,
+            sub: user._id.toString(),
+            email: user.email,
+            tenantId: user.tenantId.toString(),
+            role: role.name,
         };
         const newAccessToken = jsonwebtoken_1.default.sign(payload, config_1.config.jwt.secret, {
             expiresIn: config_1.config.jwt.expiresIn,
@@ -256,13 +220,10 @@ router.post('/refresh', (0, validate_1.validate)([(0, express_validator_1.body)(
         const newRefreshToken = jsonwebtoken_1.default.sign(payload, config_1.config.jwt.secret, {
             expiresIn: config_1.config.jwt.refreshExpiresIn,
         });
-        await database_1.prisma.session.update({
-            where: { id: session.id },
-            data: {
-                token: newAccessToken,
-                refreshToken: newRefreshToken,
-                expiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000),
-            },
+        await database_1.db.Session.updateOne({ _id: session._id }, {
+            token: newAccessToken,
+            refreshToken: newRefreshToken,
+            expiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000),
         });
         res.json({
             accessToken: newAccessToken,
@@ -281,26 +242,19 @@ router.post('/refresh', (0, validate_1.validate)([(0, express_validator_1.body)(
  *     summary: User logout
  *     security:
  *       - bearerAuth: []
- *     responses:
- *       200:
- *         description: Logout successful
  */
 router.post('/logout', auth_1.authenticate, async (req, res) => {
     const token = req.headers.authorization?.replace('Bearer ', '');
-    await database_1.prisma.session.deleteMany({
-        where: {
-            userId: req.user.id,
-            token,
-        },
+    await database_1.db.Session.deleteMany({
+        userId: req.user.id,
+        token,
     });
-    await database_1.prisma.auditLog.create({
-        data: {
-            tenantId: req.user.tenantId,
-            userId: req.user.id,
-            action: 'LOGOUT',
-            entityType: 'user',
-            entityId: req.user.id,
-        },
+    await database_1.db.AuditLog.create({
+        tenantId: req.user.tenantId,
+        userId: req.user.id,
+        action: 'LOGOUT',
+        entityType: 'user',
+        entityId: req.user.id,
     });
     res.json({ message: 'Logged out successfully' });
 });
@@ -312,28 +266,51 @@ router.post('/logout', auth_1.authenticate, async (req, res) => {
  *     summary: Get current user profile
  *     security:
  *       - bearerAuth: []
- *     responses:
- *       200:
- *         description: User profile
  */
 router.get('/me', auth_1.authenticate, async (req, res) => {
-    const user = await database_1.prisma.user.findUnique({
-        where: { id: req.user.id },
-        include: {
-            role: true,
-            tenant: true,
-            employee: {
-                include: {
-                    department: true,
-                    designation: true,
-                },
-            },
-        },
+    const user = await database_1.db.User.findById(req.user.id)
+        .populate('roleId')
+        .populate('tenantId')
+        .populate({
+        path: 'employeeId',
+        populate: [
+            { path: 'departmentId' },
+            { path: 'designationId' },
+        ],
     });
     if (!user) {
         throw new errorHandler_1.UnauthorizedError('User not found');
     }
-    const { passwordHash, resetToken, resetTokenExpiry, mfaSecret, ...sanitizedUser } = user;
+    const role = user.roleId;
+    const tenant = user.tenantId;
+    const employee = user.employeeId;
+    const sanitizedUser = {
+        id: user._id,
+        email: user.email,
+        firstName: user.firstName,
+        lastName: user.lastName,
+        avatar: user.avatar,
+        phone: user.phone,
+        status: user.status,
+        tenantId: tenant._id,
+        role: {
+            id: role._id,
+            name: role.name,
+            permissions: role.permissions,
+        },
+        tenant: {
+            id: tenant._id,
+            name: tenant.name,
+            domain: tenant.domain,
+            settings: tenant.settings,
+        },
+        employee: employee ? {
+            id: employee._id,
+            employeeNumber: employee.employeeNumber,
+            department: employee.departmentId,
+            designation: employee.designationId,
+        } : null,
+    };
     res.json(sanitizedUser);
 });
 /**
@@ -345,19 +322,18 @@ router.get('/me', auth_1.authenticate, async (req, res) => {
  */
 router.post('/forgot-password', (0, validate_1.validate)([
     (0, express_validator_1.body)('email').isEmail().normalizeEmail(),
-    (0, express_validator_1.body)('tenantId').notEmpty(),
+    (0, express_validator_1.body)('tenantId').optional(),
 ]), async (req, res) => {
     const { email, tenantId } = req.body;
-    const user = await database_1.prisma.user.findFirst({
-        where: { email, tenantId },
-    });
+    const query = { email };
+    if (tenantId) {
+        query.tenantId = tenantId;
+    }
+    const user = await database_1.db.User.findOne(query);
     if (user) {
         const resetToken = (0, nanoid_1.nanoid)(32);
         const resetTokenExpiry = new Date(Date.now() + 60 * 60 * 1000);
-        await database_1.prisma.user.update({
-            where: { id: user.id },
-            data: { resetToken, resetTokenExpiry },
-        });
+        await database_1.db.User.updateOne({ _id: user._id }, { resetToken, resetTokenExpiry });
         // TODO: Send email
     }
     res.json({
@@ -378,35 +354,26 @@ router.post('/reset-password', (0, validate_1.validate)([
         .matches(/^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[@$!%*?&])/),
 ]), async (req, res) => {
     const { token, password } = req.body;
-    const user = await database_1.prisma.user.findFirst({
-        where: {
-            resetToken: token,
-            resetTokenExpiry: { gt: new Date() },
-        },
+    const user = await database_1.db.User.findOne({
+        resetToken: token,
+        resetTokenExpiry: { $gt: new Date() },
     });
     if (!user) {
         throw new errorHandler_1.BadRequestError('Invalid or expired reset token');
     }
     const passwordHash = await bcryptjs_1.default.hash(password, config_1.config.security.bcryptRounds);
-    await database_1.prisma.user.update({
-        where: { id: user.id },
-        data: {
-            passwordHash,
-            resetToken: null,
-            resetTokenExpiry: null,
-        },
+    await database_1.db.User.updateOne({ _id: user._id }, {
+        passwordHash,
+        resetToken: null,
+        resetTokenExpiry: null,
     });
-    await database_1.prisma.session.deleteMany({
-        where: { userId: user.id },
-    });
-    await database_1.prisma.auditLog.create({
-        data: {
-            tenantId: user.tenantId,
-            userId: user.id,
-            action: 'PASSWORD_CHANGE',
-            entityType: 'user',
-            entityId: user.id,
-        },
+    await database_1.db.Session.deleteMany({ userId: user._id });
+    await database_1.db.AuditLog.create({
+        tenantId: user.tenantId,
+        userId: user._id,
+        action: 'PASSWORD_CHANGE',
+        entityType: 'user',
+        entityId: user._id.toString(),
     });
     res.json({ message: 'Password reset successfully' });
 });
@@ -426,9 +393,7 @@ router.post('/change-password', auth_1.authenticate, (0, validate_1.validate)([
         .matches(/^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[@$!%*?&])/),
 ]), async (req, res) => {
     const { currentPassword, newPassword } = req.body;
-    const user = await database_1.prisma.user.findUnique({
-        where: { id: req.user.id },
-    });
+    const user = await database_1.db.User.findById(req.user.id);
     if (!user) {
         throw new errorHandler_1.UnauthorizedError('User not found');
     }
@@ -437,18 +402,13 @@ router.post('/change-password', auth_1.authenticate, (0, validate_1.validate)([
         throw new errorHandler_1.BadRequestError('Current password is incorrect');
     }
     const passwordHash = await bcryptjs_1.default.hash(newPassword, config_1.config.security.bcryptRounds);
-    await database_1.prisma.user.update({
-        where: { id: user.id },
-        data: { passwordHash },
-    });
-    await database_1.prisma.auditLog.create({
-        data: {
-            tenantId: user.tenantId,
-            userId: user.id,
-            action: 'PASSWORD_CHANGE',
-            entityType: 'user',
-            entityId: user.id,
-        },
+    await database_1.db.User.updateOne({ _id: user._id }, { passwordHash });
+    await database_1.db.AuditLog.create({
+        tenantId: user.tenantId,
+        userId: user._id,
+        action: 'PASSWORD_CHANGE',
+        entityType: 'user',
+        entityId: user._id.toString(),
     });
     res.json({ message: 'Password changed successfully' });
 });

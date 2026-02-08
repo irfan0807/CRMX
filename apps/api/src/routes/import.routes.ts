@@ -1,18 +1,18 @@
-import { Router } from 'express';
+import { Router, type IRouter } from 'express';
 import { body, query } from 'express-validator';
 import multer from 'multer';
 import path from 'path';
 import * as XLSX from 'xlsx';
 import { parse as csvParse } from 'csv-parse/sync';
 import { v4 as uuidv4 } from 'uuid';
-import { prisma, paginate } from '../config/database';
+import { db, paginate } from '../config/database';
 import { validate } from '../middleware/validate';
 import { authenticate, requirePermissions, AuthRequest } from '../middleware/auth';
 import { NotFoundError, BadRequestError } from '../middleware/errorHandler';
 import { logger } from '../utils/logger';
 import { config } from '../config';
 
-const router = Router();
+const router: IRouter = Router();
 
 router.use(authenticate);
 
@@ -264,25 +264,23 @@ router.post(
     const { filePath, entity, columnMappings, options } = req.body;
 
     // Create import job
-    const importJob = await prisma.importJob.create({
-      data: {
-        tenantId: req.user!.tenantId,
-        entityType: entity,
-        fileName: path.basename(filePath),
-        filePath,
-        columnMappings,
-        status: 'PROCESSING',
-        startedAt: new Date(),
-        processedBy: req.user!.id,
-      },
+    const importJob = await db.ImportJob.create({
+      tenantId: req.user!.tenantId,
+      entityType: entity,
+      fileName: path.basename(filePath),
+      filePath,
+      columnMappings,
+      status: 'PROCESSING',
+      startedAt: new Date(),
+      processedBy: req.user!.id,
     });
 
     // Process import asynchronously
-    processImportAsync(importJob.id, filePath, entity, columnMappings, options, req.user!.tenantId);
+    processImportAsync(importJob._id.toString(), filePath, entity, columnMappings, options, req.user!.tenantId);
 
     res.json({
       message: 'Import started',
-      importJobId: importJob.id,
+      importJobId: importJob._id,
     });
   },
 );
@@ -361,42 +359,33 @@ async function processImportAsync(
 
       // Update progress every 100 rows
       if (i % 100 === 0) {
-        await prisma.importJob.update({
-          where: { id: jobId },
-          data: {
-            totalRows,
-            successCount,
-            failedCount,
-          },
+        await db.ImportJob.findByIdAndUpdate(jobId, {
+          totalRows,
+          successCount,
+          failedCount,
         });
       }
     }
 
     // Finalize import job
-    await prisma.importJob.update({
-      where: { id: jobId },
-      data: {
-        status: failedCount === 0 ? 'COMPLETED' : failedCount === totalRows ? 'FAILED' : 'PARTIAL',
-        completedAt: new Date(),
-        totalRows,
-        successCount,
-        failedCount,
-        errorDetails: errorDetails.length > 0 ? errorDetails : undefined,
-      },
+    await db.ImportJob.findByIdAndUpdate(jobId, {
+      status: failedCount === 0 ? 'COMPLETED' : failedCount === totalRows ? 'FAILED' : 'PARTIAL',
+      completedAt: new Date(),
+      totalRows,
+      successCount,
+      failedCount,
+      importErrors: errorDetails.length > 0 ? errorDetails : undefined,
     });
   } catch (error: any) {
     logger.error('Import job failed', { jobId, error: error.message });
 
-    await prisma.importJob.update({
-      where: { id: jobId },
-      data: {
-        status: 'FAILED',
-        completedAt: new Date(),
-        totalRows,
-        successCount,
-        failedCount,
-        errorDetails: [{ row: 0, error: error.message }],
-      },
+    await db.ImportJob.findByIdAndUpdate(jobId, {
+      status: 'FAILED',
+      completedAt: new Date(),
+      totalRows,
+      successCount,
+      failedCount,
+      importErrors: [{ row: 0, error: error.message }],
     });
   }
 }
@@ -407,40 +396,41 @@ async function importEmployee(
   tenantId: string,
   options: { skipDuplicates?: boolean; updateExisting?: boolean },
 ) {
-  const existing = await prisma.employee.findFirst({
-    where: {
-      tenantId,
-      OR: [{ email: data.email }, { employeeNumber: data.employeeNumber }].filter(Boolean),
-    },
-  });
+  const orConditions: any[] = [];
+  if (data.email) orConditions.push({ email: data.email });
+  if (data.employeeNumber) orConditions.push({ employeeNumber: data.employeeNumber });
+
+  const existing = orConditions.length > 0
+    ? await db.Employee.findOne({
+        tenantId,
+        $or: orConditions,
+      })
+    : null;
 
   if (existing) {
     if (options.skipDuplicates) {
       return;
     }
     if (options.updateExisting) {
-      await prisma.employee.update({
-        where: { id: existing.id },
-        data: {
-          firstName: data.firstName,
-          lastName: data.lastName,
-          phone: data.phone,
-          dateOfBirth: parseDate(data.dateOfBirth),
-          gender: data.gender,
-          maritalStatus: data.maritalStatus,
-          nationality: data.nationality,
-          address: data.address,
-          city: data.city,
-          state: data.state,
-          country: data.country,
-          postalCode: data.postalCode,
-          emergencyContact: data.emergencyContactName
-            ? {
-                name: data.emergencyContactName,
-                phone: data.emergencyContactPhone,
-              }
-            : undefined,
-        },
+      await db.Employee.findByIdAndUpdate(existing._id, {
+        firstName: data.firstName,
+        lastName: data.lastName,
+        phone: data.phone,
+        dateOfBirth: parseDate(data.dateOfBirth),
+        gender: data.gender,
+        maritalStatus: data.maritalStatus,
+        nationality: data.nationality,
+        address: data.address,
+        city: data.city,
+        state: data.state,
+        country: data.country,
+        postalCode: data.postalCode,
+        emergencyContact: data.emergencyContactName
+          ? {
+              name: data.emergencyContactName,
+              phone: data.emergencyContactPhone,
+            }
+          : undefined,
       });
       return;
     }
@@ -450,49 +440,49 @@ async function importEmployee(
   // Find department by code
   let departmentId: string | null = null;
   if (data.departmentCode) {
-    const dept = await prisma.department.findFirst({
-      where: { code: data.departmentCode, tenantId },
+    const dept = await db.Department.findOne({
+      code: data.departmentCode,
+      tenantId,
     });
-    departmentId = dept?.id || null;
+    departmentId = dept?._id?.toString() || null;
   }
 
   // Find designation by code
   let designationId: string | null = null;
   if (data.designationCode) {
-    const desig = await prisma.designation.findFirst({
-      where: { code: data.designationCode, tenantId },
+    const desig = await db.Designation.findOne({
+      code: data.designationCode,
+      tenantId,
     });
-    designationId = desig?.id || null;
+    designationId = desig?._id?.toString() || null;
   }
 
-  await prisma.employee.create({
-    data: {
-      tenantId,
-      firstName: data.firstName,
-      lastName: data.lastName,
-      email: data.email,
-      employeeNumber: data.employeeNumber || generateEmployeeNumber(),
-      phone: data.phone,
-      dateOfBirth: parseDate(data.dateOfBirth),
-      hireDate: parseDate(data.hireDate) || new Date(),
-      departmentId,
-      designationId,
-      gender: data.gender,
-      maritalStatus: data.maritalStatus,
-      nationality: data.nationality,
-      address: data.address,
-      city: data.city,
-      state: data.state,
-      country: data.country,
-      postalCode: data.postalCode,
-      emergencyContact: data.emergencyContactName
-        ? {
-            name: data.emergencyContactName,
-            phone: data.emergencyContactPhone,
-          }
-        : undefined,
-      status: 'ACTIVE',
-    },
+  await db.Employee.create({
+    tenantId,
+    firstName: data.firstName,
+    lastName: data.lastName,
+    email: data.email,
+    employeeNumber: data.employeeNumber || generateEmployeeNumber(),
+    phone: data.phone,
+    dateOfBirth: parseDate(data.dateOfBirth),
+    hireDate: parseDate(data.hireDate) || new Date(),
+    departmentId,
+    designationId,
+    gender: data.gender,
+    maritalStatus: data.maritalStatus,
+    nationality: data.nationality,
+    address: data.address,
+    city: data.city,
+    state: data.state,
+    country: data.country,
+    postalCode: data.postalCode,
+    emergencyContact: data.emergencyContactName
+      ? {
+          name: data.emergencyContactName,
+          phone: data.emergencyContactPhone,
+        }
+      : undefined,
+    status: 'ACTIVE',
   });
 }
 
@@ -501,20 +491,18 @@ async function importDepartment(
   tenantId: string,
   options: { skipDuplicates?: boolean; updateExisting?: boolean },
 ) {
-  const existing = await prisma.department.findFirst({
-    where: { code: data.code, tenantId },
+  const existing = await db.Department.findOne({
+    code: data.code,
+    tenantId,
   });
 
   if (existing) {
     if (options.skipDuplicates) return;
     if (options.updateExisting) {
-      await prisma.department.update({
-        where: { id: existing.id },
-        data: {
-          name: data.name,
-          description: data.description,
-          costCenter: data.costCenter,
-        },
+      await db.Department.findByIdAndUpdate(existing._id, {
+        name: data.name,
+        description: data.description,
+        costCenter: data.costCenter,
       });
       return;
     }
@@ -523,32 +511,40 @@ async function importDepartment(
 
   let parentId: string | null = null;
   if (data.parentCode) {
-    const parent = await prisma.department.findFirst({
-      where: { code: data.parentCode, tenantId },
+    const parent = await db.Department.findOne({
+      code: data.parentCode,
+      tenantId,
     });
-    parentId = parent?.id || null;
+    parentId = parent?._id?.toString() || null;
   }
 
-  await prisma.department.create({
-    data: {
-      tenantId,
-      name: data.name,
-      code: data.code,
-      description: data.description,
-      parentId,
-      costCenter: data.costCenter,
-      isActive: true,
-    },
+  await db.Department.create({
+    tenantId,
+    name: data.name,
+    code: data.code,
+    description: data.description,
+    parentId,
+    costCenter: data.costCenter,
+    isActive: true,
   });
 }
 
 async function importAttendance(data: Record<string, any>, tenantId: string) {
-  const employee = await prisma.employee.findFirst({
-    where: {
-      tenantId,
-      OR: [{ id: data.employeeId }, { employeeNumber: data.employeeId }, { email: data.employeeId }].filter(Boolean),
-    },
-  });
+  const orConditions: any[] = [];
+  if (data.employeeId) {
+    orConditions.push(
+      { _id: data.employeeId },
+      { employeeNumber: data.employeeId },
+      { email: data.employeeId }
+    );
+  }
+
+  const employee = orConditions.length > 0
+    ? await db.Employee.findOne({
+        tenantId,
+        $or: orConditions,
+      })
+    : null;
 
   if (!employee) {
     throw new Error(`Employee not found: ${data.employeeId}`);
@@ -559,17 +555,26 @@ async function importAttendance(data: Record<string, any>, tenantId: string) {
     throw new Error('Invalid date');
   }
 
-  await prisma.attendanceRecord.upsert({
-    where: {
-      tenantId_employeeId_date: {
-        tenantId,
-        employeeId: employee.id,
-        date,
-      },
-    },
-    create: {
+  // Try to find existing attendance record
+  const existingRecord = await db.AttendanceRecord.findOne({
+    tenantId,
+    employeeId: employee._id,
+    date,
+  });
+
+  if (existingRecord) {
+    await db.AttendanceRecord.findByIdAndUpdate(existingRecord._id, {
+      status: data.status || 'PRESENT',
+      checkIn: parseTime(data.checkIn),
+      checkOut: parseTime(data.checkOut),
+      workHours: data.workHours ? parseFloat(data.workHours) : null,
+      overtimeHours: data.overtimeHours ? parseFloat(data.overtimeHours) : null,
+      notes: data.notes,
+    });
+  } else {
+    await db.AttendanceRecord.create({
       tenantId,
-      employeeId: employee.id,
+      employeeId: employee._id,
       date,
       status: data.status || 'PRESENT',
       checkIn: parseTime(data.checkIn),
@@ -577,36 +582,45 @@ async function importAttendance(data: Record<string, any>, tenantId: string) {
       workHours: data.workHours ? parseFloat(data.workHours) : null,
       overtimeHours: data.overtimeHours ? parseFloat(data.overtimeHours) : null,
       notes: data.notes,
-    },
-    update: {
-      status: data.status || 'PRESENT',
-      checkIn: parseTime(data.checkIn),
-      checkOut: parseTime(data.checkOut),
-      workHours: data.workHours ? parseFloat(data.workHours) : null,
-      overtimeHours: data.overtimeHours ? parseFloat(data.overtimeHours) : null,
-      notes: data.notes,
-    },
-  });
+    });
+  }
 }
 
 async function importLeave(data: Record<string, any>, tenantId: string) {
-  const employee = await prisma.employee.findFirst({
-    where: {
-      tenantId,
-      OR: [{ id: data.employeeId }, { employeeNumber: data.employeeId }, { email: data.employeeId }].filter(Boolean),
-    },
-  });
+  const orConditions: any[] = [];
+  if (data.employeeId) {
+    orConditions.push(
+      { _id: data.employeeId },
+      { employeeNumber: data.employeeId },
+      { email: data.employeeId }
+    );
+  }
+
+  const employee = orConditions.length > 0
+    ? await db.Employee.findOne({
+        tenantId,
+        $or: orConditions,
+      })
+    : null;
 
   if (!employee) {
     throw new Error(`Employee not found: ${data.employeeId}`);
   }
 
-  const leaveType = await prisma.leaveType.findFirst({
-    where: {
-      tenantId,
-      OR: [{ id: data.leaveTypeCode }, { code: data.leaveTypeCode }].filter(Boolean),
-    },
-  });
+  const leaveTypeOrConditions: any[] = [];
+  if (data.leaveTypeCode) {
+    leaveTypeOrConditions.push(
+      { _id: data.leaveTypeCode },
+      { code: data.leaveTypeCode }
+    );
+  }
+
+  const leaveType = leaveTypeOrConditions.length > 0
+    ? await db.LeaveType.findOne({
+        tenantId,
+        $or: leaveTypeOrConditions,
+      })
+    : null;
 
   if (!leaveType) {
     throw new Error(`Leave type not found: ${data.leaveTypeCode}`);
@@ -621,19 +635,17 @@ async function importLeave(data: Record<string, any>, tenantId: string) {
 
   const totalDays = Math.ceil((endDate.getTime() - startDate.getTime()) / (1000 * 60 * 60 * 24)) + 1;
 
-  await prisma.leaveRequest.create({
-    data: {
-      tenantId,
-      employeeId: employee.id,
-      leaveTypeId: leaveType.id,
-      startDate,
-      endDate,
-      totalDays: data.isHalfDay ? 0.5 : totalDays,
-      isHalfDay: data.isHalfDay === 'true' || data.isHalfDay === true,
-      halfDayType: data.halfDayType,
-      reason: data.reason,
-      status: 'APPROVED', // Auto-approve imported leaves
-    },
+  await db.LeaveRequest.create({
+    tenantId,
+    employeeId: employee._id,
+    leaveTypeId: leaveType._id,
+    startDate,
+    endDate,
+    totalDays: data.isHalfDay ? 0.5 : totalDays,
+    isHalfDay: data.isHalfDay === 'true' || data.isHalfDay === true,
+    halfDayType: data.halfDayType,
+    reason: data.reason,
+    status: 'APPROVED', // Auto-approve imported leaves
   });
 }
 
@@ -642,52 +654,56 @@ async function importAsset(
   tenantId: string,
   options: { skipDuplicates?: boolean; updateExisting?: boolean },
 ) {
-  const existing = await prisma.asset.findFirst({
-    where: { assetTag: data.assetTag, tenantId },
+  const existing = await db.Asset.findOne({
+    assetTag: data.assetTag,
+    tenantId,
   });
 
   if (existing) {
     if (options.skipDuplicates) return;
     if (options.updateExisting) {
-      await prisma.asset.update({
-        where: { id: existing.id },
-        data: {
-          name: data.name,
-          serialNumber: data.serialNumber,
-          manufacturer: data.manufacturer,
-          model: data.model,
-        },
+      await db.Asset.findByIdAndUpdate(existing._id, {
+        name: data.name,
+        serialNumber: data.serialNumber,
+        manufacturer: data.manufacturer,
+        model: data.model,
       });
       return;
     }
     throw new Error('Duplicate asset found');
   }
 
-  const category = await prisma.assetCategory.findFirst({
-    where: {
-      tenantId,
-      OR: [{ id: data.categoryCode }, { code: data.categoryCode }].filter(Boolean),
-    },
-  });
+  const categoryOrConditions: any[] = [];
+  if (data.categoryCode) {
+    categoryOrConditions.push(
+      { _id: data.categoryCode },
+      { code: data.categoryCode }
+    );
+  }
+
+  const category = categoryOrConditions.length > 0
+    ? await db.AssetCategory.findOne({
+        tenantId,
+        $or: categoryOrConditions,
+      })
+    : null;
 
   if (!category) {
     throw new Error(`Asset category not found: ${data.categoryCode}`);
   }
 
-  await prisma.asset.create({
-    data: {
-      tenantId,
-      name: data.name,
-      assetTag: data.assetTag,
-      categoryId: category.id,
-      serialNumber: data.serialNumber,
-      manufacturer: data.manufacturer,
-      model: data.model,
-      purchaseDate: parseDate(data.purchaseDate),
-      purchasePrice: data.purchasePrice ? parseFloat(data.purchasePrice) : null,
-      warrantyExpiry: parseDate(data.warrantyExpiry),
-      status: 'AVAILABLE',
-    },
+  await db.Asset.create({
+    tenantId,
+    name: data.name,
+    assetTag: data.assetTag,
+    categoryId: category._id,
+    serialNumber: data.serialNumber,
+    manufacturer: data.manufacturer,
+    model: data.model,
+    purchaseDate: parseDate(data.purchaseDate),
+    purchasePrice: data.purchasePrice ? parseFloat(data.purchasePrice) : null,
+    warrantyExpiry: parseDate(data.warrantyExpiry),
+    status: 'AVAILABLE',
   });
 }
 
@@ -753,13 +769,11 @@ router.get(
     const limit = parseInt(req.query.limit as string) || 20;
 
     const result = await paginate(
-      prisma.importJob,
-      {
-        where: { tenantId: req.user!.tenantId },
-        orderBy: { createdAt: 'desc' },
-      },
+      db.ImportJob,
+      { tenantId: req.user!.tenantId },
       page,
       limit,
+      { createdAt: -1 },
     );
 
     res.json(result);
@@ -776,11 +790,9 @@ router.get(
  *       - bearerAuth: []
  */
 router.get('/jobs/:id', requirePermissions('import:read'), async (req: AuthRequest, res) => {
-  const job = await prisma.importJob.findFirst({
-    where: {
-      id: req.params.id,
-      tenantId: req.user!.tenantId,
-    },
+  const job = await db.ImportJob.findOne({
+    _id: req.params.id,
+    tenantId: req.user!.tenantId,
   });
 
   if (!job) {

@@ -19,7 +19,7 @@ import {
   File,
   FileImage,
   FileVideo,
-  FilePdf,
+  FileType,
   Grid,
   List,
 } from 'lucide-react';
@@ -69,7 +69,7 @@ const documentCategories = [
 const getFileIcon = (type: string) => {
   if (type.includes('image')) return FileImage;
   if (type.includes('video')) return FileVideo;
-  if (type.includes('pdf')) return FilePdf;
+  if (type.includes('pdf')) return FileType;
   return FileText;
 };
 

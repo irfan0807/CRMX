@@ -16,28 +16,23 @@ const authenticate = async (req, res, next) => {
         }
         const token = authHeader.split(' ')[1];
         const decoded = jsonwebtoken_1.default.verify(token, config_1.config.jwt.secret);
-        const user = await database_1.prisma.user.findUnique({
-            where: { id: decoded.sub },
-            include: {
-                role: true,
-                tenant: true,
-            },
-        });
+        const user = await database_1.db.User.findById(decoded.sub).populate('roleId').populate('tenantId');
         if (!user || user.status !== 'ACTIVE' || user.deletedAt) {
             throw new errorHandler_1.UnauthorizedError('User not found or inactive');
         }
+        const role = user.roleId;
         req.user = {
-            id: user.id,
+            id: user._id.toString(),
             email: user.email,
             firstName: user.firstName,
             lastName: user.lastName,
-            tenantId: user.tenantId,
+            tenantId: user.tenantId.toString(),
             role: {
-                id: user.role.id,
-                name: user.role.name,
-                permissions: user.role.permissions,
+                id: role._id.toString(),
+                name: role.name,
+                permissions: role.permissions,
             },
-            employeeId: user.employeeId || undefined,
+            employeeId: user.employeeId?.toString() || undefined,
         };
         next();
     }
@@ -96,7 +91,7 @@ const optionalAuth = async (req, res, next) => {
         }
         const token = authHeader.split(' ')[1];
         const decoded = jsonwebtoken_1.default.verify(token, config_1.config.jwt.secret);
-        const user = await database_1.prisma.user.findUnique({
+        const user = await prisma.user.findUnique({
             where: { id: decoded.sub },
             include: { role: true },
         });
