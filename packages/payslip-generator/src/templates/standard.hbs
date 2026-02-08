@@ -1,0 +1,668 @@
+<!DOCTYPE html>
+<html lang="{{options.locale}}">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Payslip - {{employee.firstName}} {{employee.lastName}} - {{formatDate payPeriod.endDate options.dateFormat}}</title>
+  <style>
+    * {
+      margin: 0;
+      padding: 0;
+      box-sizing: border-box;
+    }
+    
+    body {
+      font-family: 'Helvetica Neue', Arial, sans-serif;
+      font-size: 10pt;
+      color: #333;
+      line-height: 1.4;
+      background: #fff;
+    }
+    
+    .payslip {
+      max-width: 800px;
+      margin: 0 auto;
+      padding: 20px;
+    }
+    
+    /* Header */
+    .header {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      border-bottom: 2px solid #2563eb;
+      padding-bottom: 15px;
+      margin-bottom: 20px;
+    }
+    
+    .company-info {
+      flex: 1;
+    }
+    
+    .company-logo {
+      max-height: 60px;
+      max-width: 200px;
+      margin-bottom: 10px;
+    }
+    
+    .company-name {
+      font-size: 18pt;
+      font-weight: bold;
+      color: #1e40af;
+      margin-bottom: 5px;
+    }
+    
+    .company-address {
+      font-size: 9pt;
+      color: #666;
+    }
+    
+    .payslip-title {
+      text-align: right;
+    }
+    
+    .payslip-title h1 {
+      font-size: 24pt;
+      color: #1e40af;
+      text-transform: uppercase;
+      letter-spacing: 2px;
+    }
+    
+    .payslip-number {
+      font-size: 10pt;
+      color: #666;
+      margin-top: 5px;
+    }
+    
+    .payslip-status {
+      display: inline-block;
+      padding: 3px 10px;
+      border-radius: 3px;
+      font-size: 9pt;
+      font-weight: bold;
+      margin-top: 5px;
+    }
+    
+    .status-final {
+      background: #dcfce7;
+      color: #166534;
+    }
+    
+    .status-draft {
+      background: #fef3c7;
+      color: #92400e;
+    }
+    
+    /* Info Sections */
+    .info-section {
+      display: flex;
+      gap: 30px;
+      margin-bottom: 20px;
+    }
+    
+    .info-box {
+      flex: 1;
+      background: #f8fafc;
+      border: 1px solid #e2e8f0;
+      border-radius: 6px;
+      padding: 15px;
+    }
+    
+    .info-box h3 {
+      font-size: 11pt;
+      color: #1e40af;
+      margin-bottom: 10px;
+      padding-bottom: 5px;
+      border-bottom: 1px solid #e2e8f0;
+    }
+    
+    .info-row {
+      display: flex;
+      justify-content: space-between;
+      padding: 4px 0;
+    }
+    
+    .info-label {
+      color: #64748b;
+      font-size: 9pt;
+    }
+    
+    .info-value {
+      font-weight: 500;
+      color: #334155;
+    }
+    
+    /* Tables */
+    .table-section {
+      margin-bottom: 20px;
+    }
+    
+    .table-section h3 {
+      font-size: 12pt;
+      color: #1e40af;
+      margin-bottom: 10px;
+      padding: 8px 12px;
+      background: #eff6ff;
+      border-radius: 4px;
+    }
+    
+    table {
+      width: 100%;
+      border-collapse: collapse;
+    }
+    
+    th, td {
+      padding: 8px 12px;
+      text-align: left;
+      border-bottom: 1px solid #e2e8f0;
+    }
+    
+    th {
+      background: #f8fafc;
+      font-weight: 600;
+      color: #475569;
+      font-size: 9pt;
+      text-transform: uppercase;
+    }
+    
+    td {
+      font-size: 10pt;
+    }
+    
+    .amount {
+      text-align: right;
+      font-family: 'Courier New', monospace;
+    }
+    
+    .amount-positive {
+      color: #166534;
+    }
+    
+    .amount-negative {
+      color: #dc2626;
+    }
+    
+    /* Summary Box */
+    .summary-section {
+      display: flex;
+      gap: 20px;
+      margin-bottom: 20px;
+    }
+    
+    .earnings-deductions {
+      flex: 2;
+      display: flex;
+      gap: 20px;
+    }
+    
+    .earnings-box, .deductions-box {
+      flex: 1;
+    }
+    
+    .net-pay-box {
+      flex: 1;
+      background: linear-gradient(135deg, #1e40af 0%, #3b82f6 100%);
+      color: white;
+      border-radius: 8px;
+      padding: 20px;
+      text-align: center;
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+    }
+    
+    .net-pay-label {
+      font-size: 12pt;
+      opacity: 0.9;
+      margin-bottom: 5px;
+    }
+    
+    .net-pay-amount {
+      font-size: 28pt;
+      font-weight: bold;
+      font-family: 'Courier New', monospace;
+    }
+    
+    .net-pay-words {
+      font-size: 9pt;
+      opacity: 0.8;
+      margin-top: 10px;
+      font-style: italic;
+    }
+    
+    /* YTD Summary */
+    .ytd-section {
+      background: #fefce8;
+      border: 1px solid #fef08a;
+      border-radius: 6px;
+      padding: 15px;
+      margin-bottom: 20px;
+    }
+    
+    .ytd-section h3 {
+      font-size: 11pt;
+      color: #854d0e;
+      margin-bottom: 10px;
+    }
+    
+    .ytd-grid {
+      display: flex;
+      gap: 30px;
+    }
+    
+    .ytd-item {
+      flex: 1;
+      text-align: center;
+    }
+    
+    .ytd-label {
+      font-size: 9pt;
+      color: #a16207;
+    }
+    
+    .ytd-value {
+      font-size: 14pt;
+      font-weight: bold;
+      color: #854d0e;
+    }
+    
+    /* Leave Balance */
+    .leave-section {
+      margin-bottom: 20px;
+    }
+    
+    .leave-grid {
+      display: flex;
+      gap: 15px;
+    }
+    
+    .leave-item {
+      flex: 1;
+      background: #f8fafc;
+      border: 1px solid #e2e8f0;
+      border-radius: 6px;
+      padding: 10px;
+      text-align: center;
+    }
+    
+    .leave-type {
+      font-size: 9pt;
+      color: #64748b;
+      margin-bottom: 5px;
+    }
+    
+    .leave-balance {
+      font-size: 16pt;
+      font-weight: bold;
+      color: #1e40af;
+    }
+    
+    .leave-detail {
+      font-size: 8pt;
+      color: #94a3b8;
+    }
+    
+    /* Footer */
+    .footer {
+      border-top: 1px solid #e2e8f0;
+      padding-top: 15px;
+      margin-top: 20px;
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-end;
+    }
+    
+    .footer-note {
+      font-size: 8pt;
+      color: #94a3b8;
+      max-width: 60%;
+    }
+    
+    .generated-at {
+      font-size: 8pt;
+      color: #94a3b8;
+      text-align: right;
+    }
+    
+    /* Watermark */
+    .watermark {
+      position: fixed;
+      top: 50%;
+      left: 50%;
+      transform: translate(-50%, -50%) rotate(-45deg);
+      font-size: 80pt;
+      color: rgba(0, 0, 0, 0.03);
+      font-weight: bold;
+      pointer-events: none;
+      z-index: -1;
+    }
+    
+    /* Print Styles */
+    @media print {
+      body {
+        print-color-adjust: exact;
+        -webkit-print-color-adjust: exact;
+      }
+      
+      .payslip {
+        padding: 0;
+      }
+      
+      .net-pay-box {
+        -webkit-print-color-adjust: exact;
+        print-color-adjust: exact;
+      }
+    }
+    
+    {{#if options.customCSS}}
+    {{{options.customCSS}}}
+    {{/if}}
+  </style>
+</head>
+<body>
+  {{#if options.watermark}}
+  <div class="watermark">{{options.watermark}}</div>
+  {{/if}}
+  
+  <div class="payslip">
+    <!-- Header -->
+    <div class="header">
+      <div class="company-info">
+        {{#if options.showCompanyLogo}}
+        {{#if company.logo}}
+        <img src="{{company.logo}}" alt="{{company.name}}" class="company-logo">
+        {{/if}}
+        {{/if}}
+        <div class="company-name">{{company.name}}</div>
+        <div class="company-address">
+          {{company.address}}<br>
+          {{company.city}}, {{company.state}} {{company.postalCode}}<br>
+          {{company.country}}
+          {{#if company.taxId}}<br>Tax ID: {{company.taxId}}{{/if}}
+        </div>
+      </div>
+      <div class="payslip-title">
+        <h1>Payslip</h1>
+        <div class="payslip-number">{{payslipNumber}}</div>
+        <div class="payslip-status status-{{toLowerCase status}}">{{status}}</div>
+      </div>
+    </div>
+    
+    <!-- Employee & Pay Period Info -->
+    <div class="info-section">
+      <div class="info-box">
+        <h3>Employee Details</h3>
+        <div class="info-row">
+          <span class="info-label">Name</span>
+          <span class="info-value">{{employee.firstName}} {{employee.lastName}}</span>
+        </div>
+        <div class="info-row">
+          <span class="info-label">Employee ID</span>
+          <span class="info-value">{{employee.employeeId}}</span>
+        </div>
+        <div class="info-row">
+          <span class="info-label">Department</span>
+          <span class="info-value">{{employee.department}}</span>
+        </div>
+        <div class="info-row">
+          <span class="info-label">Designation</span>
+          <span class="info-value">{{employee.designation}}</span>
+        </div>
+        {{#if employee.taxId}}
+        <div class="info-row">
+          <span class="info-label">Tax ID</span>
+          <span class="info-value">{{employee.taxId}}</span>
+        </div>
+        {{/if}}
+      </div>
+      
+      <div class="info-box">
+        <h3>Pay Period</h3>
+        <div class="info-row">
+          <span class="info-label">Period</span>
+          <span class="info-value">{{formatDate payPeriod.startDate options.dateFormat}} - {{formatDate payPeriod.endDate options.dateFormat}}</span>
+        </div>
+        <div class="info-row">
+          <span class="info-label">Pay Date</span>
+          <span class="info-value">{{formatDate payPeriod.payDate options.dateFormat}}</span>
+        </div>
+        <div class="info-row">
+          <span class="info-label">Working Days</span>
+          <span class="info-value">{{payPeriod.workingDays}}</span>
+        </div>
+        <div class="info-row">
+          <span class="info-label">Days Present</span>
+          <span class="info-value">{{payPeriod.presentDays}}</span>
+        </div>
+        <div class="info-row">
+          <span class="info-label">Leave Days</span>
+          <span class="info-value">{{payPeriod.leaveDays}}</span>
+        </div>
+      </div>
+      
+      {{#if options.showBankDetails}}
+      {{#if bankDetails}}
+      <div class="info-box">
+        <h3>Payment Details</h3>
+        <div class="info-row">
+          <span class="info-label">Bank</span>
+          <span class="info-value">{{bankDetails.bankName}}</span>
+        </div>
+        <div class="info-row">
+          <span class="info-label">Account</span>
+          <span class="info-value">{{maskAccountNumber bankDetails.accountNumber}}</span>
+        </div>
+        {{#if bankDetails.ifscCode}}
+        <div class="info-row">
+          <span class="info-label">IFSC</span>
+          <span class="info-value">{{bankDetails.ifscCode}}</span>
+        </div>
+        {{/if}}
+      </div>
+      {{/if}}
+      {{/if}}
+    </div>
+    
+    <!-- Earnings & Deductions -->
+    <div class="summary-section">
+      <div class="earnings-deductions">
+        <!-- Earnings -->
+        <div class="earnings-box table-section">
+          <h3>Earnings</h3>
+          <table>
+            <thead>
+              <tr>
+                <th>Component</th>
+                <th class="amount">Amount</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>Basic Salary</td>
+                <td class="amount amount-positive">{{formatCurrency earnings.basic}}</td>
+              </tr>
+              {{#each earnings.allowances}}
+              <tr>
+                <td>{{name}}</td>
+                <td class="amount amount-positive">{{formatCurrency amount}}</td>
+              </tr>
+              {{/each}}
+              {{#if earnings.overtime.amount}}
+              <tr>
+                <td>Overtime ({{earnings.overtime.hours}} hrs @ {{formatCurrency earnings.overtime.rate}}/hr)</td>
+                <td class="amount amount-positive">{{formatCurrency earnings.overtime.amount}}</td>
+              </tr>
+              {{/if}}
+              {{#each earnings.bonuses}}
+              <tr>
+                <td>{{name}}</td>
+                <td class="amount amount-positive">{{formatCurrency amount}}</td>
+              </tr>
+              {{/each}}
+              {{#each earnings.reimbursements}}
+              <tr>
+                <td>{{name}}</td>
+                <td class="amount amount-positive">{{formatCurrency amount}}</td>
+              </tr>
+              {{/each}}
+              {{#each earnings.otherEarnings}}
+              <tr>
+                <td>{{name}}</td>
+                <td class="amount amount-positive">{{formatCurrency amount}}</td>
+              </tr>
+              {{/each}}
+            </tbody>
+            <tfoot>
+              <tr>
+                <th>Gross Earnings</th>
+                <th class="amount amount-positive">{{formatCurrency earnings.grossEarnings}}</th>
+              </tr>
+            </tfoot>
+          </table>
+        </div>
+        
+        <!-- Deductions -->
+        <div class="deductions-box table-section">
+          <h3>Deductions</h3>
+          <table>
+            <thead>
+              <tr>
+                <th>Component</th>
+                <th class="amount">Amount</th>
+              </tr>
+            </thead>
+            <tbody>
+              {{#each deductions.taxes}}
+              <tr>
+                <td>{{name}}</td>
+                <td class="amount amount-negative">{{formatCurrency amount}}</td>
+              </tr>
+              {{/each}}
+              {{#each deductions.statutory}}
+              <tr>
+                <td>{{name}}{{#if ../options.showEmployerContributions}} (Emp){{/if}}</td>
+                <td class="amount amount-negative">{{formatCurrency employeeContribution}}</td>
+              </tr>
+              {{/each}}
+              {{#each deductions.benefits}}
+              <tr>
+                <td>{{name}}</td>
+                <td class="amount amount-negative">{{formatCurrency amount}}</td>
+              </tr>
+              {{/each}}
+              {{#each deductions.loans}}
+              <tr>
+                <td>{{name}} (EMI {{currentInstallment}}/{{totalInstallments}})</td>
+                <td class="amount amount-negative">{{formatCurrency emiAmount}}</td>
+              </tr>
+              {{/each}}
+              {{#each deductions.otherDeductions}}
+              <tr>
+                <td>{{name}}</td>
+                <td class="amount amount-negative">{{formatCurrency amount}}</td>
+              </tr>
+              {{/each}}
+            </tbody>
+            <tfoot>
+              <tr>
+                <th>Total Deductions</th>
+                <th class="amount amount-negative">{{formatCurrency deductions.totalDeductions}}</th>
+              </tr>
+            </tfoot>
+          </table>
+        </div>
+      </div>
+      
+      <!-- Net Pay Box -->
+      <div class="net-pay-box">
+        <div class="net-pay-label">Net Pay</div>
+        <div class="net-pay-amount">{{formatCurrency netPay}}</div>
+        <div class="net-pay-words">{{amountInWords netPay}}</div>
+      </div>
+    </div>
+    
+    {{#if options.showEmployerContributions}}
+    <!-- Employer Contributions -->
+    {{#if deductions.statutory}}
+    <div class="table-section">
+      <h3>Employer Contributions (Not part of your pay)</h3>
+      <table>
+        <thead>
+          <tr>
+            <th>Component</th>
+            <th class="amount">Amount</th>
+          </tr>
+        </thead>
+        <tbody>
+          {{#each deductions.statutory}}
+          {{#if employerContribution}}
+          <tr>
+            <td>{{name}}</td>
+            <td class="amount">{{formatCurrency employerContribution}}</td>
+          </tr>
+          {{/if}}
+          {{/each}}
+        </tbody>
+      </table>
+    </div>
+    {{/if}}
+    {{/if}}
+    
+    {{#if options.showYTDSummary}}
+    {{#if ytdSummary}}
+    <!-- YTD Summary -->
+    <div class="ytd-section">
+      <h3>Year-to-Date Summary</h3>
+      <div class="ytd-grid">
+        <div class="ytd-item">
+          <div class="ytd-label">Gross Earnings</div>
+          <div class="ytd-value">{{formatCurrency ytdSummary.grossEarnings}}</div>
+        </div>
+        <div class="ytd-item">
+          <div class="ytd-label">Total Deductions</div>
+          <div class="ytd-value">{{formatCurrency ytdSummary.totalDeductions}}</div>
+        </div>
+        <div class="ytd-item">
+          <div class="ytd-label">Net Pay</div>
+          <div class="ytd-value">{{formatCurrency ytdSummary.netPay}}</div>
+        </div>
+        <div class="ytd-item">
+          <div class="ytd-label">Tax Paid</div>
+          <div class="ytd-value">{{formatCurrency ytdSummary.taxPaid}}</div>
+        </div>
+      </div>
+    </div>
+    {{/if}}
+    {{/if}}
+    
+    {{#if options.showLeaveBalances}}
+    {{#if leaveBalances}}
+    <!-- Leave Balances -->
+    <div class="leave-section">
+      <h3 style="font-size: 11pt; color: #1e40af; margin-bottom: 10px;">Leave Balances</h3>
+      <div class="leave-grid">
+        {{#each leaveBalances}}
+        <div class="leave-item">
+          <div class="leave-type">{{type}}</div>
+          <div class="leave-balance">{{balance}}</div>
+          <div class="leave-detail">Used: {{used}} / {{allocated}}</div>
+        </div>
+        {{/each}}
+      </div>
+    </div>
+    {{/if}}
+    {{/if}}
+    
+    <!-- Footer -->
+    <div class="footer">
+      <div class="footer-note">
+        This is a computer-generated payslip and does not require a signature.
+        For any queries, please contact your HR department.
+      </div>
+      <div class="generated-at">
+        Generated on {{formatDate generatedAt 'MMM dd, yyyy HH:mm'}}
+      </div>
+    </div>
+  </div>
+</body>
+</html>

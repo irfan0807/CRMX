@@ -1,0 +1,31 @@
+{
+  "name": "@super-crm/import-service",
+  "version": "1.0.0",
+  "description": "Excel/CSV Import Service for Super CRM",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "scripts": {
+    "dev": "tsx watch src/index.ts",
+    "build": "tsup src/index.ts --format cjs,esm --external xlsx --external csv-parse --external csv-stringify --external date-fns --external lodash --external uuid --external zod --external p-queue --external events",
+    "test": "vitest"
+  },
+  "dependencies": {
+    "xlsx": "^0.18.5",
+    "csv-parse": "^5.5.3",
+    "csv-stringify": "^6.4.5",
+    "date-fns": "^3.2.0",
+    "lodash": "^4.17.21",
+    "uuid": "^9.0.1",
+    "zod": "^3.22.4",
+    "p-queue": "^8.0.1",
+    "events": "^3.3.0"
+  },
+  "devDependencies": {
+    "@types/lodash": "^4.14.202",
+    "@types/uuid": "^9.0.7",
+    "typescript": "^5.3.3",
+    "tsx": "^4.7.0",
+    "tsup": "^8.0.1",
+    "vitest": "^1.2.0"
+  }
+}

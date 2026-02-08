@@ -1,0 +1,8 @@
+
+> @super-crm/web@1.0.0 build /Users/macbook/Desktop/FullStack-App/CRMX/apps/web
+> next build
+
+   ▲ Next.js 14.1.0
+   - Environments: .env.local
+
+   Creating an optimized production build ...

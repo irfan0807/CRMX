@@ -1,0 +1,32 @@
+{
+  "name": "@super-crm/sap-connector",
+  "version": "1.0.0",
+  "description": "SAP Integration Connector for Super CRM",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "scripts": {
+    "dev": "tsx watch src/index.ts",
+    "build": "tsup src/index.ts --format cjs,esm --external uuid --external axios --external xml2js --external date-fns --external lodash --external winston --external p-retry --external p-queue",
+    "lint": "eslint src/",
+    "test": "vitest"
+  },
+  "dependencies": {
+    "axios": "^1.6.5",
+    "xml2js": "^0.6.2",
+    "date-fns": "^3.2.0",
+    "lodash": "^4.17.21",
+    "winston": "^3.11.0",
+    "p-retry": "^6.2.0",
+    "p-queue": "^8.0.1",
+    "uuid": "^9.0.1"
+  },
+  "devDependencies": {
+    "@types/lodash": "^4.14.202",
+    "@types/xml2js": "^0.4.14",
+    "@types/uuid": "^9.0.7",
+    "typescript": "^5.3.3",
+    "tsx": "^4.7.0",
+    "tsup": "^8.0.1",
+    "vitest": "^1.2.0"
+  }
+}

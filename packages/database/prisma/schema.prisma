@@ -1,0 +1,1786 @@
+// Super CRM - Complete Database Schema
+// Multi-tenant, Enterprise-grade HR & Payroll Management
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ============================================================================
+// MULTI-TENANCY & AUTHENTICATION
+// ============================================================================
+
+model Tenant {
+  id                String    @id @default(cuid())
+  name              String
+  slug              String    @unique
+  domain            String?   @unique
+  logo              String?
+  settings          Json      @default("{}")
+  subscriptionTier  SubscriptionTier @default(STARTER)
+  subscriptionStatus SubscriptionStatus @default(ACTIVE)
+  maxEmployees      Int       @default(50)
+  maxAdmins         Int       @default(5)
+  
+  // Billing
+  billingEmail      String?
+  billingAddress    Json?
+  stripeCustomerId  String?   @unique
+  
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
+  deletedAt         DateTime?
+  
+  // Relations
+  users             User[]
+  employees         Employee[]
+  departments       Department[]
+  roles             Role[]
+  payrollConfigs    PayrollConfig[]
+  taxRules          TaxRule[]
+  leaveTypes        LeaveType[]
+  assetCategories   AssetCategory[]
+  assets            Asset[]
+  policies          Policy[]
+  announcements     Announcement[]
+  integrations      Integration[]
+  importJobs        ImportJob[]
+  auditLogs         AuditLog[]
+  workflows         Workflow[]
+  insights          Insight[]
+  
+  @@index([slug])
+  @@index([domain])
+}
+
+enum SubscriptionTier {
+  STARTER
+  PROFESSIONAL
+  ENTERPRISE
+  UNLIMITED
+}
+
+enum SubscriptionStatus {
+  ACTIVE
+  PAST_DUE
+  CANCELLED
+  SUSPENDED
+}
+
+model User {
+  id                String    @id @default(cuid())
+  tenantId          String
+  tenant            Tenant    @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  
+  email             String
+  passwordHash      String
+  firstName         String
+  lastName          String
+  avatar            String?
+  phone             String?
+  
+  status            UserStatus @default(ACTIVE)
+  emailVerified     Boolean   @default(false)
+  emailVerifiedAt   DateTime?
+  
+  // MFA
+  mfaEnabled        Boolean   @default(false)
+  mfaSecret         String?
+  
+  // Password reset
+  resetToken        String?
+  resetTokenExpiry  DateTime?
+  
+  // Linked employee (if user is also an employee)
+  employeeId        String?   @unique
+  employee          Employee? @relation(fields: [employeeId], references: [id])
+  
+  // RBAC
+  roleId            String
+  role              Role      @relation(fields: [roleId], references: [id])
+  
+  lastLoginAt       DateTime?
+  lastLoginIp       String?
+  
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
+  deletedAt         DateTime?
+  
+  // Relations
+  sessions          Session[]
+  auditLogs         AuditLog[]
+  createdWorkflows  Workflow[]  @relation("WorkflowCreator")
+  workflowApprovals WorkflowApproval[]
+  notifications     Notification[]
+  
+  @@unique([tenantId, email])
+  @@index([tenantId])
+  @@index([email])
+}
+
+enum UserStatus {
+  ACTIVE
+  INACTIVE
+  SUSPENDED
+  PENDING
+}
+
+model Session {
+  id            String   @id @default(cuid())
+  userId        String
+  user          User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  
+  token         String   @unique
+  refreshToken  String?  @unique
+  userAgent     String?
+  ipAddress     String?
+  
+  expiresAt     DateTime
+  createdAt     DateTime @default(now())
+  
+  @@index([userId])
+  @@index([token])
+}
+
+model Role {
+  id          String   @id @default(cuid())
+  tenantId    String
+  tenant      Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  
+  name        String
+  description String?
+  permissions Json     // Array of permission strings
+  isSystem    Boolean  @default(false) // System roles cannot be deleted
+  
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+  
+  users       User[]
+  
+  @@unique([tenantId, name])
+  @@index([tenantId])
+}
+
+// ============================================================================
+// HR MODULE - EMPLOYEE MANAGEMENT
+// ============================================================================
+
+model Employee {
+  id                String   @id @default(cuid())
+  tenantId          String
+  tenant            Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  
+  // Basic Info
+  employeeNumber    String
+  firstName         String
+  lastName          String
+  middleName        String?
+  displayName       String?
+  email             String
+  personalEmail     String?
+  phone             String?
+  mobilePhone       String?
+  
+  // Demographics
+  dateOfBirth       DateTime?
+  gender            Gender?
+  maritalStatus     MaritalStatus?
+  nationality       String?
+  bloodGroup        String?
+  
+  // Employment Details
+  departmentId      String
+  department        Department @relation(fields: [departmentId], references: [id])
+  
+  designationId     String?
+  designation       Designation? @relation(fields: [designationId], references: [id])
+  
+  managerId         String?
+  manager           Employee?  @relation("ManagerRelation", fields: [managerId], references: [id])
+  directReports     Employee[] @relation("ManagerRelation")
+  
+  employmentType    EmploymentType @default(FULL_TIME)
+  employmentStatus  EmploymentStatus @default(ACTIVE)
+  
+  // Dates
+  hireDate          DateTime
+  probationEndDate  DateTime?
+  confirmationDate  DateTime?
+  terminationDate   DateTime?
+  lastWorkingDay    DateTime?
+  
+  // Work Location
+  workLocationId    String?
+  workLocation      WorkLocation? @relation(fields: [workLocationId], references: [id])
+  remoteWork        Boolean   @default(false)
+  
+  // Address
+  currentAddress    Json?
+  permanentAddress  Json?
+  
+  // Bank Details (encrypted)
+  bankName          String?
+  bankAccountNumber String?
+  bankRoutingNumber String?
+  bankIban          String?
+  bankSwift         String?
+  
+  // Tax & Compliance
+  taxId             String?   // SSN, PAN, etc.
+  taxFilingStatus   String?
+  
+  // Emergency Contact
+  emergencyContact  Json?
+  
+  // Avatar & Bio
+  avatar            String?
+  bio               String?
+  
+  // Metadata
+  customFields      Json      @default("{}")
+  tags              String[]
+  
+  // External IDs (for integrations)
+  sapEmployeeId     String?
+  externalIds       Json      @default("{}")
+  
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
+  deletedAt         DateTime?
+  
+  // Relations
+  user              User?
+  salaryRecords     SalaryRecord[]
+  attendanceRecords AttendanceRecord[]
+  leaveRequests     LeaveRequest[]
+  leaveBalances     LeaveBalance[]
+  performanceReviews PerformanceReview[] @relation("ReviewedEmployee")
+  givenReviews      PerformanceReview[] @relation("Reviewer")
+  documents         Document[]
+  assets            Asset[]
+  payslips          Payslip[]
+  onboarding        OnboardingTask[]
+  offboarding       OffboardingTask[]
+  
+  @@unique([tenantId, employeeNumber])
+  @@unique([tenantId, email])
+  @@index([tenantId])
+  @@index([departmentId])
+  @@index([managerId])
+  @@index([employmentStatus])
+}
+
+enum Gender {
+  MALE
+  FEMALE
+  OTHER
+  PREFER_NOT_TO_SAY
+}
+
+enum MaritalStatus {
+  SINGLE
+  MARRIED
+  DIVORCED
+  WIDOWED
+  DOMESTIC_PARTNER
+}
+
+enum EmploymentType {
+  FULL_TIME
+  PART_TIME
+  CONTRACT
+  INTERN
+  TEMPORARY
+  FREELANCE
+}
+
+enum EmploymentStatus {
+  ACTIVE
+  ON_LEAVE
+  PROBATION
+  NOTICE_PERIOD
+  TERMINATED
+  RESIGNED
+  RETIRED
+  DECEASED
+}
+
+model Department {
+  id            String   @id @default(cuid())
+  tenantId      String
+  tenant        Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  
+  name          String
+  code          String
+  description   String?
+  
+  // Hierarchy
+  parentId      String?
+  parent        Department?  @relation("DepartmentHierarchy", fields: [parentId], references: [id])
+  children      Department[] @relation("DepartmentHierarchy")
+  
+  // Head of Department
+  headId        String?
+  
+  // Cost Center (for SAP integration)
+  costCenter    String?
+  
+  isActive      Boolean  @default(true)
+  
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+  
+  employees     Employee[]
+  
+  @@unique([tenantId, code])
+  @@index([tenantId])
+  @@index([parentId])
+}
+
+model Designation {
+  id          String   @id @default(cuid())
+  tenantId    String
+  
+  name        String
+  code        String
+  level       Int      @default(1) // For hierarchy/seniority
+  description String?
+  
+  // Salary band
+  minSalary   Decimal? @db.Decimal(15, 2)
+  maxSalary   Decimal? @db.Decimal(15, 2)
+  
+  isActive    Boolean  @default(true)
+  
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+  
+  employees   Employee[]
+  
+  @@unique([tenantId, code])
+  @@index([tenantId])
+}
+
+model WorkLocation {
+  id          String   @id @default(cuid())
+  tenantId    String
+  
+  name        String
+  code        String
+  address     Json
+  timezone    String   @default("UTC")
+  country     String
+  isHeadquarters Boolean @default(false)
+  isActive    Boolean  @default(true)
+  
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+  
+  employees   Employee[]
+  
+  @@unique([tenantId, code])
+  @@index([tenantId])
+}
+
+// ============================================================================
+// ATTENDANCE & LEAVE MANAGEMENT
+// ============================================================================
+
+model AttendanceRecord {
+  id            String   @id @default(cuid())
+  tenantId      String
+  
+  employeeId    String
+  employee      Employee @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  
+  date          DateTime @db.Date
+  
+  // Clock times
+  clockIn       DateTime?
+  clockOut      DateTime?
+  
+  // Breaks
+  breakStart    DateTime?
+  breakEnd      DateTime?
+  totalBreak    Int?     // in minutes
+  
+  // Calculated fields
+  workHours     Decimal? @db.Decimal(5, 2)
+  overtime      Decimal? @db.Decimal(5, 2)
+  
+  status        AttendanceStatus @default(PRESENT)
+  
+  // Location (for geo-tracking)
+  clockInLocation  Json?
+  clockOutLocation Json?
+  
+  // Source
+  source        AttendanceSource @default(MANUAL)
+  deviceId      String?
+  
+  notes         String?
+  
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+  
+  @@unique([employeeId, date])
+  @@index([tenantId])
+  @@index([employeeId])
+  @@index([date])
+}
+
+enum AttendanceStatus {
+  PRESENT
+  ABSENT
+  HALF_DAY
+  LATE
+  EARLY_LEAVE
+  ON_LEAVE
+  HOLIDAY
+  WEEKEND
+  WORK_FROM_HOME
+}
+
+enum AttendanceSource {
+  MANUAL
+  BIOMETRIC
+  MOBILE_APP
+  WEB_PORTAL
+  INTEGRATION
+}
+
+model LeaveType {
+  id              String   @id @default(cuid())
+  tenantId        String
+  tenant          Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  
+  name            String
+  code            String
+  description     String?
+  
+  // Allocation
+  defaultDays     Decimal  @db.Decimal(5, 2)
+  maxDays         Decimal? @db.Decimal(5, 2)
+  
+  // Rules
+  isPaid          Boolean  @default(true)
+  requiresApproval Boolean @default(true)
+  requiresDocument Boolean @default(false)
+  minDaysNotice   Int      @default(0)
+  maxConsecutive  Int?
+  
+  // Carry forward
+  allowCarryForward Boolean @default(false)
+  maxCarryForward Decimal? @db.Decimal(5, 2)
+  
+  // Encashment
+  allowEncashment Boolean  @default(false)
+  encashmentRate  Decimal? @db.Decimal(5, 2)
+  
+  // Gender specific
+  applicableGender Gender?
+  
+  color           String   @default("#3B82F6")
+  isActive        Boolean  @default(true)
+  
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+  
+  leaveRequests   LeaveRequest[]
+  leaveBalances   LeaveBalance[]
+  
+  @@unique([tenantId, code])
+  @@index([tenantId])
+}
+
+model LeaveRequest {
+  id              String   @id @default(cuid())
+  tenantId        String
+  
+  employeeId      String
+  employee        Employee @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  
+  leaveTypeId     String
+  leaveType       LeaveType @relation(fields: [leaveTypeId], references: [id])
+  
+  startDate       DateTime @db.Date
+  endDate         DateTime @db.Date
+  
+  // Half day options
+  isHalfDay       Boolean  @default(false)
+  halfDayType     HalfDayType?
+  
+  totalDays       Decimal  @db.Decimal(5, 2)
+  
+  reason          String?
+  
+  status          LeaveStatus @default(PENDING)
+  
+  // Approval
+  approverId      String?
+  approverComment String?
+  approvedAt      DateTime?
+  
+  // Documents
+  documents       String[] // File URLs
+  
+  // Cancellation
+  cancelReason    String?
+  cancelledAt     DateTime?
+  
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+  
+  @@index([tenantId])
+  @@index([employeeId])
+  @@index([status])
+  @@index([startDate, endDate])
+}
+
+enum HalfDayType {
+  FIRST_HALF
+  SECOND_HALF
+}
+
+enum LeaveStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  CANCELLED
+  REVOKED
+}
+
+model LeaveBalance {
+  id            String   @id @default(cuid())
+  tenantId      String
+  
+  employeeId    String
+  employee      Employee @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  
+  leaveTypeId   String
+  leaveType     LeaveType @relation(fields: [leaveTypeId], references: [id])
+  
+  year          Int
+  
+  allocated     Decimal  @db.Decimal(5, 2)
+  used          Decimal  @db.Decimal(5, 2) @default(0)
+  pending       Decimal  @db.Decimal(5, 2) @default(0)
+  carryForward  Decimal  @db.Decimal(5, 2) @default(0)
+  
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+  
+  @@unique([employeeId, leaveTypeId, year])
+  @@index([tenantId])
+  @@index([employeeId])
+}
+
+// ============================================================================
+// PAYROLL MODULE
+// ============================================================================
+
+model PayrollConfig {
+  id              String   @id @default(cuid())
+  tenantId        String
+  tenant          Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  
+  name            String
+  country         String
+  currency        String   @default("USD")
+  
+  // Pay period
+  payFrequency    PayFrequency @default(MONTHLY)
+  payDay          Int      @default(1) // Day of month or week
+  
+  // Working hours
+  standardHoursPerDay   Decimal @db.Decimal(4, 2) @default(8)
+  standardHoursPerWeek  Decimal @db.Decimal(5, 2) @default(40)
+  
+  // Overtime rules
+  overtimeMultiplier    Decimal @db.Decimal(4, 2) @default(1.5)
+  weekendMultiplier     Decimal @db.Decimal(4, 2) @default(2)
+  holidayMultiplier     Decimal @db.Decimal(4, 2) @default(2)
+  
+  // Components
+  salaryComponents      Json    @default("[]")
+  
+  isDefault       Boolean  @default(false)
+  isActive        Boolean  @default(true)
+  
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+  
+  payrollRuns     PayrollRun[]
+  
+  @@index([tenantId])
+}
+
+enum PayFrequency {
+  WEEKLY
+  BIWEEKLY
+  SEMI_MONTHLY
+  MONTHLY
+}
+
+model TaxRule {
+  id              String   @id @default(cuid())
+  tenantId        String
+  tenant          Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  
+  name            String
+  country         String
+  region          String?  // State/Province
+  
+  // Tax brackets
+  brackets        Json     // [{min: 0, max: 50000, rate: 0.1}, ...]
+  
+  // Deductions
+  standardDeduction Decimal? @db.Decimal(15, 2)
+  
+  // Effective dates
+  effectiveFrom   DateTime
+  effectiveTo     DateTime?
+  
+  isActive        Boolean  @default(true)
+  
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+  
+  @@index([tenantId])
+  @@index([country, region])
+}
+
+model SalaryRecord {
+  id              String   @id @default(cuid())
+  tenantId        String
+  
+  employeeId      String
+  employee        Employee @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  
+  // Base salary
+  baseSalary      Decimal  @db.Decimal(15, 2)
+  currency        String   @default("USD")
+  
+  // Components
+  components      Json     @default("[]") // [{name, type, amount, isRecurring}]
+  
+  // Effective period
+  effectiveFrom   DateTime
+  effectiveTo     DateTime?
+  
+  reason          String?  // Reason for change
+  
+  // Approval
+  approvedBy      String?
+  approvedAt      DateTime?
+  
+  isCurrent       Boolean  @default(true)
+  
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+  
+  @@index([tenantId])
+  @@index([employeeId])
+  @@index([isCurrent])
+}
+
+model PayrollRun {
+  id              String   @id @default(cuid())
+  tenantId        String
+  
+  payrollConfigId String
+  payrollConfig   PayrollConfig @relation(fields: [payrollConfigId], references: [id])
+  
+  // Period
+  periodStart     DateTime @db.Date
+  periodEnd       DateTime @db.Date
+  payDate         DateTime @db.Date
+  
+  status          PayrollStatus @default(DRAFT)
+  
+  // Totals
+  totalGross      Decimal  @db.Decimal(18, 2) @default(0)
+  totalDeductions Decimal  @db.Decimal(18, 2) @default(0)
+  totalTaxes      Decimal  @db.Decimal(18, 2) @default(0)
+  totalNet        Decimal  @db.Decimal(18, 2) @default(0)
+  employeeCount   Int      @default(0)
+  
+  // Processing
+  processedBy     String?
+  processedAt     DateTime?
+  approvedBy      String?
+  approvedAt      DateTime?
+  
+  // Bank file
+  bankFileUrl     String?
+  bankFileGeneratedAt DateTime?
+  
+  notes           String?
+  
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+  
+  payslips        Payslip[]
+  
+  @@index([tenantId])
+  @@index([status])
+  @@index([periodStart, periodEnd])
+}
+
+enum PayrollStatus {
+  DRAFT
+  CALCULATING
+  PENDING_APPROVAL
+  APPROVED
+  PROCESSING
+  COMPLETED
+  CANCELLED
+}
+
+model Payslip {
+  id              String   @id @default(cuid())
+  tenantId        String
+  
+  payrollRunId    String
+  payrollRun      PayrollRun @relation(fields: [payrollRunId], references: [id], onDelete: Cascade)
+  
+  employeeId      String
+  employee        Employee @relation(fields: [employeeId], references: [id])
+  
+  // Period
+  periodStart     DateTime @db.Date
+  periodEnd       DateTime @db.Date
+  payDate         DateTime @db.Date
+  
+  // Amounts
+  baseSalary      Decimal  @db.Decimal(15, 2)
+  
+  // Earnings breakdown
+  earnings        Json     @default("[]") // [{name, amount}]
+  grossEarnings   Decimal  @db.Decimal(15, 2)
+  
+  // Deductions breakdown
+  deductions      Json     @default("[]") // [{name, amount, type}]
+  totalDeductions Decimal  @db.Decimal(15, 2)
+  
+  // Taxes breakdown
+  taxes           Json     @default("[]") // [{name, amount}]
+  totalTaxes      Decimal  @db.Decimal(15, 2)
+  
+  // Net
+  netPay          Decimal  @db.Decimal(15, 2)
+  
+  // YTD
+  ytdGross        Decimal  @db.Decimal(18, 2) @default(0)
+  ytdTaxes        Decimal  @db.Decimal(18, 2) @default(0)
+  ytdNet          Decimal  @db.Decimal(18, 2) @default(0)
+  
+  // Working days
+  workingDays     Int
+  daysWorked      Int
+  leavesTaken     Int      @default(0)
+  overtime        Decimal  @db.Decimal(5, 2) @default(0)
+  
+  // PDF
+  pdfUrl          String?
+  pdfGeneratedAt  DateTime?
+  
+  // Email
+  emailSentAt     DateTime?
+  
+  status          PayslipStatus @default(GENERATED)
+  
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+  
+  @@index([tenantId])
+  @@index([employeeId])
+  @@index([payrollRunId])
+}
+
+enum PayslipStatus {
+  PENDING
+  GENERATED
+  SENT
+  VIEWED
+}
+
+// ============================================================================
+// PERFORMANCE MANAGEMENT
+// ============================================================================
+
+model PerformanceReview {
+  id              String   @id @default(cuid())
+  tenantId        String
+  
+  employeeId      String
+  employee        Employee @relation("ReviewedEmployee", fields: [employeeId], references: [id], onDelete: Cascade)
+  
+  reviewerId      String
+  reviewer        Employee @relation("Reviewer", fields: [reviewerId], references: [id])
+  
+  // Review period
+  periodStart     DateTime @db.Date
+  periodEnd       DateTime @db.Date
+  
+  // Type
+  reviewType      ReviewType @default(ANNUAL)
+  
+  // Ratings
+  overallRating   Decimal? @db.Decimal(3, 2) // 1-5
+  ratings         Json     @default("[]") // [{category, rating, weight}]
+  
+  // Goals
+  goals           Json     @default("[]") // [{title, description, status, progress}]
+  
+  // Feedback
+  strengths       String?
+  areasForImprovement String?
+  managerComments String?
+  employeeComments String?
+  
+  status          ReviewStatus @default(DRAFT)
+  
+  // Workflow
+  submittedAt     DateTime?
+  acknowledgedAt  DateTime?
+  
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+  
+  @@index([tenantId])
+  @@index([employeeId])
+  @@index([reviewerId])
+}
+
+enum ReviewType {
+  PROBATION
+  QUARTERLY
+  SEMI_ANNUAL
+  ANNUAL
+  PROJECT
+  PROMOTION
+}
+
+enum ReviewStatus {
+  DRAFT
+  SELF_REVIEW
+  MANAGER_REVIEW
+  PENDING_ACKNOWLEDGEMENT
+  COMPLETED
+  CANCELLED
+}
+
+// ============================================================================
+// DOCUMENT MANAGEMENT
+// ============================================================================
+
+model Document {
+  id              String   @id @default(cuid())
+  tenantId        String
+  
+  employeeId      String?
+  employee        Employee? @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  
+  name            String
+  description     String?
+  
+  category        DocumentCategory
+  
+  // File details
+  fileName        String
+  fileType        String
+  fileSize        Int
+  fileUrl         String
+  
+  // Expiry tracking
+  expiryDate      DateTime?
+  expiryNotified  Boolean  @default(false)
+  
+  // Verification
+  isVerified      Boolean  @default(false)
+  verifiedBy      String?
+  verifiedAt      DateTime?
+  
+  // Version control
+  version         Int      @default(1)
+  previousVersion String?
+  
+  // Access
+  isConfidential  Boolean  @default(false)
+  
+  uploadedBy      String
+  
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+  deletedAt       DateTime?
+  
+  @@index([tenantId])
+  @@index([employeeId])
+  @@index([category])
+}
+
+enum DocumentCategory {
+  ID_PROOF
+  ADDRESS_PROOF
+  EDUCATION
+  EXPERIENCE
+  CONTRACT
+  OFFER_LETTER
+  NDA
+  POLICY_ACKNOWLEDGEMENT
+  CERTIFICATION
+  VISA
+  WORK_PERMIT
+  TAX_DOCUMENT
+  BANK_DOCUMENT
+  OTHER
+}
+
+// ============================================================================
+// ONBOARDING & OFFBOARDING
+// ============================================================================
+
+model OnboardingTask {
+  id              String   @id @default(cuid())
+  tenantId        String
+  
+  employeeId      String
+  employee        Employee @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  
+  title           String
+  description     String?
+  category        OnboardingCategory
+  
+  assignedTo      String?  // User ID
+  dueDate         DateTime?
+  
+  status          TaskStatus @default(PENDING)
+  completedAt     DateTime?
+  completedBy     String?
+  
+  order           Int      @default(0)
+  
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+  
+  @@index([tenantId])
+  @@index([employeeId])
+}
+
+enum OnboardingCategory {
+  DOCUMENTATION
+  IT_SETUP
+  ACCESS_PROVISIONING
+  TRAINING
+  INTRODUCTION
+  COMPLIANCE
+  EQUIPMENT
+  OTHER
+}
+
+model OffboardingTask {
+  id              String   @id @default(cuid())
+  tenantId        String
+  
+  employeeId      String
+  employee        Employee @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  
+  title           String
+  description     String?
+  category        OffboardingCategory
+  
+  assignedTo      String?
+  dueDate         DateTime?
+  
+  status          TaskStatus @default(PENDING)
+  completedAt     DateTime?
+  completedBy     String?
+  
+  order           Int      @default(0)
+  
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+  
+  @@index([tenantId])
+  @@index([employeeId])
+}
+
+enum OffboardingCategory {
+  EXIT_INTERVIEW
+  KNOWLEDGE_TRANSFER
+  ACCESS_REVOCATION
+  EQUIPMENT_RETURN
+  FINAL_SETTLEMENT
+  DOCUMENTATION
+  COMPLIANCE
+  OTHER
+}
+
+enum TaskStatus {
+  PENDING
+  IN_PROGRESS
+  COMPLETED
+  SKIPPED
+  BLOCKED
+}
+
+// ============================================================================
+// OPERATIONS / ADMIN MODULE
+// ============================================================================
+
+model AssetCategory {
+  id          String   @id @default(cuid())
+  tenantId    String
+  tenant      Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  
+  name        String
+  code        String
+  description String?
+  
+  // Depreciation
+  depreciationType  DepreciationType?
+  usefulLifeYears   Int?
+  depreciationRate  Decimal? @db.Decimal(5, 2)
+  
+  isActive    Boolean  @default(true)
+  
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+  
+  assets      Asset[]
+  
+  @@unique([tenantId, code])
+  @@index([tenantId])
+}
+
+enum DepreciationType {
+  STRAIGHT_LINE
+  DECLINING_BALANCE
+  DOUBLE_DECLINING
+  UNITS_OF_PRODUCTION
+}
+
+model Asset {
+  id              String   @id @default(cuid())
+  tenantId        String
+  tenant          Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  
+  categoryId      String
+  category        AssetCategory @relation(fields: [categoryId], references: [id])
+  
+  assetTag        String
+  name            String
+  description     String?
+  
+  // Purchase details
+  purchaseDate    DateTime?
+  purchasePrice   Decimal? @db.Decimal(15, 2)
+  vendor          String?
+  invoiceNumber   String?
+  
+  // Warranty
+  warrantyExpiry  DateTime?
+  
+  // Current value
+  currentValue    Decimal? @db.Decimal(15, 2)
+  
+  // Assignment
+  employeeId      String?
+  employee        Employee? @relation(fields: [employeeId], references: [id])
+  assignedDate    DateTime?
+  
+  status          AssetStatus @default(AVAILABLE)
+  condition       AssetCondition @default(GOOD)
+  
+  // Location
+  location        String?
+  
+  // Serial/Model
+  serialNumber    String?
+  modelNumber     String?
+  manufacturer    String?
+  
+  // Additional
+  specifications  Json?
+  notes           String?
+  
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+  deletedAt       DateTime?
+  
+  @@unique([tenantId, assetTag])
+  @@index([tenantId])
+  @@index([employeeId])
+  @@index([status])
+}
+
+enum AssetStatus {
+  AVAILABLE
+  ASSIGNED
+  IN_REPAIR
+  RETIRED
+  DISPOSED
+  LOST
+}
+
+enum AssetCondition {
+  NEW
+  GOOD
+  FAIR
+  POOR
+  DAMAGED
+}
+
+model Policy {
+  id              String   @id @default(cuid())
+  tenantId        String
+  tenant          Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  
+  title           String
+  description     String?
+  category        PolicyCategory
+  content         String   @db.Text
+  
+  // Version control
+  version         String   @default("1.0")
+  previousVersion String?
+  
+  // Effective dates
+  effectiveFrom   DateTime
+  effectiveTo     DateTime?
+  
+  // Approval
+  status          PolicyStatus @default(DRAFT)
+  approvedBy      String?
+  approvedAt      DateTime?
+  
+  // Acknowledgement tracking
+  requiresAck     Boolean  @default(false)
+  ackDeadline     DateTime?
+  
+  // Attachments
+  attachments     String[]
+  
+  createdBy       String
+  
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+  
+  @@index([tenantId])
+  @@index([category])
+}
+
+enum PolicyCategory {
+  HR
+  IT
+  SECURITY
+  COMPLIANCE
+  FINANCE
+  OPERATIONS
+  TRAVEL
+  EXPENSE
+  CODE_OF_CONDUCT
+  HEALTH_SAFETY
+  OTHER
+}
+
+enum PolicyStatus {
+  DRAFT
+  PENDING_APPROVAL
+  ACTIVE
+  ARCHIVED
+}
+
+model Announcement {
+  id              String   @id @default(cuid())
+  tenantId        String
+  tenant          Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  
+  title           String
+  content         String   @db.Text
+  
+  priority        AnnouncementPriority @default(NORMAL)
+  
+  // Target audience
+  targetAll       Boolean  @default(true)
+  targetDepartments String[]
+  targetRoles     String[]
+  
+  // Schedule
+  publishAt       DateTime @default(now())
+  expiresAt       DateTime?
+  
+  status          AnnouncementStatus @default(DRAFT)
+  
+  // Attachments
+  attachments     String[]
+  
+  createdBy       String
+  
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+  
+  @@index([tenantId])
+  @@index([status])
+}
+
+enum AnnouncementPriority {
+  LOW
+  NORMAL
+  HIGH
+  URGENT
+}
+
+enum AnnouncementStatus {
+  DRAFT
+  SCHEDULED
+  PUBLISHED
+  ARCHIVED
+}
+
+// ============================================================================
+// WORKFLOW & APPROVALS
+// ============================================================================
+
+model Workflow {
+  id              String   @id @default(cuid())
+  tenantId        String
+  tenant          Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  
+  name            String
+  type            WorkflowType
+  
+  // Reference to the entity
+  entityType      String   // e.g., "leave_request", "expense", "payroll"
+  entityId        String
+  
+  // Current state
+  currentStep     Int      @default(0)
+  status          WorkflowStatus @default(PENDING)
+  
+  // Configuration
+  steps           Json     // [{step, approverType, approverId, status}]
+  
+  // Metadata
+  metadata        Json     @default("{}")
+  
+  createdBy       String
+  creator         User     @relation("WorkflowCreator", fields: [createdBy], references: [id])
+  
+  completedAt     DateTime?
+  
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+  
+  approvals       WorkflowApproval[]
+  
+  @@index([tenantId])
+  @@index([entityType, entityId])
+  @@index([status])
+}
+
+enum WorkflowType {
+  SEQUENTIAL
+  PARALLEL
+  CONDITIONAL
+}
+
+enum WorkflowStatus {
+  PENDING
+  IN_PROGRESS
+  APPROVED
+  REJECTED
+  CANCELLED
+}
+
+model WorkflowApproval {
+  id            String   @id @default(cuid())
+  
+  workflowId    String
+  workflow      Workflow @relation(fields: [workflowId], references: [id], onDelete: Cascade)
+  
+  step          Int
+  
+  approverId    String
+  approver      User     @relation(fields: [approverId], references: [id])
+  
+  status        ApprovalStatus @default(PENDING)
+  comments      String?
+  
+  actionAt      DateTime?
+  
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+  
+  @@index([workflowId])
+  @@index([approverId])
+}
+
+enum ApprovalStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  DELEGATED
+}
+
+// ============================================================================
+// INTEGRATION LAYER
+// ============================================================================
+
+model Integration {
+  id              String   @id @default(cuid())
+  tenantId        String
+  tenant          Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  
+  name            String
+  type            IntegrationType
+  
+  // Connection details (encrypted)
+  config          Json     // {baseUrl, clientId, clientSecret, etc.}
+  
+  // Status
+  status          IntegrationStatus @default(INACTIVE)
+  lastSyncAt      DateTime?
+  lastSyncStatus  String?
+  
+  // Field mapping
+  fieldMappings   Json     @default("[]") // [{source, target, transform}]
+  
+  // Sync settings
+  syncSchedule    String?  // Cron expression
+  syncDirection   SyncDirection @default(BIDIRECTIONAL)
+  conflictResolution ConflictResolution @default(SOURCE_WINS)
+  
+  // Error handling
+  retryAttempts   Int      @default(3)
+  retryDelay      Int      @default(60) // seconds
+  
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+  
+  syncLogs        SyncLog[]
+  
+  @@index([tenantId])
+  @@index([type])
+}
+
+enum IntegrationType {
+  SAP
+  SAP_SUCCESS_FACTORS
+  ORACLE_HCM
+  WORKDAY
+  BAMBOO_HR
+  QUICKBOOKS
+  XERO
+  CUSTOM_ERP
+  WEBHOOK
+}
+
+enum IntegrationStatus {
+  ACTIVE
+  INACTIVE
+  ERROR
+  SYNCING
+}
+
+enum SyncDirection {
+  INBOUND
+  OUTBOUND
+  BIDIRECTIONAL
+}
+
+enum ConflictResolution {
+  SOURCE_WINS
+  TARGET_WINS
+  NEWER_WINS
+  MANUAL
+}
+
+model SyncLog {
+  id              String   @id @default(cuid())
+  
+  integrationId   String
+  integration     Integration @relation(fields: [integrationId], references: [id], onDelete: Cascade)
+  
+  startedAt       DateTime @default(now())
+  completedAt     DateTime?
+  
+  status          SyncLogStatus @default(RUNNING)
+  
+  // Stats
+  recordsProcessed Int     @default(0)
+  recordsCreated  Int      @default(0)
+  recordsUpdated  Int      @default(0)
+  recordsFailed   Int      @default(0)
+  
+  // Errors
+  errors          Json     @default("[]")
+  
+  // Trigger
+  triggeredBy     String?  // 'schedule', 'manual', 'webhook'
+  
+  @@index([integrationId])
+  @@index([status])
+}
+
+enum SyncLogStatus {
+  RUNNING
+  COMPLETED
+  FAILED
+  PARTIAL
+}
+
+// ============================================================================
+// IMPORT / EXPORT
+// ============================================================================
+
+model ImportJob {
+  id              String   @id @default(cuid())
+  tenantId        String
+  tenant          Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  
+  name            String
+  type            ImportType
+  
+  // File details
+  fileName        String
+  fileUrl         String
+  fileSize        Int
+  
+  // Configuration
+  columnMapping   Json     // {fileColumn: dbField}
+  validationRules Json     @default("[]")
+  
+  // Status
+  status          ImportStatus @default(PENDING)
+  
+  // Progress
+  totalRows       Int      @default(0)
+  processedRows   Int      @default(0)
+  successRows     Int      @default(0)
+  errorRows       Int      @default(0)
+  
+  // Results
+  errors          Json     @default("[]") // [{row, column, error}]
+  previewData     Json?    // First few rows for preview
+  
+  // Rollback support
+  rollbackData    Json?
+  canRollback     Boolean  @default(true)
+  
+  // AI analysis trigger
+  triggerAiAnalysis Boolean @default(true)
+  aiAnalysisJobId String?
+  
+  startedAt       DateTime?
+  completedAt     DateTime?
+  
+  createdBy       String
+  
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+  
+  @@index([tenantId])
+  @@index([status])
+}
+
+enum ImportType {
+  EMPLOYEES
+  DEPARTMENTS
+  SALARIES
+  ATTENDANCE
+  LEAVES
+  PERFORMANCE
+  ASSETS
+  CUSTOM
+}
+
+enum ImportStatus {
+  PENDING
+  VALIDATING
+  PREVIEW
+  PROCESSING
+  COMPLETED
+  FAILED
+  ROLLED_BACK
+}
+
+// ============================================================================
+// AI & ANALYTICS
+// ============================================================================
+
+model Insight {
+  id              String   @id @default(cuid())
+  tenantId        String
+  tenant          Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  
+  type            InsightType
+  category        InsightCategory
+  
+  title           String
+  description     String   @db.Text
+  
+  // Severity/Priority
+  severity        InsightSeverity @default(INFO)
+  
+  // Data
+  data            Json     // Supporting data for the insight
+  
+  // Affected entities
+  affectedEntities Json    @default("[]") // [{type, id, name}]
+  
+  // Recommendations
+  recommendations Json     @default("[]")
+  
+  // Status
+  status          InsightStatus @default(NEW)
+  acknowledgedBy  String?
+  acknowledgedAt  DateTime?
+  resolvedBy      String?
+  resolvedAt      DateTime?
+  
+  // Source
+  source          String   // 'ai_analysis', 'rule_engine', 'manual'
+  modelVersion    String?
+  confidence      Decimal? @db.Decimal(5, 4)
+  
+  // Validity
+  validFrom       DateTime @default(now())
+  validUntil      DateTime?
+  
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+  
+  @@index([tenantId])
+  @@index([type])
+  @@index([severity])
+  @@index([status])
+}
+
+enum InsightType {
+  SALARY_ANOMALY
+  ATTRITION_RISK
+  ATTENDANCE_PATTERN
+  PERFORMANCE_TREND
+  COMPLIANCE_ALERT
+  DATA_QUALITY
+  COST_OPTIMIZATION
+  HEADCOUNT_FORECAST
+  PAYROLL_TREND
+  CUSTOM
+}
+
+enum InsightCategory {
+  HR
+  PAYROLL
+  PERFORMANCE
+  COMPLIANCE
+  OPERATIONS
+  FINANCE
+}
+
+enum InsightSeverity {
+  INFO
+  LOW
+  MEDIUM
+  HIGH
+  CRITICAL
+}
+
+enum InsightStatus {
+  NEW
+  ACKNOWLEDGED
+  IN_PROGRESS
+  RESOLVED
+  DISMISSED
+}
+
+model AiQuery {
+  id              String   @id @default(cuid())
+  tenantId        String
+  
+  query           String   @db.Text
+  
+  // Processed query
+  parsedIntent    Json?
+  
+  // Response
+  response        String?  @db.Text
+  responseData    Json?
+  
+  // Feedback
+  rating          Int?     // 1-5
+  feedback        String?
+  
+  // Performance
+  processingTime  Int?     // milliseconds
+  tokensUsed      Int?
+  
+  userId          String
+  
+  createdAt       DateTime @default(now())
+  
+  @@index([tenantId])
+  @@index([userId])
+}
+
+model AnalyticsSnapshot {
+  id              String   @id @default(cuid())
+  tenantId        String
+  
+  snapshotDate    DateTime @db.Date
+  type            SnapshotType
+  
+  // Data
+  data            Json
+  
+  createdAt       DateTime @default(now())
+  
+  @@unique([tenantId, snapshotDate, type])
+  @@index([tenantId])
+  @@index([snapshotDate])
+}
+
+enum SnapshotType {
+  HEADCOUNT
+  PAYROLL_SUMMARY
+  ATTENDANCE_SUMMARY
+  LEAVE_SUMMARY
+  PERFORMANCE_SUMMARY
+  ATTRITION
+}
+
+// ============================================================================
+// NOTIFICATIONS
+// ============================================================================
+
+model Notification {
+  id              String   @id @default(cuid())
+  tenantId        String
+  
+  userId          String
+  user            User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  
+  type            NotificationType
+  title           String
+  message         String
+  
+  // Reference
+  entityType      String?
+  entityId        String?
+  
+  // Delivery
+  channels        String[] // ['in_app', 'email', 'push']
+  
+  read            Boolean  @default(false)
+  readAt          DateTime?
+  
+  emailSent       Boolean  @default(false)
+  emailSentAt     DateTime?
+  
+  createdAt       DateTime @default(now())
+  
+  @@index([tenantId])
+  @@index([userId])
+  @@index([read])
+}
+
+enum NotificationType {
+  LEAVE_REQUEST
+  LEAVE_APPROVED
+  LEAVE_REJECTED
+  PAYSLIP_GENERATED
+  REVIEW_DUE
+  REVIEW_SUBMITTED
+  DOCUMENT_EXPIRING
+  ANNOUNCEMENT
+  WORKFLOW_ACTION
+  SYSTEM_ALERT
+}
+
+// ============================================================================
+// AUDIT LOG
+// ============================================================================
+
+model AuditLog {
+  id              String   @id @default(cuid())
+  tenantId        String
+  tenant          Tenant   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  
+  userId          String?
+  user            User?    @relation(fields: [userId], references: [id])
+  
+  action          AuditAction
+  entityType      String
+  entityId        String
+  
+  // Changes
+  oldValues       Json?
+  newValues       Json?
+  
+  // Context
+  ipAddress       String?
+  userAgent       String?
+  
+  // Additional info
+  metadata        Json?
+  
+  createdAt       DateTime @default(now())
+  
+  @@index([tenantId])
+  @@index([userId])
+  @@index([entityType, entityId])
+  @@index([action])
+  @@index([createdAt])
+}
+
+enum AuditAction {
+  CREATE
+  UPDATE
+  DELETE
+  VIEW
+  EXPORT
+  IMPORT
+  LOGIN
+  LOGOUT
+  PASSWORD_CHANGE
+  PERMISSION_CHANGE
+}
+
+// ============================================================================
+// HOLIDAYS
+// ============================================================================
+
+model Holiday {
+  id          String   @id @default(cuid())
+  tenantId    String
+  
+  name        String
+  date        DateTime @db.Date
+  type        HolidayType @default(PUBLIC)
+  
+  // Applicability
+  country     String?
+  region      String?
+  locations   String[] // Work location IDs
+  
+  isOptional  Boolean  @default(false)
+  
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+  
+  @@index([tenantId])
+  @@index([date])
+}
+
+enum HolidayType {
+  PUBLIC
+  COMPANY
+  RESTRICTED
+  OPTIONAL
+}

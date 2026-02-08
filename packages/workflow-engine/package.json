@@ -1,0 +1,30 @@
+{
+  "name": "@super-crm/workflow-engine",
+  "version": "1.0.0",
+  "description": "Enterprise approval workflow engine for leave, payroll, expenses, and custom workflows",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "scripts": {
+    "build": "tsc",
+    "dev": "tsc --watch",
+    "test": "jest",
+    "lint": "eslint src/"
+  },
+  "dependencies": {
+    "zod": "^3.22.4",
+    "uuid": "^9.0.0",
+    "date-fns": "^3.2.0",
+    "eventemitter3": "^5.0.1",
+    "lodash": "^4.17.21",
+    "jsonpath-plus": "^8.0.0"
+  },
+  "devDependencies": {
+    "@types/node": "^20.11.0",
+    "@types/uuid": "^9.0.7",
+    "@types/lodash": "^4.14.202",
+    "typescript": "^5.3.3"
+  },
+  "peerDependencies": {
+    "@prisma/client": "^5.8.0"
+  }
+}

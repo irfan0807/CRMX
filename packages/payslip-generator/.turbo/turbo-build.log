@@ -1,0 +1,13 @@
+
+> @super-crm/payslip-generator@1.0.0 build /Users/macbook/Desktop/FullStack-App/CRMX/packages/payslip-generator
+> tsup src/index.ts --format cjs,esm --external pdfkit --external handlebars --external date-fns --external lodash --external uuid --external numeral
+
+CLI Building entry: src/index.ts
+CLI tsup v8.5.1
+CLI Target: node16
+CJS Build start
+ESM Build start
+CJS dist/index.js 20.45 KB
+CJS ⚡️ Build success in 163ms
+ESM dist/index.mjs 18.60 KB
+ESM ⚡️ Build success in 164ms
