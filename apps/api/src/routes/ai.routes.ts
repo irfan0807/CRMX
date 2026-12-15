@@ -1,7 +1,16 @@
 import { Router } from 'express';
 import { body, query } from 'express-validator';
 import axios from 'axios';
-import { prisma } from '../config/database';
+import { Types } from 'mongoose';
+import {
+  Employee,
+  Department,
+  SalaryRecord,
+  LeaveRequest,
+  AttendanceRecord,
+  Payslip,
+  PerformanceReview,
+} from '@super-crm/database';
 import { validate } from '../middleware/validate';
 import { authenticate, requirePermissions, AuthRequest } from '../middleware/auth';
 import { BadRequestError } from '../middleware/errorHandler';
@@ -14,6 +23,10 @@ router.use(authenticate);
 
 // AI Service URL
 const AI_SERVICE_URL = config.ai?.serviceUrl || 'http://localhost:8001';
+
+const monthsAgo = (n: number) => new Date(new Date().setMonth(new Date().getMonth() - n));
+const yearsAgo = (n: number) => new Date(new Date().setFullYear(new Date().getFullYear() - n));
+const LEFT_COMPANY = ['TERMINATED', 'RESIGNED'];
 
 /**
  * @swagger
@@ -33,56 +46,49 @@ router.post(
   ]),
   async (req: AuthRequest, res) => {
     const { question, context } = req.body;
+    const tenantId = new Types.ObjectId(req.user!.tenantId);
 
     try {
-      // Gather HR data for context
       const [
         employeeCount,
         departmentCount,
-        avgSalary,
+        salaryAgg,
         turnoverThisYear,
         leaveStats,
-        attendanceRate,
+        recentAttendance,
       ] = await Promise.all([
-        prisma.employee.count({ where: { tenantId: req.user!.tenantId, status: 'ACTIVE' } }),
-        prisma.department.count({ where: { tenantId: req.user!.tenantId, isActive: true } }),
-        prisma.employee.aggregate({
-          where: { tenantId: req.user!.tenantId, status: 'ACTIVE' },
-          _avg: { basicSalary: true },
+        Employee.countDocuments({ tenantId, status: 'ACTIVE', deletedAt: null }),
+        Department.countDocuments({ tenantId, isActive: true }),
+        SalaryRecord.aggregate([
+          { $match: { tenantId, status: 'ACTIVE' } },
+          { $group: { _id: null, avg: { $avg: '$basicSalary' } } },
+        ]),
+        Employee.countDocuments({
+          tenantId,
+          status: { $in: LEFT_COMPANY },
+          terminationDate: { $gte: new Date(new Date().getFullYear(), 0, 1) },
         }),
-        prisma.employee.count({
-          where: {
-            tenantId: req.user!.tenantId,
-            status: 'INACTIVE',
-            endDate: { gte: new Date(new Date().getFullYear(), 0, 1) },
-          },
-        }),
-        prisma.leave.groupBy({
-          by: ['status'],
-          where: { tenantId: req.user!.tenantId },
-          _count: true,
-        }),
-        prisma.attendance.aggregate({
-          where: {
-            tenantId: req.user!.tenantId,
-            date: { gte: new Date(new Date().setMonth(new Date().getMonth() - 1)) },
-            status: 'PRESENT',
-          },
-          _count: true,
+        LeaveRequest.aggregate([
+          { $match: { tenantId } },
+          { $group: { _id: '$status', count: { $sum: 1 } } },
+        ]),
+        AttendanceRecord.countDocuments({
+          tenantId,
+          date: { $gte: monthsAgo(1) },
+          status: 'PRESENT',
         }),
       ]);
 
       const hrContext = {
         totalEmployees: employeeCount,
         totalDepartments: departmentCount,
-        averageSalary: avgSalary._avg.basicSalary?.toNumber() || 0,
+        averageSalary: salaryAgg[0]?.avg ?? 0,
         turnoverThisYear,
-        leaveStats,
-        recentAttendance: attendanceRate._count,
+        leaveStats: leaveStats.map((l) => ({ status: l._id, _count: l.count })),
+        recentAttendance,
         ...(context || {}),
       };
 
-      // Call AI service
       const response = await axios.post(`${AI_SERVICE_URL}/api/analyze`, {
         question,
         context: hrContext,
@@ -127,53 +133,41 @@ router.post(
   ]),
   async (req: AuthRequest, res) => {
     const { question } = req.body;
+    const tenantId = new Types.ObjectId(req.user!.tenantId);
 
     try {
-      // Gather payroll data
-      const currentYear = new Date().getFullYear();
-      const [
-        totalPayroll,
-        payrollByMonth,
-        taxSummary,
-        bonusSummary,
-      ] = await Promise.all([
-        prisma.payrollRun.aggregate({
-          where: {
-            tenantId: req.user!.tenantId,
-            status: 'PROCESSED',
-            periodStart: { gte: new Date(currentYear, 0, 1) },
+      const yearStart = new Date(new Date().getFullYear(), 0, 1);
+      const paid = { tenantId, status: { $in: ['APPROVED', 'PAID'] }, payPeriodStart: { $gte: yearStart } };
+
+      const [totals, monthlyTrend] = await Promise.all([
+        Payslip.aggregate([
+          { $match: paid },
+          {
+            $group: {
+              _id: null,
+              gross: { $sum: '$grossSalary' },
+              net: { $sum: '$netSalary' },
+              deductions: { $sum: '$totalDeductions' },
+            },
           },
-          _sum: { totalGross: true, totalNet: true, totalDeductions: true },
-        }),
-        prisma.payrollRun.groupBy({
-          by: ['periodStart'],
-          where: {
-            tenantId: req.user!.tenantId,
-            status: 'PROCESSED',
-            periodStart: { gte: new Date(currentYear, 0, 1) },
+        ]),
+        Payslip.aggregate([
+          { $match: paid },
+          {
+            $group: {
+              _id: { $dateToString: { format: '%Y-%m', date: '$payPeriodStart' } },
+              net: { $sum: '$netSalary' },
+            },
           },
-          _sum: { totalNet: true },
-        }),
-        prisma.payslip.aggregate({
-          where: {
-            tenantId: req.user!.tenantId,
-            status: 'PAID',
-          },
-          _sum: { tax: true },
-        }),
-        prisma.payslip.aggregate({
-          where: { tenantId: req.user!.tenantId },
-          _sum: { bonus: true },
-        }),
+          { $sort: { _id: 1 } },
+        ]),
       ]);
 
       const payrollContext = {
-        totalGrossPayroll: totalPayroll._sum.totalGross?.toNumber() || 0,
-        totalNetPayroll: totalPayroll._sum.totalNet?.toNumber() || 0,
-        totalDeductions: totalPayroll._sum.totalDeductions?.toNumber() || 0,
-        monthlyTrend: payrollByMonth,
-        totalTaxPaid: taxSummary._sum.tax?.toNumber() || 0,
-        totalBonusesPaid: bonusSummary._sum.bonus?.toNumber() || 0,
+        totalGrossPayroll: totals[0]?.gross ?? 0,
+        totalNetPayroll: totals[0]?.net ?? 0,
+        totalDeductions: totals[0]?.deductions ?? 0,
+        monthlyTrend,
       };
 
       const response = await axios.post(`${AI_SERVICE_URL}/api/analyze`, {
@@ -207,54 +201,48 @@ router.post(
   requirePermissions('performance:read'),
   validate([
     body('question').notEmpty().trim(),
-    body('employeeId').optional().isUUID(),
-    body('departmentId').optional().isUUID(),
+    body('employeeId').optional().isMongoId(),
+    body('departmentId').optional().isMongoId(),
   ]),
   async (req: AuthRequest, res) => {
     const { question, employeeId, departmentId } = req.body;
+    const tenantId = new Types.ObjectId(req.user!.tenantId);
 
     try {
-      const whereClause: any = { tenantId: req.user!.tenantId };
-      if (employeeId) whereClause.employeeId = employeeId;
+      const where: Record<string, any> = { tenantId };
+      if (employeeId) where.employeeId = new Types.ObjectId(employeeId);
+
+      // Restrict to a department by first resolving its employees
       if (departmentId) {
-        whereClause.employee = { departmentId };
+        const deptEmployeeIds = await Employee.find({
+          tenantId,
+          departmentId: new Types.ObjectId(departmentId),
+        }).distinct('_id');
+        where.employeeId = { $in: deptEmployeeIds };
       }
 
-      const [
-        performanceReviews,
-        avgRating,
-        goalsCompletion,
-      ] = await Promise.all([
-        prisma.performanceReview.findMany({
-          where: whereClause,
-          orderBy: { createdAt: 'desc' },
-          take: 50,
-          select: {
-            overallRating: true,
-            status: true,
-            createdAt: true,
-            employee: {
-              select: {
-                department: { select: { name: true } },
-              },
-            },
-          },
-        }),
-        prisma.performanceReview.aggregate({
-          where: whereClause,
-          _avg: { overallRating: true },
-        }),
-        prisma.goal.groupBy({
-          by: ['status'],
-          where: { tenantId: req.user!.tenantId },
-          _count: true,
-        }),
+      const [performanceReviews, avgRating, goalStats] = await Promise.all([
+        PerformanceReview.find(where)
+          .sort({ createdAt: -1 })
+          .limit(50)
+          .select('overallRating status createdAt employeeId')
+          .populate({ path: 'employee', select: 'departmentId', populate: { path: 'department', select: 'name' } })
+          .lean(),
+        PerformanceReview.aggregate([
+          { $match: where },
+          { $group: { _id: null, avg: { $avg: '$overallRating' } } },
+        ]),
+        PerformanceReview.aggregate([
+          { $match: { tenantId } },
+          { $unwind: '$goals' },
+          { $group: { _id: '$goals.status', count: { $sum: 1 } } },
+        ]),
       ]);
 
       const performanceContext = {
         reviews: performanceReviews,
-        averageRating: avgRating._avg.overallRating?.toNumber() || 0,
-        goalStats: goalsCompletion,
+        averageRating: avgRating[0]?.avg ?? 0,
+        goalStats: goalStats.map((g) => ({ status: g._id, _count: g.count })),
       };
 
       const response = await axios.post(`${AI_SERVICE_URL}/api/analyze`, {
@@ -287,51 +275,62 @@ router.post(
   '/predict/attrition',
   requirePermissions('analytics:read'),
   async (req: AuthRequest, res) => {
-    try {
-      // Gather employee data for prediction
-      const employees = await prisma.employee.findMany({
-        where: {
-          tenantId: req.user!.tenantId,
-          status: 'ACTIVE',
-        },
-        select: {
-          id: true,
-          firstName: true,
-          lastName: true,
-          hireDate: true,
-          basicSalary: true,
-          department: { select: { name: true } },
-          designation: { select: { title: true } },
-          performanceReviews: {
-            orderBy: { createdAt: 'desc' },
-            take: 3,
-            select: { overallRating: true },
-          },
-          leaves: {
-            where: { status: 'APPROVED' },
-            select: { startDate: true, endDate: true },
-          },
-        },
-      });
+    const tenantId = new Types.ObjectId(req.user!.tenantId);
 
-      // Calculate tenure and other metrics
-      const employeeData = employees.map((emp: typeof employees[0]) => ({
-        id: emp.id,
-        name: `${emp.firstName} ${emp.lastName}`,
-        department: emp.department?.name,
-        designation: emp.designation?.title,
-        tenureMonths: emp.hireDate
-          ? Math.floor((Date.now() - new Date(emp.hireDate).getTime()) / (1000 * 60 * 60 * 24 * 30))
-          : 0,
-        salary: emp.basicSalary?.toNumber() || 0,
-        avgPerformanceRating: emp.performanceReviews.length > 0
-          ? emp.performanceReviews.reduce((sum: number, r: typeof emp.performanceReviews[0]) => sum + (r.overallRating?.toNumber() || 0), 0) / emp.performanceReviews.length
-          : null,
-        leaveDays: emp.leaves.reduce((sum: number, l: typeof emp.leaves[0]) => {
-          const days = Math.ceil((new Date(l.endDate).getTime() - new Date(l.startDate).getTime()) / (1000 * 60 * 60 * 24));
-          return sum + days;
-        }, 0),
-      }));
+    try {
+      const employees = await Employee.find({ tenantId, status: 'ACTIVE', deletedAt: null })
+        .select('firstName lastName hireDate departmentId designationId')
+        .populate({ path: 'department', select: 'name' })
+        .populate({ path: 'designation', select: 'title' })
+        .lean();
+
+      const ids = employees.map((e) => e._id);
+
+      const [salaries, ratings, approvedLeaves] = await Promise.all([
+        SalaryRecord.aggregate([
+          { $match: { tenantId, status: 'ACTIVE', employeeId: { $in: ids } } },
+          { $group: { _id: '$employeeId', basicSalary: { $first: '$basicSalary' } } },
+        ]),
+        PerformanceReview.aggregate([
+          { $match: { tenantId, employeeId: { $in: ids }, overallRating: { $ne: null } } },
+          { $sort: { createdAt: -1 } },
+          { $group: { _id: '$employeeId', ratings: { $push: '$overallRating' } } },
+        ]),
+        LeaveRequest.find({ tenantId, employeeId: { $in: ids }, status: 'APPROVED' })
+          .select('startDate endDate employeeId')
+          .lean(),
+      ]);
+
+      const salaryById = new Map(salaries.map((s) => [String(s._id), s.basicSalary]));
+      const ratingsById = new Map(ratings.map((r) => [String(r._id), (r.ratings as number[]).slice(0, 3)]));
+      const leavesById = new Map<string, typeof approvedLeaves>();
+      for (const leave of approvedLeaves) {
+        const key = String(leave.employeeId);
+        leavesById.set(key, [...(leavesById.get(key) ?? []), leave]);
+      }
+
+      const employeeData = employees.map((emp: any) => {
+        const id = String(emp._id);
+        const recent = ratingsById.get(id) ?? [];
+        const leaves = leavesById.get(id) ?? [];
+        return {
+          id,
+          name: `${emp.firstName} ${emp.lastName}`,
+          department: emp.department?.name,
+          designation: emp.designation?.title,
+          tenureMonths: emp.hireDate
+            ? Math.floor((Date.now() - new Date(emp.hireDate).getTime()) / (1000 * 60 * 60 * 24 * 30))
+            : 0,
+          salary: salaryById.get(id) ?? 0,
+          avgPerformanceRating: recent.length
+            ? recent.reduce((sum, r) => sum + r, 0) / recent.length
+            : null,
+          leaveDays: leaves.reduce((sum, l) => {
+            const days = Math.ceil((new Date(l.endDate).getTime() - new Date(l.startDate).getTime()) / (1000 * 60 * 60 * 24));
+            return sum + days;
+          }, 0),
+        };
+      });
 
       const response = await axios.post(`${AI_SERVICE_URL}/api/predict/attrition`, {
         employees: employeeData,
@@ -366,46 +365,34 @@ router.post(
   '/predict/hiring-needs',
   requirePermissions('analytics:read'),
   async (req: AuthRequest, res) => {
+    const tenantId = new Types.ObjectId(req.user!.tenantId);
+    const twoYearsAgo = yearsAgo(2);
+
     try {
-      // Gather historical hiring and turnover data
-      const [
-        hiringHistory,
-        turnoverHistory,
-        departmentSizes,
-        openPositions,
-      ] = await Promise.all([
-        prisma.employee.groupBy({
-          by: ['departmentId'],
-          where: {
-            tenantId: req.user!.tenantId,
-            hireDate: { gte: new Date(new Date().setFullYear(new Date().getFullYear() - 2)) },
-          },
-          _count: true,
-        }),
-        prisma.employee.groupBy({
-          by: ['departmentId'],
-          where: {
-            tenantId: req.user!.tenantId,
-            status: 'INACTIVE',
-            endDate: { gte: new Date(new Date().setFullYear(new Date().getFullYear() - 2)) },
-          },
-          _count: true,
-        }),
-        prisma.employee.groupBy({
-          by: ['departmentId'],
-          where: { tenantId: req.user!.tenantId, status: 'ACTIVE' },
-          _count: true,
-        }),
-        prisma.job.count({
-          where: { tenantId: req.user!.tenantId, status: 'OPEN' },
-        }),
+      const byDepartment = (rows: Array<{ _id: any; count: number }>) =>
+        rows.map((r) => ({ departmentId: r._id, _count: r.count }));
+
+      const [hiringHistory, turnoverHistory, departmentSizes] = await Promise.all([
+        Employee.aggregate([
+          { $match: { tenantId, hireDate: { $gte: twoYearsAgo } } },
+          { $group: { _id: '$departmentId', count: { $sum: 1 } } },
+        ]),
+        Employee.aggregate([
+          { $match: { tenantId, status: { $in: LEFT_COMPANY }, terminationDate: { $gte: twoYearsAgo } } },
+          { $group: { _id: '$departmentId', count: { $sum: 1 } } },
+        ]),
+        Employee.aggregate([
+          { $match: { tenantId, status: 'ACTIVE', deletedAt: null } },
+          { $group: { _id: '$departmentId', count: { $sum: 1 } } },
+        ]),
       ]);
 
+      // No job requisition model exists yet, so open positions are not known.
       const response = await axios.post(`${AI_SERVICE_URL}/api/predict/hiring`, {
-        hiringHistory,
-        turnoverHistory,
-        departmentSizes,
-        openPositions,
+        hiringHistory: byDepartment(hiringHistory),
+        turnoverHistory: byDepartment(turnoverHistory),
+        departmentSizes: byDepartment(departmentSizes),
+        openPositions: null,
         tenantId: req.user!.tenantId,
       }, {
         timeout: 60000,
@@ -438,19 +425,13 @@ router.post(
     const { message, conversationId } = req.body;
 
     try {
-      // Get user's employee data for context
-      let employeeContext = null;
+      let employeeContext: any = null;
       if (req.user!.employeeId) {
-        const employee = await prisma.employee.findUnique({
-          where: { id: req.user!.employeeId },
-          select: {
-            firstName: true,
-            lastName: true,
-            department: { select: { name: true } },
-            designation: { select: { title: true } },
-          },
-        });
-        employeeContext = employee;
+        employeeContext = await Employee.findById(req.user!.employeeId)
+          .select('firstName lastName')
+          .populate({ path: 'department', select: 'name' })
+          .populate({ path: 'designation', select: 'title' })
+          .lean();
       }
 
       const response = await axios.post(`${AI_SERVICE_URL}/api/chat`, {
@@ -498,12 +479,12 @@ router.post(
   ]),
   async (req: AuthRequest, res) => {
     const { reportType, period, customQuery } = req.body;
+    const tenantId = new Types.ObjectId(req.user!.tenantId);
 
     try {
-      // Gather data based on report type
       const now = new Date();
       let startDate: Date;
-      
+
       switch (period) {
         case 'monthly':
           startDate = new Date(now.getFullYear(), now.getMonth(), 1);
@@ -516,55 +497,66 @@ router.post(
           startDate = new Date(now.getFullYear(), 0, 1);
       }
 
-      let reportData: any = {};
+      const reportData: Record<string, any> = {};
 
       if (reportType === 'hr_summary' || reportType === 'custom') {
-        const [employeeStats, departmentStats, hireStats] = await Promise.all([
-          prisma.employee.groupBy({
-            by: ['status'],
-            where: { tenantId: req.user!.tenantId },
-            _count: true,
-          }),
-          prisma.department.findMany({
-            where: { tenantId: req.user!.tenantId, isActive: true },
-            select: {
-              name: true,
-              _count: { select: { employees: true } },
+        const [employeeStats, departmentStats, newHires] = await Promise.all([
+          Employee.aggregate([
+            { $match: { tenantId, deletedAt: null } },
+            { $group: { _id: '$status', count: { $sum: 1 } } },
+          ]),
+          Department.aggregate([
+            { $match: { tenantId, isActive: true } },
+            {
+              $lookup: {
+                from: 'employees',
+                let: { deptId: '$_id' },
+                pipeline: [
+                  { $match: { $expr: { $and: [{ $eq: ['$departmentId', '$$deptId'] }, { $eq: ['$deletedAt', null] }] } } },
+                  { $count: 'count' },
+                ],
+                as: 'employees',
+              },
             },
-          }),
-          prisma.employee.count({
-            where: {
-              tenantId: req.user!.tenantId,
-              hireDate: { gte: startDate },
+            {
+              $project: {
+                _id: 0,
+                name: 1,
+                employeeCount: { $ifNull: [{ $arrayElemAt: ['$employees.count', 0] }, 0] },
+              },
             },
-          }),
+          ]),
+          Employee.countDocuments({ tenantId, hireDate: { $gte: startDate } }),
         ]);
-        reportData.hr = { employeeStats, departmentStats, newHires: hireStats };
+        reportData.hr = {
+          employeeStats: employeeStats.map((e) => ({ status: e._id, _count: e.count })),
+          departmentStats,
+          newHires,
+        };
       }
 
       if (reportType === 'payroll_analysis' || reportType === 'custom') {
-        const payrollStats = await prisma.payrollRun.aggregate({
-          where: {
-            tenantId: req.user!.tenantId,
-            periodStart: { gte: startDate },
-            status: 'PROCESSED',
+        const [payrollStats] = await Payslip.aggregate([
+          { $match: { tenantId, payPeriodStart: { $gte: startDate }, status: { $in: ['APPROVED', 'PAID'] } } },
+          {
+            $group: {
+              _id: null,
+              gross: { $sum: '$grossSalary' },
+              net: { $sum: '$netSalary' },
+              deductions: { $sum: '$totalDeductions' },
+              count: { $sum: 1 },
+            },
           },
-          _sum: { totalGross: true, totalNet: true, totalDeductions: true },
-          _count: true,
-        });
-        reportData.payroll = payrollStats;
+        ]);
+        reportData.payroll = payrollStats ?? { gross: 0, net: 0, deductions: 0, count: 0 };
       }
 
       if (reportType === 'attendance_analysis' || reportType === 'custom') {
-        const attendanceStats = await prisma.attendance.groupBy({
-          by: ['status'],
-          where: {
-            tenantId: req.user!.tenantId,
-            date: { gte: startDate },
-          },
-          _count: true,
-        });
-        reportData.attendance = attendanceStats;
+        const attendanceStats = await AttendanceRecord.aggregate([
+          { $match: { tenantId, date: { $gte: startDate } } },
+          { $group: { _id: '$status', count: { $sum: 1 } } },
+        ]);
+        reportData.attendance = attendanceStats.map((a) => ({ status: a._id, _count: a.count }));
       }
 
       const response = await axios.post(`${AI_SERVICE_URL}/api/generate/report`, {
@@ -605,37 +597,16 @@ router.post(
   requirePermissions('analytics:read'),
   async (req: AuthRequest, res) => {
     try {
-      // Get recent feedback and comments
-      const [
-        performanceFeedback,
-        announcements,
-      ] = await Promise.all([
-        prisma.performanceReview.findMany({
-          where: {
-            tenantId: req.user!.tenantId,
-            createdAt: { gte: new Date(new Date().setMonth(new Date().getMonth() - 3)) },
-          },
-          select: {
-            strengths: true,
-            improvements: true,
-            employeeSelfReview: true,
-          },
-        }),
-        prisma.announcement.findMany({
-          where: {
-            tenantId: req.user!.tenantId,
-            createdAt: { gte: new Date(new Date().setMonth(new Date().getMonth() - 3)) },
-          },
-          select: {
-            comments: true,
-          },
-        }),
-      ]);
+      const reviews = await PerformanceReview.find({
+        tenantId: req.user!.tenantId,
+        createdAt: { $gte: monthsAgo(3) },
+      }).select('achievements areasOfImprovement employeeComments managerComments');
 
-      const feedbackTexts: string[] = [
-        ...performanceFeedback.flatMap((pf: typeof performanceFeedback[0]) => [pf.strengths, pf.improvements, pf.employeeSelfReview].filter(Boolean) as string[]),
-        ...announcements.flatMap((a: typeof announcements[0]) => (a.comments as any[])?.map((c: any) => c.text as string) || []),
-      ];
+      const feedbackTexts: string[] = reviews.flatMap((r) =>
+        [r.achievements, r.areasOfImprovement, r.employeeComments, r.managerComments].filter(
+          (t): t is string => typeof t === 'string' && t.length > 0,
+        ),
+      );
 
       const response = await axios.post(`${AI_SERVICE_URL}/api/sentiment/analyze`, {
         texts: feedbackTexts,

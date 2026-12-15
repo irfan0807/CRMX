@@ -363,6 +363,8 @@ export interface ISalaryRecord extends MongoDocument {
   currency: string;
   effectiveFrom: Date;
   effectiveTo?: Date;
+  status: 'ACTIVE' | 'SUPERSEDED';
+  reason?: string;
   components: Record<string, any>[];
   createdAt: Date;
   updatedAt: Date;
@@ -497,18 +499,22 @@ export interface IHoliday extends MongoDocument {
 
 export interface IWorkflow extends MongoDocument {
   tenantId: mongoose.Types.ObjectId;
-  name: string;
   type: string;
-  entityType: string;
-  entityId: mongoose.Types.ObjectId;
-  requesterId: mongoose.Types.ObjectId;
-  currentStep: number;
-  status: typeof WorkflowStatus[number];
-  steps: Record<string, any>[];
+  title: string;
+  description?: string;
+  entityType?: string;
+  entityId?: string;
   data: Record<string, any>;
+  initiatorId: mongoose.Types.ObjectId;
+  status: typeof WorkflowStatus[number];
+  currentStep: number;
+  totalSteps: number;
+  isSequential: boolean;
   completedAt?: Date;
   createdAt: Date;
   updatedAt: Date;
+  initiator?: IUser;
+  approvals?: IWorkflowApproval[];
 }
 
 export interface IAuditLog extends MongoDocument {
@@ -802,6 +808,8 @@ const SalaryRecordSchema = new Schema<ISalaryRecord>({
   currency: { type: String, default: 'USD' },
   effectiveFrom: { type: Date, required: true },
   effectiveTo: Date,
+  status: { type: String, enum: ['ACTIVE', 'SUPERSEDED'], default: 'ACTIVE' },
+  reason: String,
   components: [Schema.Types.Mixed],
 }, { timestamps: true });
 
@@ -926,17 +934,22 @@ const HolidaySchema = new Schema<IHoliday>({
 
 const WorkflowSchema = new Schema<IWorkflow>({
   tenantId: { type: Schema.Types.ObjectId, ref: 'Tenant', required: true },
-  name: { type: String, required: true },
   type: { type: String, required: true },
-  entityType: { type: String, required: true },
-  entityId: { type: Schema.Types.ObjectId, required: true },
-  requesterId: { type: Schema.Types.ObjectId, ref: 'User', required: true },
-  currentStep: { type: Number, default: 0 },
-  status: { type: String, enum: WorkflowStatus, default: 'PENDING' },
-  steps: [Schema.Types.Mixed],
+  title: { type: String, required: true },
+  description: String,
+  entityType: String,
+  entityId: String,
   data: { type: Schema.Types.Mixed, default: {} },
+  initiatorId: { type: Schema.Types.ObjectId, ref: 'User', required: true },
+  status: { type: String, enum: WorkflowStatus, default: 'PENDING' },
+  currentStep: { type: Number, default: 1 },
+  totalSteps: { type: Number, default: 1 },
+  isSequential: { type: Boolean, default: true },
   completedAt: Date,
 }, { timestamps: true });
+WorkflowSchema.index({ tenantId: 1, status: 1 });
+WorkflowSchema.virtual('initiator', { ref: 'User', localField: 'initiatorId', foreignField: '_id', justOne: true });
+WorkflowSchema.virtual('approvals', { ref: 'WorkflowApproval', localField: '_id', foreignField: 'workflowId' });
 
 // ============================================================================
 // WORKFLOW APPROVAL INTERFACES & SCHEMA
@@ -944,24 +957,31 @@ const WorkflowSchema = new Schema<IWorkflow>({
 export interface IWorkflowApproval extends MongoDocument {
   tenantId: mongoose.Types.ObjectId;
   workflowId: mongoose.Types.ObjectId;
-  stepOrder: number;
+  stepNumber: number;
+  stepName?: string;
   approverId: mongoose.Types.ObjectId;
-  status: 'PENDING' | 'APPROVED' | 'REJECTED';
-  comments?: string;
-  approvedAt?: Date;
+  status: 'PENDING' | 'WAITING' | 'APPROVED' | 'REJECTED' | 'CANCELLED';
+  comment?: string;
+  decidedAt?: Date;
   createdAt: Date;
   updatedAt: Date;
+  approver?: IUser;
+  workflow?: IWorkflow;
 }
 
 const WorkflowApprovalSchema = new Schema<IWorkflowApproval>({
   tenantId: { type: Schema.Types.ObjectId, ref: 'Tenant', required: true },
   workflowId: { type: Schema.Types.ObjectId, ref: 'Workflow', required: true },
-  stepOrder: { type: Number, required: true },
+  stepNumber: { type: Number, required: true },
+  stepName: String,
   approverId: { type: Schema.Types.ObjectId, ref: 'User', required: true },
-  status: { type: String, enum: ['PENDING', 'APPROVED', 'REJECTED'], default: 'PENDING' },
-  comments: String,
-  approvedAt: Date,
+  status: { type: String, enum: ['PENDING', 'WAITING', 'APPROVED', 'REJECTED', 'CANCELLED'], default: 'PENDING' },
+  comment: String,
+  decidedAt: Date,
 }, { timestamps: true });
+WorkflowApprovalSchema.index({ workflowId: 1, stepNumber: 1 });
+WorkflowApprovalSchema.virtual('approver', { ref: 'User', localField: 'approverId', foreignField: '_id', justOne: true });
+WorkflowApprovalSchema.virtual('workflow', { ref: 'Workflow', localField: 'workflowId', foreignField: '_id', justOne: true });
 WorkflowApprovalSchema.index({ workflowId: 1, stepOrder: 1 });
 
 // ============================================================================

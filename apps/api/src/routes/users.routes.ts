@@ -8,7 +8,7 @@ import { validate } from '../middleware/validate';
 import { authenticate, requirePermissions, AuthRequest } from '../middleware/auth';
 import { NotFoundError, BadRequestError } from '../middleware/errorHandler';
 
-const router = Router();
+const router: ReturnType<typeof Router> = Router();
 
 // All routes require authentication
 router.use(authenticate);

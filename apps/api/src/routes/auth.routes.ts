@@ -9,7 +9,7 @@ import { validate } from '../middleware/validate';
 import { authenticate, AuthRequest } from '../middleware/auth';
 import { BadRequestError, UnauthorizedError } from '../middleware/errorHandler';
 
-const router = Router();
+const router: ReturnType<typeof Router> = Router();
 
 /**
  * @swagger

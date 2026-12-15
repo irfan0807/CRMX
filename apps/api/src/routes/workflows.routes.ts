@@ -1,13 +1,28 @@
 import { Router } from 'express';
 import { body, query } from 'express-validator';
-import { prisma, paginate } from '../config/database';
+import { Types } from 'mongoose';
+import {
+  Workflow,
+  WorkflowApproval,
+  Notification,
+  LeaveRequest,
+  SalaryRecord,
+  Asset,
+} from '@super-crm/database';
+import { paginate } from '../config/database';
 import { validate } from '../middleware/validate';
 import { authenticate, requirePermissions, AuthRequest } from '../middleware/auth';
 import { NotFoundError, BadRequestError } from '../middleware/errorHandler';
 
-const router = Router();
+const router: ReturnType<typeof Router> = Router();
 
 router.use(authenticate);
+
+const APPROVAL_TIMELINE = {
+  path: 'approvals',
+  options: { sort: { stepNumber: 1 } },
+  populate: { path: 'approver', select: 'firstName lastName email' },
+};
 
 /**
  * @swagger
@@ -30,7 +45,7 @@ router.get(
     const limit = parseInt(req.query.limit as string) || 20;
     const { type, status, entityType } = req.query;
 
-    const where: any = {
+    const where: Record<string, any> = {
       tenantId: req.user!.tenantId,
     };
 
@@ -38,21 +53,13 @@ router.get(
     if (status) where.status = status;
     if (entityType) where.entityType = entityType;
 
-    const result = await paginate(
-      prisma.workflow,
-      {
-        where,
-        orderBy: { createdAt: 'desc' },
-        include: {
-          initiator: {
-            select: { id: true, firstName: true, lastName: true, email: true },
-          },
-          _count: { select: { approvals: true } },
-        },
-      },
-      page,
-      limit,
-    );
+    const result = await paginate(Workflow, where, page, limit, {
+      sort: { createdAt: -1 },
+      populate: [
+        { path: 'initiator', select: 'firstName lastName email' },
+        { path: 'approvals', select: '_id' },
+      ],
+    });
 
     res.json(result);
   },
@@ -68,25 +75,21 @@ router.get(
  *       - bearerAuth: []
  */
 router.get('/pending', async (req: AuthRequest, res) => {
-  const pendingApprovals = await prisma.workflowApproval.findMany({
-    where: {
-      approverId: req.user!.id,
-      status: 'PENDING',
-      workflow: {
-        status: 'PENDING',
-      },
-    },
-    include: {
-      workflow: {
-        include: {
-          initiator: {
-            select: { firstName: true, lastName: true, email: true },
-          },
-        },
-      },
-    },
-    orderBy: { createdAt: 'asc' },
-  });
+  const pendingWorkflowIds = await Workflow.find({
+    tenantId: req.user!.tenantId,
+    status: 'PENDING',
+  }).distinct('_id');
+
+  const pendingApprovals = await WorkflowApproval.find({
+    approverId: req.user!.id,
+    status: 'PENDING',
+    workflowId: { $in: pendingWorkflowIds },
+  })
+    .populate({
+      path: 'workflow',
+      populate: { path: 'initiator', select: 'firstName lastName email' },
+    })
+    .sort({ createdAt: 1 });
 
   res.json(pendingApprovals);
 });
@@ -105,23 +108,18 @@ router.get('/my', async (req: AuthRequest, res) => {
   const limit = parseInt(req.query.limit as string) || 20;
 
   const result = await paginate(
-    prisma.workflow,
-    {
-      where: { initiatorId: req.user!.id },
-      orderBy: { createdAt: 'desc' },
-      include: {
-        approvals: {
-          include: {
-            approver: {
-              select: { firstName: true, lastName: true },
-            },
-          },
-          orderBy: { stepNumber: 'asc' },
-        },
-      },
-    },
+    Workflow,
+    { initiatorId: req.user!.id },
     page,
     limit,
+    {
+      sort: { createdAt: -1 },
+      populate: {
+        path: 'approvals',
+        options: { sort: { stepNumber: 1 } },
+        populate: { path: 'approver', select: 'firstName lastName' },
+      },
+    },
   );
 
   res.json(result);
@@ -137,25 +135,12 @@ router.get('/my', async (req: AuthRequest, res) => {
  *       - bearerAuth: []
  */
 router.get('/:id', async (req: AuthRequest, res) => {
-  const workflow = await prisma.workflow.findFirst({
-    where: {
-      id: req.params.id,
-      tenantId: req.user!.tenantId,
-    },
-    include: {
-      initiator: {
-        select: { id: true, firstName: true, lastName: true, email: true },
-      },
-      approvals: {
-        include: {
-          approver: {
-            select: { id: true, firstName: true, lastName: true, email: true },
-          },
-        },
-        orderBy: { stepNumber: 'asc' },
-      },
-    },
-  });
+  const workflow = await Workflow.findOne({
+    _id: req.params.id,
+    tenantId: req.user!.tenantId,
+  })
+    .populate({ path: 'initiator', select: 'firstName lastName email' })
+    .populate(APPROVAL_TIMELINE);
 
   if (!workflow) {
     throw new NotFoundError('Workflow not found');
@@ -203,67 +188,53 @@ router.post(
       isSequential,
     } = req.body;
 
-    // Create workflow
-    const workflow = await prisma.workflow.create({
-      data: {
-        tenantId: req.user!.tenantId,
-        type,
-        title,
-        description,
-        entityType,
-        entityId,
-        data: data || {},
-        status: 'PENDING',
-        currentStep: 1,
-        totalSteps: approvers.length,
-        initiatorId: req.user!.id,
-        isSequential: isSequential ?? true,
-      },
+    const sequential = isSequential ?? true;
+
+    const workflow = await Workflow.create({
+      tenantId: req.user!.tenantId,
+      type,
+      title,
+      description,
+      entityType,
+      entityId,
+      data: data || {},
+      status: 'PENDING',
+      currentStep: 1,
+      totalSteps: approvers.length,
+      initiatorId: req.user!.id,
+      isSequential: sequential,
     });
 
-    // Create approval steps
     for (let i = 0; i < approvers.length; i++) {
-      await prisma.workflowApproval.create({
-        data: {
-          tenantId: req.user!.tenantId,
-          workflowId: workflow.id,
-          approverId: approvers[i].userId,
-          stepNumber: i + 1,
-          stepName: approvers[i].stepName || `Step ${i + 1}`,
-          status: i === 0 || !isSequential ? 'PENDING' : 'WAITING',
-        },
+      const isFirstOrParallel = i === 0 || !sequential;
+
+      await WorkflowApproval.create({
+        tenantId: req.user!.tenantId,
+        workflowId: workflow._id,
+        approverId: approvers[i].userId,
+        stepNumber: i + 1,
+        stepName: approvers[i].stepName || `Step ${i + 1}`,
+        status: isFirstOrParallel ? 'PENDING' : 'WAITING',
       });
 
       // Notify first approver (or all if not sequential)
-      if (i === 0 || !isSequential) {
-        await prisma.notification.create({
+      if (isFirstOrParallel) {
+        await Notification.create({
+          tenantId: req.user!.tenantId,
+          userId: approvers[i].userId,
+          type: 'WORKFLOW_PENDING',
+          title: 'Approval Required',
+          message: `You have a pending approval: ${title}`,
           data: {
-            tenantId: req.user!.tenantId,
-            userId: approvers[i].userId,
-            type: 'WORKFLOW_PENDING',
-            title: 'Approval Required',
-            message: `You have a pending approval: ${title}`,
             entityType: 'workflow',
-            entityId: workflow.id,
+            entityId: workflow._id,
             channels: ['in_app', 'email'],
           },
         });
       }
     }
 
-    const result = await prisma.workflow.findUnique({
-      where: { id: workflow.id },
-      include: {
-        approvals: {
-          include: {
-            approver: {
-              select: { firstName: true, lastName: true },
-            },
-          },
-          orderBy: { stepNumber: 'asc' },
-        },
-      },
-    });
+    const result = await Workflow.findById(workflow._id).populate(APPROVAL_TIMELINE);
 
     res.status(201).json(result);
   },
@@ -282,116 +253,81 @@ router.post(
   '/:id/approve',
   validate([body('comment').optional()]),
   async (req: AuthRequest, res) => {
-    const workflow = await prisma.workflow.findFirst({
-      where: {
-        id: req.params.id,
-        tenantId: req.user!.tenantId,
-        status: 'PENDING',
-      },
-      include: {
-        approvals: {
-          orderBy: { stepNumber: 'asc' },
-        },
-      },
+    const workflow = await Workflow.findOne({
+      _id: req.params.id,
+      tenantId: req.user!.tenantId,
+      status: 'PENDING',
     });
 
     if (!workflow) {
       throw new NotFoundError('Workflow not found or already completed');
     }
 
+    const approvals = await WorkflowApproval.find({ workflowId: workflow._id }).sort({ stepNumber: 1 });
+
     // Find pending approval for this user
-    const pendingApproval = workflow.approvals.find(
-      (a) => a.approverId === req.user!.id && a.status === 'PENDING',
+    const pendingApproval = approvals.find(
+      (a) => String(a.approverId) === req.user!.id && a.status === 'PENDING',
     );
 
     if (!pendingApproval) {
       throw new BadRequestError('No pending approval found for this user');
     }
 
-    // Update approval
-    await prisma.workflowApproval.update({
-      where: { id: pendingApproval.id },
-      data: {
-        status: 'APPROVED',
-        comment: req.body.comment,
-        decidedAt: new Date(),
-      },
-    });
+    await WorkflowApproval.updateOne(
+      { _id: pendingApproval._id },
+      { status: 'APPROVED', comment: req.body.comment, decidedAt: new Date() },
+    );
 
     // Check if all approvals are complete
-    const remainingApprovals = workflow.approvals.filter(
-      (a) => a.id !== pendingApproval.id && a.status !== 'APPROVED',
+    const remainingApprovals = approvals.filter(
+      (a) => String(a._id) !== String(pendingApproval._id) && a.status !== 'APPROVED',
     );
 
     if (remainingApprovals.length === 0) {
-      // Workflow complete
-      await prisma.workflow.update({
-        where: { id: workflow.id },
-        data: {
-          status: 'APPROVED',
-          completedAt: new Date(),
-        },
-      });
+      await Workflow.updateOne(
+        { _id: workflow._id },
+        { status: 'APPROVED', completedAt: new Date() },
+      );
 
-      // Notify initiator
-      await prisma.notification.create({
+      await Notification.create({
+        tenantId: req.user!.tenantId,
+        userId: workflow.initiatorId,
+        type: 'WORKFLOW_APPROVED',
+        title: 'Workflow Approved',
+        message: `Your request "${workflow.title}" has been fully approved`,
         data: {
-          tenantId: req.user!.tenantId,
-          userId: workflow.initiatorId,
-          type: 'WORKFLOW_APPROVED',
-          title: 'Workflow Approved',
-          message: `Your request "${workflow.title}" has been fully approved`,
           entityType: 'workflow',
-          entityId: workflow.id,
+          entityId: workflow._id,
           channels: ['in_app', 'email'],
         },
       });
 
-      // Execute workflow action based on type
-      await executeWorkflowAction(workflow);
+      await executeWorkflowAction(workflow.toObject());
     } else if (workflow.isSequential) {
       // Move to next step
       const nextApproval = remainingApprovals.find((a) => a.status === 'WAITING');
       if (nextApproval) {
-        await prisma.workflowApproval.update({
-          where: { id: nextApproval.id },
-          data: { status: 'PENDING' },
-        });
+        await WorkflowApproval.updateOne({ _id: nextApproval._id }, { status: 'PENDING' });
 
-        await prisma.workflow.update({
-          where: { id: workflow.id },
-          data: { currentStep: nextApproval.stepNumber },
-        });
+        await Workflow.updateOne({ _id: workflow._id }, { currentStep: nextApproval.stepNumber });
 
-        // Notify next approver
-        await prisma.notification.create({
+        await Notification.create({
+          tenantId: req.user!.tenantId,
+          userId: nextApproval.approverId,
+          type: 'WORKFLOW_PENDING',
+          title: 'Approval Required',
+          message: `You have a pending approval: ${workflow.title}`,
           data: {
-            tenantId: req.user!.tenantId,
-            userId: nextApproval.approverId,
-            type: 'WORKFLOW_PENDING',
-            title: 'Approval Required',
-            message: `You have a pending approval: ${workflow.title}`,
             entityType: 'workflow',
-            entityId: workflow.id,
+            entityId: workflow._id,
             channels: ['in_app', 'email'],
           },
         });
       }
     }
 
-    const updated = await prisma.workflow.findUnique({
-      where: { id: workflow.id },
-      include: {
-        approvals: {
-          include: {
-            approver: {
-              select: { firstName: true, lastName: true },
-            },
-          },
-          orderBy: { stepNumber: 'asc' },
-        },
-      },
-    });
+    const updated = await Workflow.findById(workflow._id).populate(APPROVAL_TIMELINE);
 
     res.json(updated);
   },
@@ -410,85 +346,56 @@ router.post(
   '/:id/reject',
   validate([body('comment').notEmpty()]),
   async (req: AuthRequest, res) => {
-    const workflow = await prisma.workflow.findFirst({
-      where: {
-        id: req.params.id,
-        tenantId: req.user!.tenantId,
-        status: 'PENDING',
-      },
-      include: {
-        approvals: true,
-      },
+    const workflow = await Workflow.findOne({
+      _id: req.params.id,
+      tenantId: req.user!.tenantId,
+      status: 'PENDING',
     });
 
     if (!workflow) {
       throw new NotFoundError('Workflow not found or already completed');
     }
 
-    // Find pending approval for this user
-    const pendingApproval = workflow.approvals.find(
-      (a) => a.approverId === req.user!.id && a.status === 'PENDING',
+    const approvals = await WorkflowApproval.find({ workflowId: workflow._id });
+
+    const pendingApproval = approvals.find(
+      (a) => String(a.approverId) === req.user!.id && a.status === 'PENDING',
     );
 
     if (!pendingApproval) {
       throw new BadRequestError('No pending approval found for this user');
     }
 
-    // Update approval
-    await prisma.workflowApproval.update({
-      where: { id: pendingApproval.id },
-      data: {
-        status: 'REJECTED',
-        comment: req.body.comment,
-        decidedAt: new Date(),
-      },
-    });
+    await WorkflowApproval.updateOne(
+      { _id: pendingApproval._id },
+      { status: 'REJECTED', comment: req.body.comment, decidedAt: new Date() },
+    );
 
-    // Reject entire workflow
-    await prisma.workflow.update({
-      where: { id: workflow.id },
-      data: {
-        status: 'REJECTED',
-        completedAt: new Date(),
-      },
-    });
+    await Workflow.updateOne(
+      { _id: workflow._id },
+      { status: 'REJECTED', completedAt: new Date() },
+    );
 
     // Cancel remaining approvals
-    await prisma.workflowApproval.updateMany({
-      where: {
-        workflowId: workflow.id,
-        status: { in: ['PENDING', 'WAITING'] },
-      },
-      data: { status: 'CANCELLED' },
-    });
+    await WorkflowApproval.updateMany(
+      { workflowId: workflow._id, status: { $in: ['PENDING', 'WAITING'] } },
+      { status: 'CANCELLED' },
+    );
 
-    // Notify initiator
-    await prisma.notification.create({
+    await Notification.create({
+      tenantId: req.user!.tenantId,
+      userId: workflow.initiatorId,
+      type: 'WORKFLOW_REJECTED',
+      title: 'Workflow Rejected',
+      message: `Your request "${workflow.title}" has been rejected: ${req.body.comment}`,
       data: {
-        tenantId: req.user!.tenantId,
-        userId: workflow.initiatorId,
-        type: 'WORKFLOW_REJECTED',
-        title: 'Workflow Rejected',
-        message: `Your request "${workflow.title}" has been rejected: ${req.body.comment}`,
         entityType: 'workflow',
-        entityId: workflow.id,
+        entityId: workflow._id,
         channels: ['in_app', 'email'],
       },
     });
 
-    const updated = await prisma.workflow.findUnique({
-      where: { id: workflow.id },
-      include: {
-        approvals: {
-          include: {
-            approver: {
-              select: { firstName: true, lastName: true },
-            },
-          },
-          orderBy: { stepNumber: 'asc' },
-        },
-      },
-    });
+    const updated = await Workflow.findById(workflow._id).populate(APPROVAL_TIMELINE);
 
     res.json(updated);
   },
@@ -504,82 +411,62 @@ router.post(
  *       - bearerAuth: []
  */
 router.post('/:id/cancel', async (req: AuthRequest, res) => {
-  const workflow = await prisma.workflow.findFirst({
-    where: {
-      id: req.params.id,
-      tenantId: req.user!.tenantId,
-      status: 'PENDING',
-      initiatorId: req.user!.id,
-    },
+  const workflow = await Workflow.findOne({
+    _id: req.params.id,
+    tenantId: req.user!.tenantId,
+    status: 'PENDING',
+    initiatorId: req.user!.id,
   });
 
   if (!workflow) {
     throw new NotFoundError('Workflow not found or cannot be cancelled');
   }
 
-  await prisma.workflow.update({
-    where: { id: workflow.id },
-    data: {
-      status: 'CANCELLED',
-      completedAt: new Date(),
-    },
-  });
+  await Workflow.updateOne(
+    { _id: workflow._id },
+    { status: 'CANCELLED', completedAt: new Date() },
+  );
 
-  await prisma.workflowApproval.updateMany({
-    where: { workflowId: workflow.id },
-    data: { status: 'CANCELLED' },
-  });
+  await WorkflowApproval.updateMany({ workflowId: workflow._id }, { status: 'CANCELLED' });
 
   res.json({ message: 'Workflow cancelled successfully' });
 });
 
-// Helper function to execute workflow actions
+// Helper function to execute workflow actions once fully approved
 async function executeWorkflowAction(workflow: any) {
-  const data = workflow.data as Record<string, any>;
+  const data = (workflow.data ?? {}) as Record<string, any>;
 
   switch (workflow.type) {
     case 'LEAVE_REQUEST':
       if (workflow.entityId) {
-        await prisma.leaveRequest.update({
-          where: { id: workflow.entityId },
-          data: { status: 'APPROVED' },
-        });
+        await LeaveRequest.updateOne({ _id: workflow.entityId }, { status: 'APPROVED' });
       }
       break;
 
     case 'SALARY_CHANGE':
       if (data.employeeId && data.newSalary) {
-        await prisma.salaryRecord.updateMany({
-          where: {
-            employeeId: data.employeeId,
-            status: 'ACTIVE',
-          },
-          data: { status: 'SUPERSEDED' },
-        });
+        await SalaryRecord.updateMany(
+          { employeeId: data.employeeId, status: 'ACTIVE' },
+          { status: 'SUPERSEDED', effectiveTo: new Date() },
+        );
 
-        await prisma.salaryRecord.create({
-          data: {
-            tenantId: workflow.tenantId,
-            employeeId: data.employeeId,
-            basicSalary: data.newSalary,
-            effectiveFrom: new Date(),
-            status: 'ACTIVE',
-            reason: `Approved via workflow: ${workflow.title}`,
-          },
+        await SalaryRecord.create({
+          tenantId: workflow.tenantId,
+          employeeId: data.employeeId,
+          basicSalary: data.newSalary,
+          effectiveFrom: new Date(),
+          status: 'ACTIVE',
+          reason: `Approved via workflow: ${workflow.title}`,
         });
       }
       break;
 
     case 'ASSET_REQUEST':
       if (data.assetId && data.employeeId) {
-        await prisma.asset.update({
-          where: { id: data.assetId },
-          data: {
-            assignedToId: data.employeeId,
-            assignedAt: new Date(),
-            status: 'ASSIGNED',
-          },
-        });
+        await Asset.updateOne(
+          { _id: data.assetId },
+          { assignedToId: data.employeeId, assignedAt: new Date(), status: 'ASSIGNED' },
+        );
       }
       break;
 

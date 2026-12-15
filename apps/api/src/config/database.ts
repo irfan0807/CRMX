@@ -160,5 +160,3 @@ export async function paginate<T>(
 
 export { mongoose };
 
-// Backward compatibility alias - routes should migrate to use `db` instead
-export const prisma = db;

@@ -7,7 +7,7 @@ import { validate } from '../middleware/validate';
 import { authenticate, requirePermissions, AuthRequest } from '../middleware/auth';
 import { NotFoundError, BadRequestError } from '../middleware/errorHandler';
 
-const router = Router();
+const router: ReturnType<typeof Router> = Router();
 
 router.use(authenticate);
 
@@ -27,7 +27,7 @@ function escapeRegex(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-/** Maps a grouped aggregate to Prisma-style rows: { <field>: value, _count: n }. */
+/** Maps a grouped aggregate to rows of the form { <field>: value, _count: n }. */
 function groupRows(rows: Array<{ _id: any; count: number }>, field: string) {
   return rows.map((r) => ({ [field]: r._id, _count: r.count }));
 }
@@ -106,7 +106,7 @@ router.get('/:id', requirePermissions('employees:read'), async (req: AuthRequest
     .populate({ path: 'manager', select: 'firstName lastName email' })
     .populate({ path: 'directReports', match: { deletedAt: null }, select: 'firstName lastName email' })
     .populate({ path: 'user', select: 'email status roleId', populate: { path: 'role' } })
-    .populate({ path: 'salaryRecords', match: { isCurrent: true }, options: { limit: 1 } })
+    .populate({ path: 'salaryRecords', match: { status: 'ACTIVE' }, options: { limit: 1 } })
     .populate({ path: 'leaveBalances', populate: { path: 'leaveType' } });
 
   if (!employee) {

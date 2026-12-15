@@ -9,7 +9,7 @@ import { authenticate, requirePermissions, AuthRequest } from '../middleware/aut
 import { NotFoundError, BadRequestError } from '../middleware/errorHandler';
 import { logger } from '../utils/logger';
 
-const router = Router();
+const router: ReturnType<typeof Router> = Router();
 
 router.use(authenticate);
 

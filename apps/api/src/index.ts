@@ -35,7 +35,7 @@ import announcementRoutes from './routes/announcements.routes';
 import auditRoutes from './routes/audit.routes';
 import aiRoutes from './routes/ai.routes';
 
-const app = express();
+const app: ReturnType<typeof express> = express();
 
 // Trust proxy for rate limiting behind reverse proxy
 app.set('trust proxy', 1);
