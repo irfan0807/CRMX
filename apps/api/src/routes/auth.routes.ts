@@ -80,11 +80,11 @@ router.post(
 
     const accessToken = jwt.sign(payload, config.jwt.secret, {
       expiresIn: config.jwt.expiresIn,
-    });
+    } as jwt.SignOptions);
 
     const refreshToken = jwt.sign(payload, config.jwt.secret, {
       expiresIn: config.jwt.refreshExpiresIn,
-    });
+    } as jwt.SignOptions);
 
     // Create session
     await db.Session.create({
@@ -259,11 +259,11 @@ router.post(
 
       const newAccessToken = jwt.sign(payload, config.jwt.secret, {
         expiresIn: config.jwt.expiresIn,
-      });
+      } as jwt.SignOptions);
 
       const newRefreshToken = jwt.sign(payload, config.jwt.secret, {
         expiresIn: config.jwt.refreshExpiresIn,
-      });
+      } as jwt.SignOptions);
 
       await db.Session.updateOne(
         { _id: session._id },

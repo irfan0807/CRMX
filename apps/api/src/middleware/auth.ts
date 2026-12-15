@@ -43,7 +43,8 @@ export const authenticate = async (
     }
 
     const role = user.roleId as any;
-    const tenantId = typeof user.tenantId === 'object' ? (user.tenantId as any)._id?.toString() : user.tenantId?.toString();
+    const rawTenant: any = user.tenantId;
+      const tenantId = rawTenant?._id ? String(rawTenant._id) : rawTenant?.toString();
 
     req.user = {
       id: user._id.toString(),
@@ -137,7 +138,8 @@ export const optionalAuth = async (
 
     if (user && user.status === 'ACTIVE' && !user.deletedAt) {
       const role = user.roleId as any;
-      const tenantId = typeof user.tenantId === 'object' ? (user.tenantId as any)._id?.toString() : user.tenantId?.toString();
+      const rawTenant: any = user.tenantId;
+      const tenantId = rawTenant?._id ? String(rawTenant._id) : rawTenant?.toString();
       req.user = {
         id: user._id.toString(),
         email: user.email,

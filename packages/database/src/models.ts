@@ -19,7 +19,7 @@ export const PayFrequency = ['WEEKLY', 'BI_WEEKLY', 'SEMI_MONTHLY', 'MONTHLY'] a
 export const PayslipStatus = ['DRAFT', 'GENERATED', 'APPROVED', 'PAID', 'CANCELLED'] as const;
 export const ReviewStatus = ['DRAFT', 'PENDING_REVIEW', 'IN_PROGRESS', 'COMPLETED', 'CANCELLED'] as const;
 export const DocumentType = ['CONTRACT', 'ID_PROOF', 'ADDRESS_PROOF', 'EDUCATION', 'EXPERIENCE', 'POLICY', 'PAYSLIP', 'TAX', 'OTHER'] as const;
-export const AssetStatus = ['AVAILABLE', 'ASSIGNED', 'MAINTENANCE', 'RETIRED', 'LOST', 'DAMAGED'] as const;
+export const AssetStatus = ['AVAILABLE', 'ASSIGNED', 'IN_USE', 'MAINTENANCE', 'RETIRED', 'LOST', 'DAMAGED'] as const;
 export const AnnouncementType = ['GENERAL', 'URGENT', 'EVENT', 'UPDATE', 'CELEBRATION', 'POLICY'] as const;
 export const AnnouncementPriority = ['LOW', 'NORMAL', 'HIGH', 'URGENT'] as const;
 export const HolidayType = ['PUBLIC', 'COMPANY', 'OPTIONAL', 'RESTRICTED', 'REGIONAL'] as const;
@@ -109,6 +109,9 @@ export interface IDepartment extends MongoDocument {
   isActive: boolean;
   createdAt: Date;
   updatedAt: Date;
+  parent?: IDepartment;
+  children?: IDepartment[];
+  employees?: IEmployee[];
 }
 
 export interface IDesignation extends MongoDocument {
@@ -405,10 +408,22 @@ export interface IAsset extends MongoDocument {
   status: typeof AssetStatus[number];
   assignedToId?: mongoose.Types.ObjectId;
   assignedAt?: Date;
-  location?: string;
+  manufacturer?: string;
+  modelNumber?: string;
+  warrantyExpiry?: Date;
+  locationId?: string;
+  specifications: Record<string, any>;
+  condition?: string;
+  assignmentHistory: any[];
+  maintenanceHistory: any[];
+  lastMaintenanceDate?: Date;
+  retiredAt?: Date;
+  retiredReason?: string;
   notes?: string;
   createdAt: Date;
   updatedAt: Date;
+  category?: IAssetCategory;
+  assignedTo?: IEmployee;
 }
 
 export interface IDocument extends MongoDocument {
@@ -593,6 +608,9 @@ const DepartmentSchema = new Schema<IDepartment>({
   isActive: { type: Boolean, default: true },
 }, { timestamps: true });
 DepartmentSchema.index({ tenantId: 1, code: 1 }, { unique: true });
+DepartmentSchema.virtual('parent', { ref: 'Department', localField: 'parentId', foreignField: '_id', justOne: true });
+DepartmentSchema.virtual('children', { ref: 'Department', localField: '_id', foreignField: 'parentId' });
+DepartmentSchema.virtual('employees', { ref: 'Employee', localField: '_id', foreignField: 'departmentId' });
 
 const DesignationSchema = new Schema<IDesignation>({
   tenantId: { type: Schema.Types.ObjectId, ref: 'Tenant', required: true },
@@ -791,6 +809,7 @@ const AssetCategorySchema = new Schema<IAssetCategory>({
   isActive: { type: Boolean, default: true },
 }, { timestamps: true });
 AssetCategorySchema.index({ tenantId: 1, code: 1 }, { unique: true });
+AssetCategorySchema.virtual('assets', { ref: 'Asset', localField: '_id', foreignField: 'categoryId' });
 
 const AssetSchema = new Schema<IAsset>({
   tenantId: { type: Schema.Types.ObjectId, ref: 'Tenant', required: true },
@@ -805,10 +824,22 @@ const AssetSchema = new Schema<IAsset>({
   status: { type: String, enum: AssetStatus, default: 'AVAILABLE' },
   assignedToId: { type: Schema.Types.ObjectId, ref: 'Employee' },
   assignedAt: Date,
-  location: String,
+  manufacturer: String,
+  modelNumber: String,
+  warrantyExpiry: Date,
+  locationId: String,
+  specifications: { type: Schema.Types.Mixed, default: {} },
+  condition: String,
+  assignmentHistory: { type: Schema.Types.Mixed, default: [] },
+  maintenanceHistory: { type: Schema.Types.Mixed, default: [] },
+  lastMaintenanceDate: Date,
+  retiredAt: Date,
+  retiredReason: String,
   notes: String,
 }, { timestamps: true });
 AssetSchema.index({ tenantId: 1, assetTag: 1 }, { unique: true });
+AssetSchema.virtual('category', { ref: 'AssetCategory', localField: 'categoryId', foreignField: '_id', justOne: true });
+AssetSchema.virtual('assignedTo', { ref: 'Employee', localField: 'assignedToId', foreignField: '_id', justOne: true });
 
 const DocumentSchema = new Schema<IDocument>({
   tenantId: { type: Schema.Types.ObjectId, ref: 'Tenant', required: true },

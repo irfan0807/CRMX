@@ -1,7 +1,8 @@
 import { Router } from 'express';
 import { body, query } from 'express-validator';
 import bcrypt from 'bcryptjs';
-import { prisma, paginate } from '../config/database';
+import { User, Role, Session, AuditLog } from '@super-crm/database';
+import { paginate } from '../config/database';
 import { config } from '../config';
 import { validate } from '../middleware/validate';
 import { authenticate, requirePermissions, AuthRequest } from '../middleware/auth';
@@ -11,6 +12,16 @@ const router = Router();
 
 // All routes require authentication
 router.use(authenticate);
+
+// Fields that must never be returned to clients
+const SENSITIVE_FIELDS = '-passwordHash -resetToken -resetTokenExpiry -mfaSecret';
+
+// Fields a client may change through PUT /users/:id (anything else is ignored)
+const UPDATABLE_FIELDS = ['firstName', 'lastName', 'phone', 'roleId', 'employeeId', 'status', 'mustChangePassword'] as const;
+
+function escapeRegex(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
 
 /**
  * @swagger
@@ -49,43 +60,27 @@ router.get(
     const limit = parseInt(req.query.limit as string) || 20;
     const search = req.query.search as string;
 
-    const where: any = {
+    const where: Record<string, any> = {
       tenantId: req.user!.tenantId,
       deletedAt: null,
     };
 
     if (search) {
-      where.OR = [
-        { email: { contains: search, mode: 'insensitive' } },
-        { firstName: { contains: search, mode: 'insensitive' } },
-        { lastName: { contains: search, mode: 'insensitive' } },
-      ];
+      const pattern = new RegExp(escapeRegex(search), 'i');
+      where.$or = [{ email: pattern }, { firstName: pattern }, { lastName: pattern }];
     }
 
-    const result = await paginate(
-      prisma.user,
-      {
-        where,
-        orderBy: { createdAt: 'desc' },
-        include: {
-          role: true,
-          employee: {
-            select: {
-              id: true,
-              employeeNumber: true,
-              department: { select: { id: true, name: true } },
-            },
-          },
+    const result = await paginate(User, where, page, limit, {
+      sort: { createdAt: -1 },
+      select: SENSITIVE_FIELDS,
+      populate: [
+        { path: 'role' },
+        {
+          path: 'employee',
+          select: 'employeeNumber departmentId',
+          populate: { path: 'department', select: 'name' },
         },
-      },
-      page,
-      limit,
-    );
-
-    // Sanitize passwords
-    result.data = result.data.map((user: any) => {
-      const { passwordHash, resetToken, resetTokenExpiry, mfaSecret, ...sanitized } = user;
-      return sanitized;
+      ],
     });
 
     res.json(result);
@@ -113,30 +108,24 @@ router.get(
  *         description: User not found
  */
 router.get('/:id', requirePermissions('users:read'), async (req: AuthRequest, res) => {
-  const user = await prisma.user.findFirst({
-    where: {
-      id: req.params.id,
-      tenantId: req.user!.tenantId,
-      deletedAt: null,
-    },
-    include: {
-      role: true,
-      tenant: true,
-      employee: {
-        include: {
-          department: true,
-          designation: true,
-        },
-      },
-    },
-  });
+  const user = await User.findOne({
+    _id: req.params.id,
+    tenantId: req.user!.tenantId,
+    deletedAt: null,
+  })
+    .select(SENSITIVE_FIELDS)
+    .populate('role')
+    .populate('tenant')
+    .populate({
+      path: 'employee',
+      populate: [{ path: 'department' }, { path: 'designation' }],
+    });
 
   if (!user) {
     throw new NotFoundError('User not found');
   }
 
-  const { passwordHash, resetToken, resetTokenExpiry, mfaSecret, ...sanitized } = user;
-  res.json(sanitized);
+  res.json(user);
 });
 
 /**
@@ -192,19 +181,13 @@ router.post(
   async (req: AuthRequest, res) => {
     const { email, password, firstName, lastName, roleId, phone, employeeId, status } = req.body;
 
-    // Check existing
-    const existing = await prisma.user.findFirst({
-      where: { email, tenantId: req.user!.tenantId },
-    });
+    const existing = await User.findOne({ email, tenantId: req.user!.tenantId });
 
     if (existing) {
       throw new BadRequestError('Email already exists');
     }
 
-    // Verify role
-    const role = await prisma.role.findFirst({
-      where: { id: roleId, tenantId: req.user!.tenantId },
-    });
+    const role = await Role.findOne({ _id: roleId, tenantId: req.user!.tenantId });
 
     if (!role) {
       throw new BadRequestError('Invalid role');
@@ -212,33 +195,28 @@ router.post(
 
     const passwordHash = await bcrypt.hash(password, config.security.bcryptRounds);
 
-    const user = await prisma.user.create({
-      data: {
-        tenantId: req.user!.tenantId,
-        email,
-        passwordHash,
-        firstName,
-        lastName,
-        phone,
-        roleId,
-        employeeId,
-        status: status || 'ACTIVE',
-      },
-      include: { role: true },
+    const user = await User.create({
+      tenantId: req.user!.tenantId,
+      email,
+      passwordHash,
+      firstName,
+      lastName,
+      phone,
+      roleId,
+      employeeId,
+      status: status || 'ACTIVE',
     });
 
-    await prisma.auditLog.create({
-      data: {
-        tenantId: req.user!.tenantId,
-        userId: req.user!.id,
-        action: 'CREATE',
-        entityType: 'user',
-        entityId: user.id,
-        newValues: { email, firstName, lastName, roleId },
-      },
+    await AuditLog.create({
+      tenantId: req.user!.tenantId,
+      userId: req.user!.id,
+      action: 'CREATE',
+      entityType: 'user',
+      entityId: String(user._id),
+      newValues: { email, firstName, lastName, roleId },
     });
 
-    const { passwordHash: _, ...sanitized } = user;
+    const sanitized = await User.findById(user._id).select(SENSITIVE_FIELDS).populate('role');
     res.status(201).json(sanitized);
   },
 );
@@ -264,46 +242,52 @@ router.put(
     body('password').optional().isLength({ min: 8 }),
   ]),
   async (req: AuthRequest, res) => {
-    const user = await prisma.user.findFirst({
-      where: {
-        id: req.params.id,
-        tenantId: req.user!.tenantId,
-        deletedAt: null,
-      },
+    const user = await User.findOne({
+      _id: req.params.id,
+      tenantId: req.user!.tenantId,
+      deletedAt: null,
     });
 
     if (!user) {
       throw new NotFoundError('User not found');
     }
 
-    const updateData: any = { ...req.body };
-    delete updateData.email; // Don't allow email change
-
-    if (updateData.password) {
-      updateData.passwordHash = await bcrypt.hash(updateData.password, config.security.bcryptRounds);
-      delete updateData.password;
+    // Allowlist: email, tenantId, passwordHash, deletedAt etc. cannot be set here
+    const updateData: Record<string, any> = {};
+    for (const field of UPDATABLE_FIELDS) {
+      if (req.body[field] !== undefined) updateData[field] = req.body[field];
     }
 
-    const updated = await prisma.user.update({
-      where: { id: req.params.id },
-      data: updateData,
-      include: { role: true },
+    if (req.body.password) {
+      updateData.passwordHash = await bcrypt.hash(req.body.password, config.security.bcryptRounds);
+      updateData.passwordChangedAt = new Date();
+    }
+
+    const oldValues = {
+      firstName: user.firstName,
+      lastName: user.lastName,
+      phone: user.phone,
+      roleId: user.roleId,
+      employeeId: user.employeeId,
+      status: user.status,
+    };
+
+    const updated = await User.findByIdAndUpdate(req.params.id, updateData, { new: true, runValidators: true })
+      .select(SENSITIVE_FIELDS)
+      .populate('role');
+
+    await AuditLog.create({
+      tenantId: req.user!.tenantId,
+      userId: req.user!.id,
+      action: 'UPDATE',
+      entityType: 'user',
+      entityId: String(user._id),
+      oldValues,
+      // Never record password material in the audit trail
+      newValues: Object.fromEntries(Object.entries(updateData).filter(([k]) => !['passwordHash', 'passwordChangedAt'].includes(k))),
     });
 
-    await prisma.auditLog.create({
-      data: {
-        tenantId: req.user!.tenantId,
-        userId: req.user!.id,
-        action: 'UPDATE',
-        entityType: 'user',
-        entityId: updated.id,
-        oldValues: user,
-        newValues: updateData,
-      },
-    });
-
-    const { passwordHash, resetToken, resetTokenExpiry, mfaSecret, ...sanitized } = updated;
-    res.json(sanitized);
+    res.json(updated);
   },
 );
 
@@ -317,35 +301,26 @@ router.put(
  *       - bearerAuth: []
  */
 router.delete('/:id', requirePermissions('users:delete'), async (req: AuthRequest, res) => {
-  const user = await prisma.user.findFirst({
-    where: {
-      id: req.params.id,
-      tenantId: req.user!.tenantId,
-      deletedAt: null,
-    },
+  const user = await User.findOne({
+    _id: req.params.id,
+    tenantId: req.user!.tenantId,
+    deletedAt: null,
   });
 
   if (!user) {
     throw new NotFoundError('User not found');
   }
 
-  await prisma.user.update({
-    where: { id: req.params.id },
-    data: { deletedAt: new Date() },
-  });
+  await User.updateOne({ _id: user._id }, { deletedAt: new Date() });
 
-  await prisma.session.deleteMany({
-    where: { userId: req.params.id },
-  });
+  await Session.deleteMany({ userId: user._id });
 
-  await prisma.auditLog.create({
-    data: {
-      tenantId: req.user!.tenantId,
-      userId: req.user!.id,
-      action: 'DELETE',
-      entityType: 'user',
-      entityId: req.params.id,
-    },
+  await AuditLog.create({
+    tenantId: req.user!.tenantId,
+    userId: req.user!.id,
+    action: 'DELETE',
+    entityType: 'user',
+    entityId: String(user._id),
   });
 
   res.json({ message: 'User deleted successfully' });
@@ -365,25 +340,23 @@ router.patch(
   requirePermissions('users:update'),
   validate([body('status').isIn(['ACTIVE', 'INACTIVE', 'PENDING', 'SUSPENDED'])]),
   async (req: AuthRequest, res) => {
-    const user = await prisma.user.findFirst({
-      where: {
-        id: req.params.id,
-        tenantId: req.user!.tenantId,
-        deletedAt: null,
-      },
+    const user = await User.findOne({
+      _id: req.params.id,
+      tenantId: req.user!.tenantId,
+      deletedAt: null,
     });
 
     if (!user) {
       throw new NotFoundError('User not found');
     }
 
-    const updated = await prisma.user.update({
-      where: { id: req.params.id },
-      data: { status: req.body.status },
-      select: { id: true, email: true, status: true },
-    });
+    const updated = await User.findByIdAndUpdate(
+      req.params.id,
+      { status: req.body.status },
+      { new: true },
+    ).select('email status');
 
-    res.json(updated);
+    res.json({ id: String(updated?._id), email: updated?.email, status: updated?.status });
   },
 );
 

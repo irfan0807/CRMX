@@ -1,6 +1,8 @@
 import { Router } from 'express';
 import { body, query } from 'express-validator';
-import { prisma, paginate } from '../config/database';
+import { Types } from 'mongoose';
+import { Department, Employee, AuditLog } from '@super-crm/database';
+import { paginate } from '../config/database';
 import { validate } from '../middleware/validate';
 import { authenticate, requirePermissions, AuthRequest } from '../middleware/auth';
 import { NotFoundError, BadRequestError } from '../middleware/errorHandler';
@@ -8,6 +10,15 @@ import { NotFoundError, BadRequestError } from '../middleware/errorHandler';
 const router = Router();
 
 router.use(authenticate);
+
+/** Count of non-deleted employees per department for a tenant. */
+async function employeeCountsByDepartment(tenantId: Types.ObjectId): Promise<Map<string, number>> {
+  const rows = await Employee.aggregate([
+    { $match: { tenantId, deletedAt: null } },
+    { $group: { _id: '$departmentId', count: { $sum: 1 } } },
+  ]);
+  return new Map(rows.map((r) => [String(r._id), r.count]));
+}
 
 /**
  * @swagger
@@ -30,34 +41,30 @@ router.get(
     const page = parseInt(req.query.page as string) || 1;
     const limit = parseInt(req.query.limit as string) || 50;
     const includeInactive = req.query.includeInactive === 'true';
+    const tenantId = new Types.ObjectId(req.user!.tenantId);
 
-    const where: any = {
-      tenantId: req.user!.tenantId,
-    };
-
+    const where: Record<string, any> = { tenantId };
     if (!includeInactive) {
       where.isActive = true;
     }
 
-    const result = await paginate(
-      prisma.department,
-      {
-        where,
-        orderBy: { name: 'asc' },
-        include: {
-          parent: { select: { id: true, name: true, code: true } },
-          children: {
-            where: includeInactive ? {} : { isActive: true },
-            select: { id: true, name: true, code: true },
-          },
-          _count: {
-            select: { employees: true },
-          },
+    const result = await paginate(Department, where, page, limit, {
+      sort: { name: 1 },
+      populate: [
+        { path: 'parent', select: 'name code' },
+        {
+          path: 'children',
+          match: includeInactive ? {} : { isActive: true },
+          select: 'name code',
         },
-      },
-      page,
-      limit,
-    );
+      ],
+    });
+
+    const counts = await employeeCountsByDepartment(tenantId);
+    result.data = result.data.map((d: any) => ({
+      ...(typeof d.toObject === 'function' ? d.toObject() : d),
+      _count: { employees: counts.get(String(d._id)) ?? 0 },
+    }));
 
     res.json(result);
   },
@@ -73,27 +80,24 @@ router.get(
  *       - bearerAuth: []
  */
 router.get('/tree', requirePermissions('departments:read'), async (req: AuthRequest, res) => {
-  const departments = await prisma.department.findMany({
-    where: {
-      tenantId: req.user!.tenantId,
-      isActive: true,
-    },
-    include: {
-      _count: { select: { employees: true } },
-    },
-    orderBy: { name: 'asc' },
-  });
+  const tenantId = new Types.ObjectId(req.user!.tenantId);
+
+  const departments = await Department.find({ tenantId, isActive: true })
+    .sort({ name: 1 })
+    .lean();
+
+  const counts = await employeeCountsByDepartment(tenantId);
 
   // Build tree structure
   const buildTree = (parentId: string | null): any[] => {
     return departments
-      .filter((d) => d.parentId === parentId)
+      .filter((d) => (d.parentId ? String(d.parentId) : null) === parentId)
       .map((d) => ({
-        id: d.id,
+        id: String(d._id),
         name: d.name,
         code: d.code,
-        employeeCount: d._count.employees,
-        children: buildTree(d.id),
+        employeeCount: counts.get(String(d._id)) ?? 0,
+        children: buildTree(String(d._id)),
       }));
   };
 
@@ -111,35 +115,30 @@ router.get('/tree', requirePermissions('departments:read'), async (req: AuthRequ
  *       - bearerAuth: []
  */
 router.get('/:id', requirePermissions('departments:read'), async (req: AuthRequest, res) => {
-  const department = await prisma.department.findFirst({
-    where: {
-      id: req.params.id,
-      tenantId: req.user!.tenantId,
-    },
-    include: {
-      parent: true,
-      children: { where: { isActive: true } },
-      employees: {
-        where: { deletedAt: null },
-        select: {
-          id: true,
-          firstName: true,
-          lastName: true,
-          email: true,
-          designation: { select: { name: true } },
-          avatar: true,
-        },
-        take: 10,
-      },
-      _count: { select: { employees: true } },
-    },
-  });
+  const department = await Department.findOne({
+    _id: req.params.id,
+    tenantId: req.user!.tenantId,
+  })
+    .populate('parent')
+    .populate({ path: 'children', match: { isActive: true } })
+    .populate({
+      path: 'employees',
+      match: { deletedAt: null },
+      select: 'firstName lastName email avatar designationId',
+      options: { limit: 10 },
+      populate: { path: 'designation', select: 'name' },
+    });
 
   if (!department) {
     throw new NotFoundError('Department not found');
   }
 
-  res.json(department);
+  const employeeCount = await Employee.countDocuments({
+    departmentId: department._id,
+    deletedAt: null,
+  });
+
+  res.json({ ...department.toObject(), _count: { employees: employeeCount } });
 });
 
 /**
@@ -165,13 +164,7 @@ router.post(
   async (req: AuthRequest, res) => {
     const { name, code, description, parentId, headId, costCenter } = req.body;
 
-    // Check unique code
-    const existing = await prisma.department.findFirst({
-      where: {
-        code,
-        tenantId: req.user!.tenantId,
-      },
-    });
+    const existing = await Department.findOne({ code, tenantId: req.user!.tenantId });
 
     if (existing) {
       throw new BadRequestError('Department code already exists');
@@ -179,42 +172,35 @@ router.post(
 
     // Verify parent if provided
     if (parentId) {
-      const parent = await prisma.department.findFirst({
-        where: { id: parentId, tenantId: req.user!.tenantId },
-      });
+      const parent = await Department.findOne({ _id: parentId, tenantId: req.user!.tenantId });
       if (!parent) {
         throw new BadRequestError('Invalid parent department');
       }
     }
 
-    const department = await prisma.department.create({
-      data: {
-        tenantId: req.user!.tenantId,
-        name,
-        code,
-        description,
-        parentId,
-        headId,
-        costCenter,
-        isActive: true,
-      },
-      include: {
-        parent: { select: { id: true, name: true } },
-      },
+    const department = await Department.create({
+      tenantId: req.user!.tenantId,
+      name,
+      code,
+      description,
+      parentId,
+      headId,
+      costCenter,
+      isActive: true,
     });
 
-    await prisma.auditLog.create({
-      data: {
-        tenantId: req.user!.tenantId,
-        userId: req.user!.id,
-        action: 'CREATE',
-        entityType: 'department',
-        entityId: department.id,
-        newValues: { name, code },
-      },
+    await AuditLog.create({
+      tenantId: req.user!.tenantId,
+      userId: req.user!.id,
+      action: 'CREATE',
+      entityType: 'department',
+      entityId: String(department._id),
+      newValues: { name, code },
     });
 
-    res.status(201).json(department);
+    const created = await Department.findById(department._id).populate({ path: 'parent', select: 'name' });
+
+    res.status(201).json(created);
   },
 );
 
@@ -239,11 +225,9 @@ router.put(
     body('isActive').optional().isBoolean(),
   ]),
   async (req: AuthRequest, res) => {
-    const department = await prisma.department.findFirst({
-      where: {
-        id: req.params.id,
-        tenantId: req.user!.tenantId,
-      },
+    const department = await Department.findOne({
+      _id: req.params.id,
+      tenantId: req.user!.tenantId,
     });
 
     if (!department) {
@@ -259,28 +243,24 @@ router.put(
     delete updateData.code; // Don't allow code change
     delete updateData.tenantId;
 
-    const updated = await prisma.department.update({
-      where: { id: req.params.id },
-      data: updateData,
-      include: {
-        parent: { select: { id: true, name: true } },
-        _count: { select: { employees: true } },
-      },
+    const updated = await Department.findByIdAndUpdate(req.params.id, updateData, {
+      new: true,
+      runValidators: true,
+    }).populate({ path: 'parent', select: 'name' });
+
+    const employeeCount = await Employee.countDocuments({ departmentId: department._id, deletedAt: null });
+
+    await AuditLog.create({
+      tenantId: req.user!.tenantId,
+      userId: req.user!.id,
+      action: 'UPDATE',
+      entityType: 'department',
+      entityId: String(department._id),
+      oldValues: department.toObject(),
+      newValues: updateData,
     });
 
-    await prisma.auditLog.create({
-      data: {
-        tenantId: req.user!.tenantId,
-        userId: req.user!.id,
-        action: 'UPDATE',
-        entityType: 'department',
-        entityId: updated.id,
-        oldValues: department,
-        newValues: updateData,
-      },
-    });
-
-    res.json(updated);
+    res.json({ ...updated?.toObject(), _count: { employees: employeeCount } });
   },
 );
 
@@ -294,40 +274,36 @@ router.put(
  *       - bearerAuth: []
  */
 router.delete('/:id', requirePermissions('departments:delete'), async (req: AuthRequest, res) => {
-  const department = await prisma.department.findFirst({
-    where: {
-      id: req.params.id,
-      tenantId: req.user!.tenantId,
-    },
-    include: {
-      _count: { select: { employees: true, children: true } },
-    },
+  const department = await Department.findOne({
+    _id: req.params.id,
+    tenantId: req.user!.tenantId,
   });
 
   if (!department) {
     throw new NotFoundError('Department not found');
   }
 
-  if (department._count.employees > 0) {
+  const [employeeCount, childCount] = await Promise.all([
+    Employee.countDocuments({ departmentId: department._id }),
+    Department.countDocuments({ parentId: department._id }),
+  ]);
+
+  if (employeeCount > 0) {
     throw new BadRequestError('Cannot delete department with employees');
   }
 
-  if (department._count.children > 0) {
+  if (childCount > 0) {
     throw new BadRequestError('Cannot delete department with sub-departments');
   }
 
-  await prisma.department.delete({
-    where: { id: req.params.id },
-  });
+  await Department.deleteOne({ _id: department._id });
 
-  await prisma.auditLog.create({
-    data: {
-      tenantId: req.user!.tenantId,
-      userId: req.user!.id,
-      action: 'DELETE',
-      entityType: 'department',
-      entityId: req.params.id,
-    },
+  await AuditLog.create({
+    tenantId: req.user!.tenantId,
+    userId: req.user!.id,
+    action: 'DELETE',
+    entityType: 'department',
+    entityId: req.params.id,
   });
 
   res.json({ message: 'Department deleted successfully' });
@@ -347,21 +323,21 @@ router.get('/:id/employees', requirePermissions('departments:read'), async (req:
   const limit = parseInt(req.query.limit as string) || 20;
 
   const result = await paginate(
-    prisma.employee,
+    Employee,
     {
-      where: {
-        departmentId: req.params.id,
-        tenantId: req.user!.tenantId,
-        deletedAt: null,
-      },
-      orderBy: { firstName: 'asc' },
-      include: {
-        designation: { select: { id: true, name: true } },
-        manager: { select: { id: true, firstName: true, lastName: true } },
-      },
+      departmentId: req.params.id,
+      tenantId: req.user!.tenantId,
+      deletedAt: null,
     },
     page,
     limit,
+    {
+      sort: { firstName: 1 },
+      populate: [
+        { path: 'designation', select: 'name' },
+        { path: 'manager', select: 'firstName lastName' },
+      ],
+    },
   );
 
   res.json(result);

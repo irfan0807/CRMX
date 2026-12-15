@@ -115,7 +115,7 @@ router.get(
       filter,
       page,
       limit,
-      { effectiveFrom: -1 },
+      { sort: { effectiveFrom: -1 } },
     );
 
     // Populate employee data
@@ -248,7 +248,7 @@ router.get(
       filter,
       page,
       limit,
-      { payPeriodStart: -1 },
+      { sort: { payPeriodStart: -1 } },
     );
 
     // Populate employee data
@@ -416,7 +416,7 @@ router.get('/payslips/my', async (req: AuthRequest, res) => {
     filter,
     page,
     limit,
-    { payPeriodStart: -1 },
+    { sort: { payPeriodStart: -1 } },
   );
 
   res.json(result);

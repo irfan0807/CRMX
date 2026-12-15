@@ -52,7 +52,7 @@ router.get(
       filter,
       page,
       limit,
-      { date: -1 },
+      { sort: { date: -1 } },
     );
 
     // Populate employee data
@@ -100,7 +100,7 @@ router.get('/my', async (req: AuthRequest, res) => {
     filter,
     page,
     limit,
-    { date: -1 },
+    { sort: { date: -1 } },
   );
 
   res.json(result);
