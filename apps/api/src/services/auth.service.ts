@@ -1,6 +1,6 @@
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
-import { prisma } from '../config/database';
+import { User, Session, AuditLog } from '@super-crm/database';
 import { config } from '../config';
 import { UnauthorizedError, BadRequestError } from '../middleware/errorHandler';
 
@@ -10,9 +10,11 @@ interface TokenPayload {
   email: string;
 }
 
+const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
+
 export class AuthService {
   static async hashPassword(password: string): Promise<string> {
-    return bcrypt.hash(password, 12);
+    return bcrypt.hash(password, config.security.bcryptRounds);
   }
 
   static async comparePassword(password: string, hash: string): Promise<boolean> {
@@ -20,20 +22,20 @@ export class AuthService {
   }
 
   static generateAccessToken(payload: TokenPayload): string {
-    return jwt.sign(payload, config.jwtSecret, {
-      expiresIn: config.jwtExpiry,
-    });
+    return jwt.sign(payload, config.jwt.secret, {
+      expiresIn: config.jwt.expiresIn,
+    } as jwt.SignOptions);
   }
 
   static generateRefreshToken(payload: TokenPayload): string {
-    return jwt.sign(payload, config.jwtRefreshSecret, {
-      expiresIn: '7d',
-    });
+    return jwt.sign(payload, config.jwt.secret, {
+      expiresIn: config.jwt.refreshExpiresIn,
+    } as jwt.SignOptions);
   }
 
   static verifyAccessToken(token: string): TokenPayload {
     try {
-      return jwt.verify(token, config.jwtSecret) as TokenPayload;
+      return jwt.verify(token, config.jwt.secret) as TokenPayload;
     } catch (error) {
       throw new UnauthorizedError('Invalid access token');
     }
@@ -41,7 +43,7 @@ export class AuthService {
 
   static verifyRefreshToken(token: string): TokenPayload {
     try {
-      return jwt.verify(token, config.jwtRefreshSecret) as TokenPayload;
+      return jwt.verify(token, config.jwt.secret) as TokenPayload;
     } catch (error) {
       throw new UnauthorizedError('Invalid refresh token');
     }
@@ -52,33 +54,28 @@ export class AuthService {
     userAgent?: string,
     ipAddress?: string,
   ): Promise<{ accessToken: string; refreshToken: string }> {
-    const user = await prisma.user.findUnique({
-      where: { id: userId },
-      select: { id: true, tenantId: true, email: true },
-    });
+    const user = await User.findById(userId).select('_id tenantId email').lean();
 
     if (!user) {
       throw new UnauthorizedError('User not found');
     }
 
     const payload: TokenPayload = {
-      userId: user.id,
-      tenantId: user.tenantId,
+      userId: String(user._id),
+      tenantId: String(user.tenantId),
       email: user.email,
     };
 
     const accessToken = this.generateAccessToken(payload);
     const refreshToken = this.generateRefreshToken(payload);
 
-    // Store session
-    await prisma.session.create({
-      data: {
-        userId: user.id,
-        refreshToken,
-        userAgent,
-        ipAddress,
-        expiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000), // 7 days
-      },
+    await Session.create({
+      userId: user._id,
+      refreshToken,
+      isValid: true,
+      userAgent,
+      ipAddress,
+      expiresAt: new Date(Date.now() + SESSION_TTL_MS),
     });
 
     return { accessToken, refreshToken };
@@ -89,13 +86,10 @@ export class AuthService {
   ): Promise<{ accessToken: string; refreshToken: string }> {
     const payload = this.verifyRefreshToken(refreshToken);
 
-    // Find and validate session
-    const session = await prisma.session.findFirst({
-      where: {
-        refreshToken,
-        isValid: true,
-        expiresAt: { gt: new Date() },
-      },
+    const session = await Session.findOne({
+      refreshToken,
+      isValid: true,
+      expiresAt: { $gt: new Date() },
     });
 
     if (!session) {
@@ -103,27 +97,18 @@ export class AuthService {
     }
 
     // Invalidate old session
-    await prisma.session.update({
-      where: { id: session.id },
-      data: { isValid: false },
-    });
+    await Session.updateOne({ _id: session._id }, { isValid: false });
 
     // Create new session
     return this.createSession(payload.userId, session.userAgent || undefined, session.ipAddress || undefined);
   }
 
   static async revokeSession(refreshToken: string): Promise<void> {
-    await prisma.session.updateMany({
-      where: { refreshToken },
-      data: { isValid: false },
-    });
+    await Session.updateMany({ refreshToken }, { isValid: false });
   }
 
   static async revokeAllSessions(userId: string): Promise<void> {
-    await prisma.session.updateMany({
-      where: { userId },
-      data: { isValid: false },
-    });
+    await Session.updateMany({ userId }, { isValid: false });
   }
 
   static async validateLogin(
@@ -131,27 +116,17 @@ export class AuthService {
     password: string,
     tenantId?: string,
   ): Promise<{ user: any; accessToken: string; refreshToken: string }> {
-    const user = await prisma.user.findFirst({
-      where: {
-        email,
-        ...(tenantId && { tenantId }),
-      },
-      include: {
-        role: true,
-        tenant: {
-          select: { id: true, name: true, domain: true, isActive: true },
-        },
-        employee: {
-          select: {
-            id: true,
-            firstName: true,
-            lastName: true,
-            avatar: true,
-            department: { select: { name: true } },
-          },
-        },
-      },
-    });
+    const query: Record<string, unknown> = { email };
+    if (tenantId) query.tenantId = tenantId;
+
+    const user = await User.findOne(query)
+      .populate('role')
+      .populate({ path: 'tenant', select: 'name domain isActive' })
+      .populate({
+        path: 'employee',
+        select: 'firstName lastName avatar departmentId',
+        populate: { path: 'department', select: 'name' },
+      });
 
     if (!user) {
       throw new UnauthorizedError('Invalid email or password');
@@ -161,46 +136,36 @@ export class AuthService {
       throw new UnauthorizedError('Account is not active');
     }
 
-    if (!user.tenant.isActive) {
+    if (!user.tenant || !user.tenant.isActive) {
       throw new UnauthorizedError('Tenant is not active');
     }
 
     const isValid = await this.comparePassword(password, user.passwordHash);
     if (!isValid) {
-      // Log failed attempt
-      await prisma.auditLog.create({
-        data: {
-          tenantId: user.tenantId,
-          userId: user.id,
-          action: 'LOGIN_FAILED',
-          entityType: 'auth',
-          description: 'Failed login attempt',
-        },
+      await AuditLog.create({
+        tenantId: user.tenantId,
+        userId: user._id,
+        action: 'LOGIN_FAILED',
+        entityType: 'auth',
+        description: 'Failed login attempt',
       });
 
       throw new UnauthorizedError('Invalid email or password');
     }
 
-    // Update last login
-    await prisma.user.update({
-      where: { id: user.id },
-      data: { lastLoginAt: new Date() },
+    await User.updateOne({ _id: user._id }, { lastLoginAt: new Date() });
+
+    const { accessToken, refreshToken } = await this.createSession(String(user._id));
+
+    await AuditLog.create({
+      tenantId: user.tenantId,
+      userId: user._id,
+      action: 'LOGIN',
+      entityType: 'auth',
+      description: 'Successful login',
     });
 
-    const { accessToken, refreshToken } = await this.createSession(user.id);
-
-    // Log successful login
-    await prisma.auditLog.create({
-      data: {
-        tenantId: user.tenantId,
-        userId: user.id,
-        action: 'LOGIN',
-        entityType: 'auth',
-        description: 'Successful login',
-      },
-    });
-
-    const { passwordHash, ...userWithoutPassword } = user;
+    const { passwordHash, ...userWithoutPassword } = user.toObject();
     return { user: userWithoutPassword, accessToken, refreshToken };
   }
 
@@ -209,9 +174,7 @@ export class AuthService {
     currentPassword: string,
     newPassword: string,
   ): Promise<void> {
-    const user = await prisma.user.findUnique({
-      where: { id: userId },
-    });
+    const user = await User.findById(userId);
 
     if (!user) {
       throw new BadRequestError('User not found');
@@ -224,26 +187,20 @@ export class AuthService {
 
     const hashedPassword = await this.hashPassword(newPassword);
 
-    await prisma.user.update({
-      where: { id: userId },
-      data: {
-        passwordHash: hashedPassword,
-        passwordChangedAt: new Date(),
-      },
-    });
+    await User.updateOne(
+      { _id: user._id },
+      { passwordHash: hashedPassword, passwordChangedAt: new Date() },
+    );
 
     // Revoke all existing sessions
-    await this.revokeAllSessions(userId);
+    await this.revokeAllSessions(String(user._id));
 
-    // Log password change
-    await prisma.auditLog.create({
-      data: {
-        tenantId: user.tenantId,
-        userId: user.id,
-        action: 'PASSWORD_CHANGE',
-        entityType: 'auth',
-        description: 'Password changed',
-      },
+    await AuditLog.create({
+      tenantId: user.tenantId,
+      userId: user._id,
+      action: 'PASSWORD_CHANGE',
+      entityType: 'auth',
+      description: 'Password changed',
     });
   }
 

@@ -1,8 +1,14 @@
 import mongoose from 'mongoose';
 
-const MONGODB_URI = 'mongodb+srv://irfan:123456seven@cluster0.fvab2fw.mongodb.net/?appName=Cluster0';
-
 let isConnected = false;
+
+function getMongoUri(): string {
+  const uri = process.env.MONGODB_URI;
+  if (!uri) {
+    throw new Error('Missing required environment variable: MONGODB_URI');
+  }
+  return uri;
+}
 
 export async function connectDB(): Promise<typeof mongoose> {
   if (isConnected) {
@@ -10,7 +16,7 @@ export async function connectDB(): Promise<typeof mongoose> {
   }
 
   try {
-    const db = await mongoose.connect(MONGODB_URI);
+    const db = await mongoose.connect(getMongoUri());
     isConnected = true;
     console.log('✅ MongoDB connected successfully');
     return db;
@@ -22,7 +28,7 @@ export async function connectDB(): Promise<typeof mongoose> {
 
 export async function disconnectDB(): Promise<void> {
   if (!isConnected) return;
-  
+
   await mongoose.disconnect();
   isConnected = false;
   console.log('MongoDB disconnected');

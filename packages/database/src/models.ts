@@ -78,15 +78,20 @@ export interface IUser extends MongoDocument {
   mustChangePassword: boolean;
   lastLoginAt?: Date;
   lastLoginIp?: string;
+  passwordChangedAt?: Date;
   createdAt: Date;
   updatedAt: Date;
   deletedAt?: Date;
+  // Populated relations (see virtuals on UserSchema)
+  role?: IRole;
+  tenant?: ITenant;
+  employee?: IEmployee;
 }
 
 export interface ISession extends MongoDocument {
   userId: mongoose.Types.ObjectId;
-  token: string;
   refreshToken?: string;
+  isValid: boolean;
   userAgent?: string;
   ipAddress?: string;
   expiresAt: Date;
@@ -118,6 +123,31 @@ export interface IDesignation extends MongoDocument {
   isActive: boolean;
   createdAt: Date;
   updatedAt: Date;
+}
+
+export interface IPerformanceReview extends MongoDocument {
+  tenantId: mongoose.Types.ObjectId;
+  employeeId: mongoose.Types.ObjectId;
+  reviewerId: mongoose.Types.ObjectId;
+  reviewType: 'ANNUAL' | 'SEMI_ANNUAL' | 'QUARTERLY' | 'PROBATION' | 'PROJECT' | 'SPECIAL';
+  reviewPeriod: string;
+  dueDate: Date;
+  status: 'PENDING' | 'IN_PROGRESS' | 'SUBMITTED' | 'ACKNOWLEDGED' | 'COMPLETED' | 'CANCELLED';
+  goals: any[];
+  competencies: any[];
+  achievements?: string;
+  areasOfImprovement?: string;
+  managerComments?: string;
+  overallRating?: number;
+  recommendations?: string;
+  employeeComments?: string;
+  submittedAt?: Date;
+  acknowledgedAt?: Date;
+  completedAt?: Date;
+  createdAt: Date;
+  updatedAt: Date;
+  employee?: IEmployee;
+  reviewer?: IEmployee;
 }
 
 export interface IEmployee extends MongoDocument {
@@ -167,6 +197,11 @@ export interface IEmployee extends MongoDocument {
   createdAt: Date;
   updatedAt: Date;
   deletedAt?: Date;
+  // Populated relations (see virtuals on EmployeeSchema)
+  department?: IDepartment;
+  designation?: IDesignation;
+  manager?: IEmployee;
+  user?: IUser;
 }
 
 export interface ILeaveType extends MongoDocument {
@@ -393,6 +428,7 @@ export interface IAuditLog extends MongoDocument {
   action: string;
   entityType: string;
   entityId?: string;
+  description?: string;
   oldValues?: Record<string, any>;
   newValues?: Record<string, any>;
   ipAddress?: string;
@@ -469,15 +505,19 @@ const UserSchema = new Schema<IUser>({
   mustChangePassword: { type: Boolean, default: false },
   lastLoginAt: Date,
   lastLoginIp: String,
+  passwordChangedAt: Date,
   deletedAt: Date,
 }, { timestamps: true });
+UserSchema.virtual('role', { ref: 'Role', localField: 'roleId', foreignField: '_id', justOne: true });
+UserSchema.virtual('tenant', { ref: 'Tenant', localField: 'tenantId', foreignField: '_id', justOne: true });
+UserSchema.virtual('employee', { ref: 'Employee', localField: 'employeeId', foreignField: '_id', justOne: true });
 UserSchema.index({ tenantId: 1, email: 1 }, { unique: true });
 UserSchema.index({ email: 1 });
 
 const SessionSchema = new Schema<ISession>({
   userId: { type: Schema.Types.ObjectId, ref: 'User', required: true },
-  token: { type: String, required: true, unique: true },
   refreshToken: { type: String, unique: true, sparse: true },
+  isValid: { type: Boolean, default: true },
   userAgent: String,
   ipAddress: String,
   expiresAt: { type: Date, required: true },
@@ -554,6 +594,10 @@ const EmployeeSchema = new Schema<IEmployee>({
   externalIds: { type: Schema.Types.Mixed, default: {} },
   deletedAt: Date,
 }, { timestamps: true });
+EmployeeSchema.virtual('department', { ref: 'Department', localField: 'departmentId', foreignField: '_id', justOne: true });
+EmployeeSchema.virtual('designation', { ref: 'Designation', localField: 'designationId', foreignField: '_id', justOne: true });
+EmployeeSchema.virtual('manager', { ref: 'Employee', localField: 'managerId', foreignField: '_id', justOne: true });
+EmployeeSchema.virtual('user', { ref: 'User', localField: '_id', foreignField: 'employeeId', justOne: true });
 EmployeeSchema.index({ tenantId: 1, employeeNumber: 1 }, { unique: true });
 EmployeeSchema.index({ tenantId: 1, email: 1 }, { unique: true });
 EmployeeSchema.index({ departmentId: 1 });
@@ -819,6 +863,7 @@ const AuditLogSchema = new Schema<IAuditLog>({
   action: { type: String, required: true },
   entityType: { type: String, required: true },
   entityId: String,
+  description: String,
   oldValues: Schema.Types.Mixed,
   newValues: Schema.Types.Mixed,
   ipAddress: String,
@@ -846,27 +891,52 @@ const ImportJobSchema = new Schema<IImportJob>({
 // ============================================================================
 // MODELS
 // ============================================================================
-export const Tenant = mongoose.models.Tenant || mongoose.model<ITenant>('Tenant', TenantSchema);
-export const Role = mongoose.models.Role || mongoose.model<IRole>('Role', RoleSchema);
-export const User = mongoose.models.User || mongoose.model<IUser>('User', UserSchema);
-export const Session = mongoose.models.Session || mongoose.model<ISession>('Session', SessionSchema);
-export const Department = mongoose.models.Department || mongoose.model<IDepartment>('Department', DepartmentSchema);
-export const Designation = mongoose.models.Designation || mongoose.model<IDesignation>('Designation', DesignationSchema);
-export const Employee = mongoose.models.Employee || mongoose.model<IEmployee>('Employee', EmployeeSchema);
-export const LeaveType = mongoose.models.LeaveType || mongoose.model<ILeaveType>('LeaveType', LeaveTypeSchema);
-export const LeaveRequest = mongoose.models.LeaveRequest || mongoose.model<ILeaveRequest>('LeaveRequest', LeaveRequestSchema);
-export const LeaveBalance = mongoose.models.LeaveBalance || mongoose.model<ILeaveBalance>('LeaveBalance', LeaveBalanceSchema);
-export const AttendanceRecord = mongoose.models.AttendanceRecord || mongoose.model<IAttendanceRecord>('AttendanceRecord', AttendanceRecordSchema);
-export const PayrollConfig = mongoose.models.PayrollConfig || mongoose.model<IPayrollConfig>('PayrollConfig', PayrollConfigSchema);
-export const SalaryRecord = mongoose.models.SalaryRecord || mongoose.model<ISalaryRecord>('SalaryRecord', SalaryRecordSchema);
-export const Payslip = mongoose.models.Payslip || mongoose.model<IPayslip>('Payslip', PayslipSchema);
-export const AssetCategory = mongoose.models.AssetCategory || mongoose.model<IAssetCategory>('AssetCategory', AssetCategorySchema);
-export const Asset = mongoose.models.Asset || mongoose.model<IAsset>('Asset', AssetSchema);
-export const DocumentModel = mongoose.models.Document || mongoose.model<IDocument>('Document', DocumentSchema);
-export const Announcement = mongoose.models.Announcement || mongoose.model<IAnnouncement>('Announcement', AnnouncementSchema);
-export const Holiday = mongoose.models.Holiday || mongoose.model<IHoliday>('Holiday', HolidaySchema);
-export const Workflow = mongoose.models.Workflow || mongoose.model<IWorkflow>('Workflow', WorkflowSchema);
-export const WorkflowApproval = mongoose.models.WorkflowApproval || mongoose.model<IWorkflowApproval>('WorkflowApproval', WorkflowApprovalSchema);
-export const Notification = mongoose.models.Notification || mongoose.model<INotification>('Notification', NotificationSchema);
-export const AuditLog = mongoose.models.AuditLog || mongoose.model<IAuditLog>('AuditLog', AuditLogSchema);
-export const ImportJob = mongoose.models.ImportJob || mongoose.model<IImportJob>('ImportJob', ImportJobSchema);
+const PerformanceReviewSchema = new Schema<IPerformanceReview>({
+  tenantId: { type: Schema.Types.ObjectId, ref: 'Tenant', required: true },
+  employeeId: { type: Schema.Types.ObjectId, ref: 'Employee', required: true },
+  reviewerId: { type: Schema.Types.ObjectId, ref: 'Employee', required: true },
+  reviewType: { type: String, enum: ['ANNUAL', 'SEMI_ANNUAL', 'QUARTERLY', 'PROBATION', 'PROJECT', 'SPECIAL'], required: true },
+  reviewPeriod: { type: String, required: true },
+  dueDate: { type: Date, required: true },
+  status: { type: String, enum: ['PENDING', 'IN_PROGRESS', 'SUBMITTED', 'ACKNOWLEDGED', 'COMPLETED', 'CANCELLED'], default: 'PENDING' },
+  goals: { type: Schema.Types.Mixed, default: [] },
+  competencies: { type: Schema.Types.Mixed, default: [] },
+  achievements: String,
+  areasOfImprovement: String,
+  managerComments: String,
+  overallRating: Number,
+  recommendations: String,
+  employeeComments: String,
+  submittedAt: Date,
+  acknowledgedAt: Date,
+  completedAt: Date,
+}, { timestamps: true });
+PerformanceReviewSchema.index({ tenantId: 1, employeeId: 1, reviewPeriod: 1 });
+PerformanceReviewSchema.virtual('employee', { ref: 'Employee', localField: 'employeeId', foreignField: '_id', justOne: true });
+PerformanceReviewSchema.virtual('reviewer', { ref: 'Employee', localField: 'reviewerId', foreignField: '_id', justOne: true });
+
+export const Tenant: Model<ITenant> = (mongoose.models.Tenant as Model<ITenant>) || mongoose.model<ITenant>('Tenant', TenantSchema);
+export const Role: Model<IRole> = (mongoose.models.Role as Model<IRole>) || mongoose.model<IRole>('Role', RoleSchema);
+export const User: Model<IUser> = (mongoose.models.User as Model<IUser>) || mongoose.model<IUser>('User', UserSchema);
+export const Session: Model<ISession> = (mongoose.models.Session as Model<ISession>) || mongoose.model<ISession>('Session', SessionSchema);
+export const Department: Model<IDepartment> = (mongoose.models.Department as Model<IDepartment>) || mongoose.model<IDepartment>('Department', DepartmentSchema);
+export const Designation: Model<IDesignation> = (mongoose.models.Designation as Model<IDesignation>) || mongoose.model<IDesignation>('Designation', DesignationSchema);
+export const Employee: Model<IEmployee> = (mongoose.models.Employee as Model<IEmployee>) || mongoose.model<IEmployee>('Employee', EmployeeSchema);
+export const LeaveType: Model<ILeaveType> = (mongoose.models.LeaveType as Model<ILeaveType>) || mongoose.model<ILeaveType>('LeaveType', LeaveTypeSchema);
+export const LeaveRequest: Model<ILeaveRequest> = (mongoose.models.LeaveRequest as Model<ILeaveRequest>) || mongoose.model<ILeaveRequest>('LeaveRequest', LeaveRequestSchema);
+export const LeaveBalance: Model<ILeaveBalance> = (mongoose.models.LeaveBalance as Model<ILeaveBalance>) || mongoose.model<ILeaveBalance>('LeaveBalance', LeaveBalanceSchema);
+export const AttendanceRecord: Model<IAttendanceRecord> = (mongoose.models.AttendanceRecord as Model<IAttendanceRecord>) || mongoose.model<IAttendanceRecord>('AttendanceRecord', AttendanceRecordSchema);
+export const PayrollConfig: Model<IPayrollConfig> = (mongoose.models.PayrollConfig as Model<IPayrollConfig>) || mongoose.model<IPayrollConfig>('PayrollConfig', PayrollConfigSchema);
+export const SalaryRecord: Model<ISalaryRecord> = (mongoose.models.SalaryRecord as Model<ISalaryRecord>) || mongoose.model<ISalaryRecord>('SalaryRecord', SalaryRecordSchema);
+export const Payslip: Model<IPayslip> = (mongoose.models.Payslip as Model<IPayslip>) || mongoose.model<IPayslip>('Payslip', PayslipSchema);
+export const AssetCategory: Model<IAssetCategory> = (mongoose.models.AssetCategory as Model<IAssetCategory>) || mongoose.model<IAssetCategory>('AssetCategory', AssetCategorySchema);
+export const Asset: Model<IAsset> = (mongoose.models.Asset as Model<IAsset>) || mongoose.model<IAsset>('Asset', AssetSchema);
+export const DocumentModel: Model<IDocument> = (mongoose.models.Document as Model<IDocument>) || mongoose.model<IDocument>('Document', DocumentSchema);
+export const Announcement: Model<IAnnouncement> = (mongoose.models.Announcement as Model<IAnnouncement>) || mongoose.model<IAnnouncement>('Announcement', AnnouncementSchema);
+export const Holiday: Model<IHoliday> = (mongoose.models.Holiday as Model<IHoliday>) || mongoose.model<IHoliday>('Holiday', HolidaySchema);
+export const Workflow: Model<IWorkflow> = (mongoose.models.Workflow as Model<IWorkflow>) || mongoose.model<IWorkflow>('Workflow', WorkflowSchema);
+export const WorkflowApproval: Model<IWorkflowApproval> = (mongoose.models.WorkflowApproval as Model<IWorkflowApproval>) || mongoose.model<IWorkflowApproval>('WorkflowApproval', WorkflowApprovalSchema);
+export const Notification: Model<INotification> = (mongoose.models.Notification as Model<INotification>) || mongoose.model<INotification>('Notification', NotificationSchema);
+export const AuditLog: Model<IAuditLog> = (mongoose.models.AuditLog as Model<IAuditLog>) || mongoose.model<IAuditLog>('AuditLog', AuditLogSchema);
+export const ImportJob: Model<IImportJob> = (mongoose.models.ImportJob as Model<IImportJob>) || mongoose.model<IImportJob>('ImportJob', ImportJobSchema);
+export const PerformanceReview: Model<IPerformanceReview> = (mongoose.models.PerformanceReview as Model<IPerformanceReview>) || mongoose.model<IPerformanceReview>('PerformanceReview', PerformanceReviewSchema);

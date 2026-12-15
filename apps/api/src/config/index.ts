@@ -20,7 +20,7 @@ export const config = {
   corsOrigins: (process.env.CORS_ORIGINS || 'http://localhost:3000').split(','),
 
   // Database
-  databaseUrl: requireEnv('DATABASE_URL'),
+  mongodbUri: requireEnv('MONGODB_URI'),
 
   // Redis
   redis: {
@@ -47,13 +47,19 @@ export const config = {
   },
   
   // Email
-  email: {
+  smtp: {
     host: process.env.SMTP_HOST || 'smtp.example.com',
     port: parseInt(process.env.SMTP_PORT || '587', 10),
     user: process.env.SMTP_USER,
     password: process.env.SMTP_PASSWORD,
     from: process.env.SMTP_FROM || 'noreply@supercrm.com',
   },
+
+  // Public URL of the web app (used in emailed links)
+  appUrl: process.env.APP_URL || 'http://localhost:3000',
+
+  // Local directory for uploaded files
+  uploadDir: process.env.UPLOAD_DIR || 'uploads',
   
   // AI Service
   ai: {
