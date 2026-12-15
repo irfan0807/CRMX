@@ -1,13 +1,16 @@
 import { Router } from 'express';
 import { body, query } from 'express-validator';
-import { prisma, paginate } from '../config/database';
+import { Policy, Announcement, Holiday, Employee, Notification, User } from '@super-crm/database';
+import { paginate } from '../config/database';
 import { validate } from '../middleware/validate';
 import { authenticate, requirePermissions, AuthRequest } from '../middleware/auth';
-import { NotFoundError, BadRequestError } from '../middleware/errorHandler';
+import { NotFoundError } from '../middleware/errorHandler';
 
 const router = Router();
 
 router.use(authenticate);
+
+const AUTHOR_SUMMARY = { path: 'author', select: 'firstName lastName' };
 
 // ============ Policies ============
 
@@ -23,23 +26,18 @@ router.use(authenticate);
 router.get('/policies', async (req: AuthRequest, res) => {
   const { category, search } = req.query;
 
-  const where: any = {
+  const where: Record<string, any> = {
     tenantId: req.user!.tenantId,
     isActive: true,
   };
 
   if (category) where.category = category;
   if (search) {
-    where.OR = [
-      { title: { contains: search as string, mode: 'insensitive' } },
-      { content: { contains: search as string, mode: 'insensitive' } },
-    ];
+    const pattern = new RegExp(escapeRegex(search as string), 'i');
+    where.$or = [{ title: pattern }, { content: pattern }];
   }
 
-  const policies = await prisma.policy.findMany({
-    where,
-    orderBy: [{ category: 'asc' }, { title: 'asc' }],
-  });
+  const policies = await Policy.find(where).sort({ category: 1, title: 1 });
 
   res.json(policies);
 });
@@ -54,11 +52,9 @@ router.get('/policies', async (req: AuthRequest, res) => {
  *       - bearerAuth: []
  */
 router.get('/policies/:id', async (req: AuthRequest, res) => {
-  const policy = await prisma.policy.findFirst({
-    where: {
-      id: req.params.id,
-      tenantId: req.user!.tenantId,
-    },
+  const policy = await Policy.findOne({
+    _id: req.params.id,
+    tenantId: req.user!.tenantId,
   });
 
   if (!policy) {
@@ -96,18 +92,16 @@ router.post(
   async (req: AuthRequest, res) => {
     const { title, content, category, effectiveDate, version, attachments } = req.body;
 
-    const policy = await prisma.policy.create({
-      data: {
-        tenantId: req.user!.tenantId,
-        title,
-        content,
-        category,
-        version: version || '1.0',
-        effectiveDate: effectiveDate ? new Date(effectiveDate) : new Date(),
-        attachments: attachments || [],
-        createdById: req.user!.id,
-        isActive: true,
-      },
+    const policy = await Policy.create({
+      tenantId: req.user!.tenantId,
+      title,
+      content,
+      category,
+      version: version || '1.0',
+      effectiveDate: effectiveDate ? new Date(effectiveDate) : new Date(),
+      attachments: attachments || [],
+      createdById: req.user!.id,
+      isActive: true,
     });
 
     res.status(201).json(policy);
@@ -127,11 +121,9 @@ router.put(
   '/policies/:id',
   requirePermissions('policies:manage'),
   async (req: AuthRequest, res) => {
-    const policy = await prisma.policy.findFirst({
-      where: {
-        id: req.params.id,
-        tenantId: req.user!.tenantId,
-      },
+    const policy = await Policy.findOne({
+      _id: req.params.id,
+      tenantId: req.user!.tenantId,
     });
 
     if (!policy) {
@@ -140,9 +132,9 @@ router.put(
 
     const { title, content, category, effectiveDate, version, attachments, isActive } = req.body;
 
-    const updated = await prisma.policy.update({
-      where: { id: req.params.id },
-      data: {
+    const updated = await Policy.findByIdAndUpdate(
+      req.params.id,
+      {
         title,
         content,
         category,
@@ -150,9 +142,9 @@ router.put(
         version,
         attachments,
         isActive,
-        updatedAt: new Date(),
       },
-    });
+      { new: true, runValidators: true },
+    );
 
     res.json(updated);
   },
@@ -179,13 +171,14 @@ router.get(
     const page = parseInt(req.query.page as string) || 1;
     const limit = parseInt(req.query.limit as string) || 20;
     const { type, priority, isActive } = req.query;
+    const now = new Date();
 
-    const where: any = {
+    const conditions: Record<string, any>[] = [
+      { $or: [{ publishAt: null }, { publishAt: { $lte: now } }] },
+    ];
+
+    const where: Record<string, any> = {
       tenantId: req.user!.tenantId,
-      OR: [
-        { publishAt: null },
-        { publishAt: { lte: new Date() } },
-      ],
     };
 
     if (type) where.type = type;
@@ -193,48 +186,29 @@ router.get(
     if (isActive !== undefined) {
       where.isActive = isActive === 'true';
       if (isActive === 'true') {
-        where.OR = [
-          { expiresAt: null },
-          { expiresAt: { gt: new Date() } },
-        ];
+        conditions.push({ $or: [{ expiresAt: null }, { expiresAt: { $gt: now } }] });
       }
     }
 
     // Filter by target audience
     const employeeId = req.user!.employeeId;
     if (employeeId) {
-      const employee = await prisma.employee.findUnique({
-        where: { id: employeeId },
-        select: { departmentId: true, locationId: true },
-      });
+      const employee = await Employee.findById(employeeId).select('departmentId locationId').lean();
 
       if (employee) {
-        where.AND = [
-          {
-            OR: [
-              { targetAudience: 'ALL' },
-              { targetDepartments: { has: employee.departmentId } },
-              { targetLocations: { has: employee.locationId } },
-            ],
-          },
-        ];
+        const audience: Record<string, any>[] = [{ targetAudience: 'ALL' }];
+        if (employee.departmentId) audience.push({ targetDepartments: employee.departmentId });
+        if (employee.locationId) audience.push({ targetLocations: employee.locationId });
+        conditions.push({ $or: audience });
       }
     }
 
-    const result = await paginate(
-      prisma.announcement,
-      {
-        where,
-        orderBy: [{ isPinned: 'desc' }, { priority: 'desc' }, { publishAt: 'desc' }],
-        include: {
-          author: {
-            select: { id: true, firstName: true, lastName: true },
-          },
-        },
-      },
-      page,
-      limit,
-    );
+    where.$and = conditions;
+
+    const result = await paginate(Announcement, where, page, limit, {
+      sort: { isPinned: -1, publishAt: -1 },
+      populate: AUTHOR_SUMMARY,
+    });
 
     res.json(result);
   },
@@ -250,29 +224,17 @@ router.get(
  *       - bearerAuth: []
  */
 router.get('/:id', async (req: AuthRequest, res) => {
-  const announcement = await prisma.announcement.findFirst({
-    where: {
-      id: req.params.id,
-      tenantId: req.user!.tenantId,
-    },
-    include: {
-      author: {
-        select: { id: true, firstName: true, lastName: true },
-      },
-    },
-  });
+  const announcement = await Announcement.findOne({
+    _id: req.params.id,
+    tenantId: req.user!.tenantId,
+  }).populate(AUTHOR_SUMMARY);
 
   if (!announcement) {
     throw new NotFoundError('Announcement not found');
   }
 
   // Track view
-  await prisma.announcement.update({
-    where: { id: req.params.id },
-    data: {
-      viewCount: { increment: 1 },
-    },
-  });
+  await Announcement.updateOne({ _id: req.params.id }, { $inc: { viewCount: 1 } });
 
   res.json(announcement);
 });
@@ -310,29 +272,22 @@ router.post(
       requireAcknowledgment,
     } = req.body;
 
-    const announcement = await prisma.announcement.create({
-      data: {
-        tenantId: req.user!.tenantId,
-        title,
-        content,
-        type,
-        priority: priority || 'NORMAL',
-        targetAudience: targetAudience || 'ALL',
-        targetDepartments: targetDepartments || [],
-        targetLocations: targetLocations || [],
-        publishAt: publishAt ? new Date(publishAt) : new Date(),
-        expiresAt: expiresAt ? new Date(expiresAt) : null,
-        attachments: attachments || [],
-        isPinned: isPinned || false,
-        requireAcknowledgment: requireAcknowledgment || false,
-        authorId: req.user!.id,
-        isActive: true,
-      },
-      include: {
-        author: {
-          select: { firstName: true, lastName: true },
-        },
-      },
+    const announcement = await Announcement.create({
+      tenantId: req.user!.tenantId,
+      title,
+      content,
+      type,
+      priority: priority || 'NORMAL',
+      targetAudience: targetAudience || 'ALL',
+      targetDepartments: targetDepartments || [],
+      targetLocations: targetLocations || [],
+      publishAt: publishAt ? new Date(publishAt) : new Date(),
+      expiresAt: expiresAt ? new Date(expiresAt) : undefined,
+      attachments: attachments || [],
+      isPinned: isPinned || false,
+      requireAcknowledgment: requireAcknowledgment || false,
+      authorId: req.user!.id,
+      isActive: true,
     });
 
     // Send notifications for urgent announcements
@@ -345,22 +300,27 @@ router.post(
       );
 
       for (const userId of targetUsers) {
-        await prisma.notification.create({
+        await Notification.create({
+          tenantId: req.user!.tenantId,
+          userId,
+          type: 'ANNOUNCEMENT',
+          title: `${type === 'URGENT' ? '🚨 URGENT: ' : ''}${title}`,
+          message: content.substring(0, 200),
           data: {
-            tenantId: req.user!.tenantId,
-            userId,
-            type: 'ANNOUNCEMENT',
-            title: `${type === 'URGENT' ? '🚨 URGENT: ' : ''}${title}`,
-            message: content.substring(0, 200),
             entityType: 'announcement',
-            entityId: announcement.id,
+            entityId: announcement._id,
             channels: ['in_app', ...(type === 'URGENT' ? ['email'] : [])],
           },
         });
       }
     }
 
-    res.status(201).json(announcement);
+    const created = await Announcement.findById(announcement._id).populate({
+      path: 'author',
+      select: 'firstName lastName',
+    });
+
+    res.status(201).json(created);
   },
 );
 
@@ -377,11 +337,9 @@ router.put(
   '/:id',
   requirePermissions('announcements:manage'),
   async (req: AuthRequest, res) => {
-    const announcement = await prisma.announcement.findFirst({
-      where: {
-        id: req.params.id,
-        tenantId: req.user!.tenantId,
-      },
+    const announcement = await Announcement.findOne({
+      _id: req.params.id,
+      tenantId: req.user!.tenantId,
     });
 
     if (!announcement) {
@@ -404,9 +362,9 @@ router.put(
       isActive,
     } = req.body;
 
-    const updated = await prisma.announcement.update({
-      where: { id: req.params.id },
-      data: {
+    const updated = await Announcement.findByIdAndUpdate(
+      req.params.id,
+      {
         title,
         content,
         type,
@@ -420,14 +378,9 @@ router.put(
         isPinned,
         requireAcknowledgment,
         isActive,
-        updatedAt: new Date(),
       },
-      include: {
-        author: {
-          select: { firstName: true, lastName: true },
-        },
-      },
-    });
+      { new: true, runValidators: true },
+    ).populate({ path: 'author', select: 'firstName lastName' });
 
     res.json(updated);
   },
@@ -446,24 +399,20 @@ router.delete(
   '/:id',
   requirePermissions('announcements:manage'),
   async (req: AuthRequest, res) => {
-    const announcement = await prisma.announcement.findFirst({
-      where: {
-        id: req.params.id,
-        tenantId: req.user!.tenantId,
-      },
+    const announcement = await Announcement.findOne({
+      _id: req.params.id,
+      tenantId: req.user!.tenantId,
     });
 
     if (!announcement) {
       throw new NotFoundError('Announcement not found');
     }
 
-    await prisma.announcement.update({
-      where: { id: req.params.id },
-      data: {
-        isActive: false,
-        deletedAt: new Date(),
-      },
-    });
+    // Soft delete
+    await Announcement.updateOne(
+      { _id: req.params.id },
+      { isActive: false, deletedAt: new Date() },
+    );
 
     res.json({ message: 'Announcement deleted successfully' });
   },
@@ -479,19 +428,17 @@ router.delete(
  *       - bearerAuth: []
  */
 router.post('/:id/acknowledge', async (req: AuthRequest, res) => {
-  const announcement = await prisma.announcement.findFirst({
-    where: {
-      id: req.params.id,
-      tenantId: req.user!.tenantId,
-      requireAcknowledgment: true,
-    },
+  const announcement = await Announcement.findOne({
+    _id: req.params.id,
+    tenantId: req.user!.tenantId,
+    requireAcknowledgment: true,
   });
 
   if (!announcement) {
     throw new NotFoundError('Announcement not found or does not require acknowledgment');
   }
 
-  const acknowledgments = (announcement.acknowledgments as any[]) || [];
+  const acknowledgments = [...(announcement.acknowledgments ?? [])];
   const alreadyAcked = acknowledgments.some((a) => a.userId === req.user!.id);
 
   if (alreadyAcked) {
@@ -504,10 +451,7 @@ router.post('/:id/acknowledge', async (req: AuthRequest, res) => {
     acknowledgedAt: new Date().toISOString(),
   });
 
-  await prisma.announcement.update({
-    where: { id: req.params.id },
-    data: { acknowledgments },
-  });
+  await Announcement.updateOne({ _id: req.params.id }, { acknowledgments });
 
   res.json({ message: 'Acknowledgment recorded' });
 });
@@ -516,7 +460,7 @@ router.post('/:id/acknowledge', async (req: AuthRequest, res) => {
 
 /**
  * @swagger
- * /announcements/holidays:
+ * /announcements/calendar/holidays:
  *   get:
  *     tags: [Announcements]
  *     summary: List holidays
@@ -526,23 +470,20 @@ router.post('/:id/acknowledge', async (req: AuthRequest, res) => {
 router.get('/calendar/holidays', async (req: AuthRequest, res) => {
   const year = parseInt(req.query.year as string) || new Date().getFullYear();
 
-  const holidays = await prisma.holiday.findMany({
-    where: {
-      tenantId: req.user!.tenantId,
-      date: {
-        gte: new Date(`${year}-01-01`),
-        lte: new Date(`${year}-12-31`),
-      },
+  const holidays = await Holiday.find({
+    tenantId: req.user!.tenantId,
+    date: {
+      $gte: new Date(`${year}-01-01`),
+      $lte: new Date(`${year}-12-31`),
     },
-    orderBy: { date: 'asc' },
-  });
+  }).sort({ date: 1 });
 
   res.json(holidays);
 });
 
 /**
  * @swagger
- * /announcements/holidays:
+ * /announcements/calendar/holidays:
  *   post:
  *     tags: [Announcements]
  *     summary: Create holiday
@@ -560,16 +501,14 @@ router.post(
   async (req: AuthRequest, res) => {
     const { name, date, type, description, isRecurring, applicableLocations } = req.body;
 
-    const holiday = await prisma.holiday.create({
-      data: {
-        tenantId: req.user!.tenantId,
-        name,
-        date: new Date(date),
-        type,
-        description,
-        isRecurring: isRecurring || false,
-        applicableLocations: applicableLocations || [],
-      },
+    const holiday = await Holiday.create({
+      tenantId: req.user!.tenantId,
+      name,
+      date: new Date(date),
+      type,
+      description,
+      isRecurring: isRecurring || false,
+      applicableLocations: applicableLocations || [],
     });
 
     res.status(201).json(holiday);
@@ -578,7 +517,7 @@ router.post(
 
 /**
  * @swagger
- * /announcements/holidays/{id}:
+ * /announcements/calendar/holidays/{id}:
  *   delete:
  *     tags: [Announcements]
  *     summary: Delete holiday
@@ -589,52 +528,49 @@ router.delete(
   '/calendar/holidays/:id',
   requirePermissions('holidays:manage'),
   async (req: AuthRequest, res) => {
-    const holiday = await prisma.holiday.findFirst({
-      where: {
-        id: req.params.id,
-        tenantId: req.user!.tenantId,
-      },
+    const holiday = await Holiday.findOneAndDelete({
+      _id: req.params.id,
+      tenantId: req.user!.tenantId,
     });
 
     if (!holiday) {
       throw new NotFoundError('Holiday not found');
     }
 
-    await prisma.holiday.delete({
-      where: { id: req.params.id },
-    });
-
     res.json({ message: 'Holiday deleted successfully' });
   },
 );
 
-// Helper function to get target users
+function escapeRegex(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+// Helper function to get target users (active employees in the audience, and their user accounts)
 async function getTargetUsers(
   tenantId: string,
   targetAudience: string,
   targetDepartments?: string[],
   targetLocations?: string[],
 ): Promise<string[]> {
-  const where: any = {
-    tenantId,
-    status: 'ACTIVE',
-    employee: { status: 'ACTIVE' },
-  };
+  const employeeFilter: Record<string, any> = { tenantId, status: 'ACTIVE' };
 
   if (targetAudience === 'ALL') {
     // No additional filters
   } else if (targetDepartments?.length) {
-    where.employee = { ...where.employee, departmentId: { in: targetDepartments } };
+    employeeFilter.departmentId = { $in: targetDepartments };
   } else if (targetLocations?.length) {
-    where.employee = { ...where.employee, locationId: { in: targetLocations } };
+    employeeFilter.locationId = { $in: targetLocations };
   }
 
-  const users = await prisma.user.findMany({
-    where,
-    select: { id: true },
-  });
+  const employeeIds = (await Employee.find(employeeFilter).select('_id').lean()).map((e) => e._id);
 
-  return users.map((u) => u.id);
+  const users = await User.find({
+    tenantId,
+    status: 'ACTIVE',
+    employeeId: { $in: employeeIds },
+  }).select('_id').lean();
+
+  return users.map((u) => String(u._id));
 }
 
 export default router;

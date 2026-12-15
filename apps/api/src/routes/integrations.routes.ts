@@ -1,7 +1,9 @@
 import { Router } from 'express';
 import { body, query } from 'express-validator';
+import { Types } from 'mongoose';
 import axios from 'axios';
-import { prisma, paginate } from '../config/database';
+import { Integration, SyncLog, Employee, AuditLog } from '@super-crm/database';
+import { paginate } from '../config/database';
 import { validate } from '../middleware/validate';
 import { authenticate, requirePermissions, AuthRequest } from '../middleware/auth';
 import { NotFoundError, BadRequestError } from '../middleware/errorHandler';
@@ -21,23 +23,25 @@ router.use(authenticate);
  *       - bearerAuth: []
  */
 router.get('/', requirePermissions('integrations:read'), async (req: AuthRequest, res) => {
-  const integrations = await prisma.integration.findMany({
-    where: { tenantId: req.user!.tenantId },
-    orderBy: { createdAt: 'desc' },
-    select: {
-      id: true,
-      type: true,
-      name: true,
-      status: true,
-      lastSyncAt: true,
-      syncFrequency: true,
-      isActive: true,
-      createdAt: true,
-      _count: { select: { syncLogs: true } },
-    },
-  });
+  const tenantId = new Types.ObjectId(req.user!.tenantId);
 
-  res.json(integrations);
+  const integrations = await Integration.find({ tenantId })
+    .sort({ createdAt: -1 })
+    .select('type name status lastSyncAt syncFrequency isActive createdAt')
+    .lean();
+
+  const counts = await SyncLog.aggregate([
+    { $match: { tenantId } },
+    { $group: { _id: '$integrationId', count: { $sum: 1 } } },
+  ]);
+  const countById = new Map(counts.map((c) => [String(c._id), c.count]));
+
+  res.json(
+    integrations.map((i) => ({
+      ...i,
+      _count: { syncLogs: countById.get(String(i._id)) ?? 0 },
+    })),
+  );
 });
 
 /**
@@ -50,27 +54,20 @@ router.get('/', requirePermissions('integrations:read'), async (req: AuthRequest
  *       - bearerAuth: []
  */
 router.get('/:id', requirePermissions('integrations:read'), async (req: AuthRequest, res) => {
-  const integration = await prisma.integration.findFirst({
-    where: {
-      id: req.params.id,
-      tenantId: req.user!.tenantId,
-    },
-    include: {
-      syncLogs: {
-        orderBy: { createdAt: 'desc' },
-        take: 10,
-      },
-    },
-  });
+  const integration = await Integration.findOne({
+    _id: req.params.id,
+    tenantId: req.user!.tenantId,
+  }).populate({ path: 'syncLogs', options: { sort: { createdAt: -1 }, limit: 10 } });
 
   if (!integration) {
     throw new NotFoundError('Integration not found');
   }
 
   // Mask sensitive credentials
+  const plain = integration.toObject();
   const sanitized = {
-    ...integration,
-    credentials: Object.keys(integration.credentials as object).reduce(
+    ...plain,
+    credentials: Object.keys(plain.credentials ?? {}).reduce(
       (acc, key) => ({ ...acc, [key]: '********' }),
       {},
     ),
@@ -108,45 +105,38 @@ router.post(
     } = req.body;
 
     // Check for existing integration of same type
-    const existing = await prisma.integration.findFirst({
-      where: {
-        tenantId: req.user!.tenantId,
-        type,
-        isActive: true,
-      },
+    const existing = await Integration.findOne({
+      tenantId: req.user!.tenantId,
+      type,
+      isActive: true,
     });
 
     if (existing) {
       throw new BadRequestError(`An active ${type} integration already exists`);
     }
 
-    const integration = await prisma.integration.create({
-      data: {
-        tenantId: req.user!.tenantId,
-        type,
-        name,
-        description,
-        credentials,
-        settings: settings || {},
-        syncFrequency: syncFrequency || 'DAILY',
-        fieldMappings: fieldMappings || {},
-        status: 'PENDING',
-        isActive: true,
-      },
+    const integration = await Integration.create({
+      tenantId: req.user!.tenantId,
+      type,
+      name,
+      description,
+      credentials,
+      settings: settings || {},
+      syncFrequency: syncFrequency || 'DAILY',
+      fieldMappings: fieldMappings || {},
+      status: 'PENDING',
+      isActive: true,
     });
 
-    // Create audit log
-    await prisma.auditLog.create({
-      data: {
-        tenantId: req.user!.tenantId,
-        userId: req.user!.id,
-        action: 'CREATE',
-        entityType: 'integration',
-        entityId: integration.id,
-        newValues: { type, name },
-        ipAddress: req.ip,
-        userAgent: req.get('user-agent'),
-      },
+    await AuditLog.create({
+      tenantId: req.user!.tenantId,
+      userId: req.user!.id,
+      action: 'CREATE',
+      entityType: 'integration',
+      entityId: String(integration._id),
+      newValues: { type, name },
+      ipAddress: req.ip,
+      userAgent: req.get('user-agent'),
     });
 
     res.status(201).json(integration);
@@ -166,11 +156,9 @@ router.put(
   '/:id',
   requirePermissions('integrations:manage'),
   async (req: AuthRequest, res) => {
-    const integration = await prisma.integration.findFirst({
-      where: {
-        id: req.params.id,
-        tenantId: req.user!.tenantId,
-      },
+    const integration = await Integration.findOne({
+      _id: req.params.id,
+      tenantId: req.user!.tenantId,
     });
 
     if (!integration) {
@@ -179,9 +167,9 @@ router.put(
 
     const { name, description, credentials, settings, syncFrequency, fieldMappings, isActive } = req.body;
 
-    const updated = await prisma.integration.update({
-      where: { id: req.params.id },
-      data: {
+    const updated = await Integration.findByIdAndUpdate(
+      req.params.id,
+      {
         name,
         description,
         credentials: credentials || undefined,
@@ -189,9 +177,9 @@ router.put(
         syncFrequency,
         fieldMappings,
         isActive,
-        updatedAt: new Date(),
       },
-    });
+      { new: true, runValidators: true },
+    );
 
     res.json(updated);
   },
@@ -210,11 +198,9 @@ router.post(
   '/:id/test',
   requirePermissions('integrations:manage'),
   async (req: AuthRequest, res) => {
-    const integration = await prisma.integration.findFirst({
-      where: {
-        id: req.params.id,
-        tenantId: req.user!.tenantId,
-      },
+    const integration = await Integration.findOne({
+      _id: req.params.id,
+      tenantId: req.user!.tenantId,
     });
 
     if (!integration) {
@@ -276,17 +262,17 @@ router.post(
     } catch (error: any) {
       success = false;
       message = error.message || 'Connection test failed';
-      logger.error('Integration test failed', { integrationId: integration.id, error: error.message });
+      logger.error('Integration test failed', { integrationId: String(integration._id), error: error.message });
     }
 
     // Update integration status
-    await prisma.integration.update({
-      where: { id: integration.id },
-      data: {
+    await Integration.updateOne(
+      { _id: integration._id },
+      {
         status: success ? 'ACTIVE' : 'ERROR',
-        lastError: success ? null : message,
+        lastError: success ? undefined : message,
       },
-    });
+    );
 
     res.json({ success, message });
   },
@@ -305,12 +291,10 @@ router.post(
   '/:id/sync',
   requirePermissions('integrations:manage'),
   async (req: AuthRequest, res) => {
-    const integration = await prisma.integration.findFirst({
-      where: {
-        id: req.params.id,
-        tenantId: req.user!.tenantId,
-        isActive: true,
-      },
+    const integration = await Integration.findOne({
+      _id: req.params.id,
+      tenantId: req.user!.tenantId,
+      isActive: true,
     });
 
     if (!integration) {
@@ -320,23 +304,21 @@ router.post(
     const { entities, direction } = req.body;
 
     // Create sync log
-    const syncLog = await prisma.syncLog.create({
-      data: {
-        tenantId: req.user!.tenantId,
-        integrationId: integration.id,
-        direction: direction || 'PULL',
-        status: 'IN_PROGRESS',
-        startedAt: new Date(),
-        triggeredBy: req.user!.id,
-      },
+    const syncLog = await SyncLog.create({
+      tenantId: req.user!.tenantId,
+      integrationId: integration._id,
+      direction: direction || 'PULL',
+      status: 'IN_PROGRESS',
+      startedAt: new Date(),
+      triggeredBy: req.user!.id,
     });
 
     // Start sync process asynchronously
-    processSyncAsync(integration, syncLog.id, entities, req.user!.tenantId);
+    processSyncAsync(integration.toObject(), String(syncLog._id), entities, req.user!.tenantId);
 
     res.json({
       message: 'Sync started',
-      syncLogId: syncLog.id,
+      syncLogId: String(syncLog._id),
     });
   },
 );
@@ -381,29 +363,22 @@ async function processSyncAsync(
               try {
                 const employeeData = mapFields(sapEmp, fieldMappings.employees || {});
                 
-                const existing = await prisma.employee.findFirst({
-                  where: {
-                    tenantId,
-                    OR: [
-                      { externalId: sapEmp.BusinessPartner },
-                      { email: employeeData.email },
-                    ],
-                  },
+                const existing = await Employee.findOne({
+                  tenantId,
+                  $or: [
+                    { externalId: sapEmp.BusinessPartner },
+                    { email: employeeData.email },
+                  ],
                 });
 
                 if (existing) {
-                  await prisma.employee.update({
-                    where: { id: existing.id },
-                    data: employeeData,
-                  });
+                  await Employee.updateOne({ _id: existing._id }, employeeData);
                   recordsUpdated++;
                 } else {
-                  await prisma.employee.create({
-                    data: {
-                      ...employeeData,
-                      tenantId,
-                      externalId: sapEmp.BusinessPartner,
-                    },
+                  await Employee.create({
+                    ...employeeData,
+                    tenantId,
+                    externalId: sapEmp.BusinessPartner,
                   });
                   recordsCreated++;
                 }
@@ -442,50 +417,44 @@ async function processSyncAsync(
     }
 
     // Update sync log
-    await prisma.syncLog.update({
-      where: { id: syncLogId },
-      data: {
+    await SyncLog.updateOne(
+      { _id: syncLogId },
+      {
         status: recordsFailed > 0 ? 'PARTIAL' : 'SUCCESS',
         completedAt: new Date(),
         recordsProcessed,
         recordsCreated,
         recordsUpdated,
         recordsFailed,
-        errors: errors.length > 0 ? errors : undefined,
+        errorMessages: errors,
       },
-    });
+    );
 
     // Update integration last sync
-    await prisma.integration.update({
-      where: { id: integration.id },
-      data: {
-        lastSyncAt: new Date(),
-        status: 'ACTIVE',
-      },
-    });
+    await Integration.updateOne(
+      { _id: integration._id },
+      { lastSyncAt: new Date(), status: 'ACTIVE' },
+    );
   } catch (error: any) {
-    logger.error('Sync process failed', { integrationId: integration.id, error: error.message });
+    logger.error('Sync process failed', { integrationId: String(integration._id), error: error.message });
 
-    await prisma.syncLog.update({
-      where: { id: syncLogId },
-      data: {
+    await SyncLog.updateOne(
+      { _id: syncLogId },
+      {
         status: 'FAILED',
         completedAt: new Date(),
         recordsProcessed,
         recordsCreated,
         recordsUpdated,
         recordsFailed,
-        errors: [error.message, ...errors],
+        errorMessages: [error.message, ...errors],
       },
-    });
+    );
 
-    await prisma.integration.update({
-      where: { id: integration.id },
-      data: {
-        status: 'ERROR',
-        lastError: error.message,
-      },
-    });
+    await Integration.updateOne(
+      { _id: integration._id },
+      { status: 'ERROR', lastError: error.message },
+    );
   }
 }
 
@@ -521,16 +490,11 @@ router.get(
     const limit = parseInt(req.query.limit as string) || 20;
 
     const result = await paginate(
-      prisma.syncLog,
-      {
-        where: {
-          integrationId: req.params.id,
-          tenantId: req.user!.tenantId,
-        },
-        orderBy: { createdAt: 'desc' },
-      },
+      SyncLog,
+      { integrationId: req.params.id, tenantId: req.user!.tenantId },
       page,
       limit,
+      { sort: { createdAt: -1 } },
     );
 
     res.json(result);
@@ -550,11 +514,9 @@ router.delete(
   '/:id',
   requirePermissions('integrations:manage'),
   async (req: AuthRequest, res) => {
-    const integration = await prisma.integration.findFirst({
-      where: {
-        id: req.params.id,
-        tenantId: req.user!.tenantId,
-      },
+    const integration = await Integration.findOne({
+      _id: req.params.id,
+      tenantId: req.user!.tenantId,
     });
 
     if (!integration) {
@@ -562,13 +524,10 @@ router.delete(
     }
 
     // Soft delete
-    await prisma.integration.update({
-      where: { id: req.params.id },
-      data: {
-        isActive: false,
-        status: 'DISABLED',
-      },
-    });
+    await Integration.updateOne(
+      { _id: req.params.id },
+      { isActive: false, status: 'DISABLED' },
+    );
 
     res.json({ message: 'Integration disabled successfully' });
   },
