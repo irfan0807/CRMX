@@ -1,4 +1,4 @@
-// File: /Users/macbook/Desktop/FullStack-App/CRMX/apps/web/src/app/(dashboard)/payroll/page.tsx
+// File: /home/user/CRMX/apps/web/src/app/(dashboard)/payroll/page.tsx
 import * as entry from '../../../../../src/app/(dashboard)/payroll/page.js'
 import type { ResolvingMetadata, ResolvingViewport } from 'next/dist/lib/metadata/types/metadata-interface.js'
 

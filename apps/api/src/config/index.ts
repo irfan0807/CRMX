@@ -1,34 +1,47 @@
+/**
+ * Reads a required environment variable. Secrets and connection strings have
+ * no fallback values in source: the app fails fast at startup if they are unset.
+ * Copy .env.example to .env and fill in real values for local development.
+ */
+function requireEnv(name: string): string {
+  const value = process.env[name];
+  if (!value) {
+    throw new Error(`Missing required environment variable: ${name}`);
+  }
+  return value;
+}
+
 export const config = {
   // Server
   port: parseInt(process.env.PORT || '4000', 10),
   nodeEnv: process.env.NODE_ENV || 'development',
-  
+
   // CORS
   corsOrigins: (process.env.CORS_ORIGINS || 'http://localhost:3000').split(','),
-  
+
   // Database
-  databaseUrl: process.env.DATABASE_URL || 'postgresql://supercrm:supercrm_secret@localhost:5432/supercrm',
-  
+  databaseUrl: requireEnv('DATABASE_URL'),
+
   // Redis
   redis: {
     host: process.env.REDIS_HOST || 'localhost',
     port: parseInt(process.env.REDIS_PORT || '6379', 10),
-    password: process.env.REDIS_PASSWORD || 'redis_secret',
+    password: process.env.REDIS_PASSWORD,
     url: process.env.REDIS_URL,
   },
-  
+
   // JWT
   jwt: {
-    secret: process.env.JWT_SECRET || 'super-secret-jwt-key-change-in-production',
+    secret: requireEnv('JWT_SECRET'),
     expiresIn: process.env.JWT_EXPIRES_IN || '7d',
     refreshExpiresIn: process.env.JWT_REFRESH_EXPIRES_IN || '30d',
   },
-  
+
   // S3 / MinIO
   s3: {
     endpoint: process.env.S3_ENDPOINT || 'http://localhost:9000',
-    accessKey: process.env.S3_ACCESS_KEY || 'supercrm',
-    secretKey: process.env.S3_SECRET_KEY || 'minio_secret_key',
+    accessKey: process.env.S3_ACCESS_KEY,
+    secretKey: process.env.S3_SECRET_KEY,
     bucket: process.env.S3_BUCKET || 'supercrm-files',
     region: process.env.S3_REGION || 'us-east-1',
   },
@@ -60,12 +73,12 @@ export const config = {
   // Security
   security: {
     bcryptRounds: parseInt(process.env.BCRYPT_ROUNDS || '12', 10),
-    encryptionKey: process.env.ENCRYPTION_KEY || '32-character-encryption-key-here',
+    encryptionKey: requireEnv('ENCRYPTION_KEY'),
   },
-  
+
   // RabbitMQ
   rabbitmq: {
-    url: process.env.RABBITMQ_URL || 'amqp://supercrm:rabbitmq_secret@localhost:5672',
+    url: process.env.RABBITMQ_URL,
   },
   
   // Elasticsearch
