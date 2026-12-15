@@ -6,11 +6,15 @@ from typing import List
 class Settings(BaseSettings):
     # Service
     service_name: str = "crmx-ai-service"
+    app_version: str = "1.0.0"
+    environment: str = "development"
+    host: str = "0.0.0.0"
+    port: int = 8001
     debug: bool = False
     log_level: str = "INFO"
     
-    # Database
-    database_url: str
+    # Database (MongoDB)
+    mongodb_uri: str
     
     # Redis
     redis_url: str = "redis://localhost:6379/0"
@@ -26,6 +30,8 @@ class Settings(BaseSettings):
     
     # LLM Configuration
     default_model: str = "gpt-4-turbo-preview"
+    openai_model: str = "gpt-4-turbo-preview"
+    anthropic_model: str = "claude-3-5-sonnet-latest"
     max_tokens: int = 4096
     temperature: float = 0.7
     

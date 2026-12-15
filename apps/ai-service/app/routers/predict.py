@@ -1,5 +1,5 @@
 from fastapi import APIRouter, Depends, HTTPException, status
-from sqlalchemy.ext.asyncio import AsyncSession
+from motor.motor_asyncio import AsyncIOMotorDatabase
 from typing import Optional, List, Dict, Any
 from datetime import datetime, timedelta
 import logging
@@ -21,7 +21,7 @@ logger = logging.getLogger(__name__)
 @router.post("/forecast", response_model=PredictionResponse)
 async def generate_forecast(
     request: PredictionRequest,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncIOMotorDatabase = Depends(get_db),
 ):
     """
     Generate predictive forecasts based on historical data.
@@ -68,7 +68,7 @@ async def generate_forecast(
 async def predict_headcount(
     tenant_id: str,
     months_ahead: int = 6,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncIOMotorDatabase = Depends(get_db),
 ):
     """
     Predict future headcount based on historical trends.
@@ -128,7 +128,7 @@ async def predict_headcount(
 @router.post("/attrition")
 async def predict_attrition(
     tenant_id: str,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncIOMotorDatabase = Depends(get_db),
 ):
     """
     Predict employee attrition risk.
@@ -188,7 +188,7 @@ async def predict_attrition(
 async def predict_payroll(
     tenant_id: str,
     months_ahead: int = 3,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncIOMotorDatabase = Depends(get_db),
 ):
     """
     Predict future payroll expenses.
@@ -258,7 +258,7 @@ async def predict_payroll(
 @router.post("/attendance")
 async def predict_attendance(
     tenant_id: str,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncIOMotorDatabase = Depends(get_db),
 ):
     """
     Predict attendance patterns and potential issues.
@@ -316,7 +316,7 @@ async def predict_attendance(
 @router.post("/performance")
 async def predict_performance(
     tenant_id: str,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncIOMotorDatabase = Depends(get_db),
 ):
     """
     Predict performance review outcomes and identify high-potential employees.

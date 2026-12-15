@@ -1,35 +1,18 @@
-from sqlalchemy.ext.asyncio import create_async_engine, AsyncSession, async_sessionmaker
-from sqlalchemy.orm import declarative_base
+from motor.motor_asyncio import AsyncIOMotorClient, AsyncIOMotorDatabase
 from app.config import settings
 
-# Convert sync URL to async URL
-database_url = settings.database_url.replace(
-    "postgresql://", "postgresql+asyncpg://"
+client = AsyncIOMotorClient(
+    settings.mongodb_uri,
+    maxPoolSize=20,
+    serverSelectionTimeoutMS=5000,
 )
 
-engine = create_async_engine(
-    database_url,
-    echo=settings.debug,
-    pool_pre_ping=True,
-    pool_size=10,
-    max_overflow=20,
-)
 
-AsyncSessionLocal = async_sessionmaker(
-    engine,
-    class_=AsyncSession,
-    expire_on_commit=False,
-    autocommit=False,
-    autoflush=False,
-)
-
-Base = declarative_base()
+def get_database() -> AsyncIOMotorDatabase:
+    """The database named in MONGODB_URI (defaults to 'supercrm')."""
+    return client.get_default_database(default="supercrm")
 
 
-async def get_db() -> AsyncSession:
-    """Dependency to get database session."""
-    async with AsyncSessionLocal() as session:
-        try:
-            yield session
-        finally:
-            await session.close()
+async def get_db() -> AsyncIOMotorDatabase:
+    """FastAPI dependency returning the MongoDB database handle."""
+    return get_database()

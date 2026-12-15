@@ -126,6 +126,78 @@ class InsightsResponse(BaseModel):
     success: bool
     insights: List[Insight]
     generated_at: datetime
+    data_points_analyzed: int = 0
+
+
+class InsightsRequest(BaseModel):
+    """Request model for generating insights from supplied rows."""
+    data: Any = None
+    context: Optional[str] = None
+    category: Optional[str] = None
+
+
+class Recommendation(BaseModel):
+    """One strategic recommendation."""
+    title: str
+    description: str
+    priority: str
+    impact: str
+    effort: str
+    category: str
+
+
+class RecommendationsRequest(BaseModel):
+    """Request model for recommendations."""
+    data: Any = None
+    goals: Optional[List[str]] = None
+    constraints: Optional[List[str]] = None
+    priority_level: Optional[str] = None
+
+
+class RecommendationsResponse(BaseModel):
+    """Response model for recommendations."""
+    success: bool
+    recommendations: List[Recommendation]
+    generated_at: str
+
+
+class DataAnalysisRequest(BaseModel):
+    """Request model for analysing supplied rows."""
+    data: List[Dict[str, Any]] = Field(default_factory=list)
+    query: Optional[str] = None  # retired; rejected by the endpoint
+    analysis_type: Optional[str] = None
+    context: Optional[str] = None
+
+
+class DataPoint(BaseModel):
+    """A labelled value."""
+    label: str
+    value: float
+
+
+class ChartConfig(BaseModel):
+    """Chart description for a front end to render."""
+    type: str  # line, bar, pie
+    title: str
+    x_axis: Optional[str] = None
+    y_axis: Optional[str] = None
+    data: List[Dict[str, Any]] = Field(default_factory=list)
+
+
+class StatisticsSummary(BaseModel):
+    """Per-column summary statistics."""
+    count: int
+    numeric_summaries: Dict[str, Dict[str, Any]] = Field(default_factory=dict)
+    categorical_summaries: Dict[str, Dict[str, Any]] = Field(default_factory=dict)
+
+
+class DataAnalysisResponse(BaseModel):
+    """Response model for data analysis."""
+    success: bool
+    statistics: StatisticsSummary
+    visualizations: List[ChartConfig]
+    insights: Any
+    data_points: int
 
 
 class PredictionType(str, Enum):
@@ -142,6 +214,23 @@ class PredictionRequest(BaseModel):
     tenant_id: str
     horizon_days: int = Field(default=30, ge=7, le=365)
     parameters: Optional[Dict[str, Any]] = Field(default_factory=dict)
+    historical_data: List[Dict[str, Any]] = Field(default_factory=list)
+    metric_type: str = "value"
+
+
+class ForecastData(BaseModel):
+    """One forecast point."""
+    date: str
+    value: float
+    lower_bound: float
+    upper_bound: float
+
+
+class TrendPrediction(BaseModel):
+    """Trend summary for a metric."""
+    metric: str
+    direction: str  # up, down, stable
+    change_percent: float
 
 
 class PredictionResponse(BaseModel):

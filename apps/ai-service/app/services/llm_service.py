@@ -19,52 +19,6 @@ class LLMService:
         self.max_tokens = settings.max_tokens
         self.temperature = settings.temperature
     
-    async def generate_sql(
-        self,
-        natural_query: str,
-        schema_context: str,
-        tenant_id: str,
-    ) -> Dict[str, Any]:
-        """Generate SQL from natural language query."""
-        
-        system_prompt = """You are an expert SQL analyst for a Human Resources Management System.
-        Your task is to convert natural language questions into valid PostgreSQL queries.
-        
-        Important rules:
-        1. Always filter by tenant_id to ensure data isolation
-        2. Use proper JOINs when accessing related tables
-        3. Return only the SQL query, no explanations
-        4. Use parameterized queries where appropriate
-        5. Optimize for performance
-        
-        Database Schema:
-        {schema}
-        """
-        
-        user_prompt = f"""Convert this question to SQL:
-        Question: {natural_query}
-        Tenant ID: {tenant_id}
-        
-        Return a JSON object with:
-        - "sql": the generated SQL query
-        - "explanation": brief explanation of what the query does
-        - "visualization_type": suggested visualization (number, bar_chart, line_chart, pie_chart, table)
-        """
-        
-        response = await self._call_llm(
-            system_prompt.format(schema=schema_context),
-            user_prompt,
-        )
-        
-        try:
-            return json.loads(response)
-        except json.JSONDecodeError:
-            return {
-                "sql": response,
-                "explanation": "Generated SQL query",
-                "visualization_type": "table"
-            }
-    
     async def generate_insights(
         self,
         data: Dict[str, Any],

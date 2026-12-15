@@ -1,5 +1,5 @@
 from fastapi import APIRouter, Depends, HTTPException, status
-from sqlalchemy.ext.asyncio import AsyncSession
+from motor.motor_asyncio import AsyncIOMotorDatabase
 from typing import Optional, List
 import logging
 import json
@@ -21,7 +21,7 @@ logger = logging.getLogger(__name__)
 @router.post("/data", response_model=DataAnalysisResponse)
 async def analyze_data(
     request: DataAnalysisRequest,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncIOMotorDatabase = Depends(get_db),
 ):
     """
     Perform comprehensive data analysis on provided data or query results.
@@ -29,11 +29,14 @@ async def analyze_data(
     Returns statistical summary, visualizations, and AI-generated insights.
     """
     try:
-        data = request.data
-        
-        # If query provided, execute it first
+        # Raw query strings are not executed. Send the rows in `data`, or use the
+        # tenant-scoped statistics endpoints below.
         if request.query:
-            data = await query_service.execute_query(db, request.query)
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Raw queries are not supported; send the rows in 'data' instead",
+            )
+        data = request.data
         
         if not data:
             raise HTTPException(
@@ -74,7 +77,7 @@ async def analyze_data(
 @router.post("/employees")
 async def analyze_employees(
     tenant_id: str,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncIOMotorDatabase = Depends(get_db),
 ):
     """Analyze employee data for a tenant."""
     try:
@@ -105,7 +108,7 @@ async def analyze_attendance(
     tenant_id: str,
     start_date: Optional[str] = None,
     end_date: Optional[str] = None,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncIOMotorDatabase = Depends(get_db),
 ):
     """Analyze attendance patterns."""
     try:
@@ -136,7 +139,7 @@ async def analyze_attendance(
 @router.post("/payroll")
 async def analyze_payroll(
     tenant_id: str,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncIOMotorDatabase = Depends(get_db),
 ):
     """Analyze payroll data."""
     try:
@@ -170,7 +173,7 @@ async def compare_metrics(
     period1_end: str,
     period2_start: str,
     period2_end: str,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncIOMotorDatabase = Depends(get_db),
 ):
     """Compare metrics between two time periods."""
     try:

@@ -1,11 +1,13 @@
+import uuid
 from fastapi import APIRouter, Depends, HTTPException, status
-from sqlalchemy.ext.asyncio import AsyncSession
+from motor.motor_asyncio import AsyncIOMotorDatabase
 from typing import Optional, List
 from datetime import datetime, timedelta
 import logging
 
 from app.database import get_db
 from app.models.schemas import (
+    InsightCategory,
     InsightsRequest,
     InsightsResponse,
     Insight,
@@ -22,7 +24,7 @@ logger = logging.getLogger(__name__)
 @router.post("/generate", response_model=InsightsResponse)
 async def generate_insights(
     request: InsightsRequest,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncIOMotorDatabase = Depends(get_db),
 ):
     """
     Generate AI-powered insights from provided data.
@@ -57,7 +59,7 @@ async def generate_insights(
 @router.post("/recommendations", response_model=RecommendationsResponse)
 async def get_recommendations(
     request: RecommendationsRequest,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncIOMotorDatabase = Depends(get_db),
 ):
     """
     Generate strategic recommendations based on data and goals.
@@ -91,7 +93,7 @@ async def get_recommendations(
 @router.get("/dashboard/{tenant_id}")
 async def get_dashboard_insights(
     tenant_id: str,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncIOMotorDatabase = Depends(get_db),
 ):
     """
     Get pre-computed insights for the executive dashboard.
@@ -151,7 +153,7 @@ async def get_dashboard_insights(
 async def ask_question(
     question: str,
     tenant_id: str,
-    db: AsyncSession = Depends(get_db),
+    db: AsyncIOMotorDatabase = Depends(get_db),
 ):
     """
     Answer a natural language question about business data.
@@ -199,6 +201,14 @@ async def ask_question(
         )
 
 
+def _insight_category(category: Optional[str]) -> InsightCategory:
+    """Map a requested category to the enum, defaulting to GENERAL."""
+    try:
+        return InsightCategory(category or "general")
+    except ValueError:
+        return InsightCategory.GENERAL
+
+
 def parse_insights(raw_insights: str, category: Optional[str] = None) -> List[Insight]:
     """Parse raw insight text into structured insights."""
     insights = []
@@ -225,12 +235,14 @@ def parse_insights(raw_insights: str, category: Optional[str] = None) -> List[In
             priority = determine_priority(text)
             
             current_insight = Insight(
+                id=str(uuid.uuid4()),
                 title=text[:100] if len(text) > 100 else text,
                 description=text,
-                type=insight_type,
-                priority=priority,
-                category=category or "general",
-                confidence=0.8,  # Default confidence
+                category=_insight_category(category),
+                impact=priority,
+                action_required=(insight_type == "risk" or priority == "high"),
+                trend=None,
+                created_at=datetime.utcnow(),
             )
         elif current_insight:
             # Append to current insight description
