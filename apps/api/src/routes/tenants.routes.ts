@@ -1,6 +1,7 @@
 import { Router } from 'express';
-import { body, query } from 'express-validator';
-import { prisma, paginate } from '../config/database';
+import { body } from 'express-validator';
+import { Tenant, Role, User, Employee, Department } from '@super-crm/database';
+import { paginate } from '../config/database';
 import { validate } from '../middleware/validate';
 import { authenticate, requirePermissions, AuthRequest } from '../middleware/auth';
 import { NotFoundError, BadRequestError } from '../middleware/errorHandler';
@@ -8,6 +9,31 @@ import { NotFoundError, BadRequestError } from '../middleware/errorHandler';
 const router = Router();
 
 router.use(authenticate);
+
+// Fields a tenant admin may change on their own tenant. Plan, subscription status,
+// seat limits and identifiers are managed outside this API and are never accepted here.
+const TENANT_UPDATABLE_FIELDS = ['name', 'logo', 'domain', 'settings', 'billingEmail', 'billingAddress'] as const;
+
+// Fields a client may change on a role. isSystem and tenantId are never accepted.
+const ROLE_UPDATABLE_FIELDS = ['name', 'description', 'permissions'] as const;
+
+/** Picks only the allowed keys from a request body. */
+function pick(source: Record<string, any>, fields: readonly string[]): Record<string, any> {
+  const out: Record<string, any> = {};
+  for (const f of fields) {
+    if (source[f] !== undefined) out[f] = source[f];
+  }
+  return out;
+}
+
+async function tenantCounts(tenantId: string) {
+  const [users, employees, departments] = await Promise.all([
+    User.countDocuments({ tenantId }),
+    Employee.countDocuments({ tenantId }),
+    Department.countDocuments({ tenantId }),
+  ]);
+  return { users, employees, departments };
+}
 
 /**
  * @swagger
@@ -22,17 +48,13 @@ router.get('/', requirePermissions('tenants:read'), async (req: AuthRequest, res
   const page = parseInt(req.query.page as string) || 1;
   const limit = parseInt(req.query.limit as string) || 20;
 
-  const result = await paginate(
-    prisma.tenant,
-    {
-      where: { deletedAt: null },
-      orderBy: { createdAt: 'desc' },
-      include: {
-        _count: { select: { users: true, employees: true } },
-      },
-    },
-    page,
-    limit,
+  const result = await paginate(Tenant, { deletedAt: null }, page, limit, { sort: { createdAt: -1 } });
+
+  result.data = await Promise.all(
+    result.data.map(async (t: any) => ({
+      ...t.toObject(),
+      _count: await tenantCounts(String(t._id)),
+    })),
   );
 
   res.json(result);
@@ -48,18 +70,13 @@ router.get('/', requirePermissions('tenants:read'), async (req: AuthRequest, res
  *       - bearerAuth: []
  */
 router.get('/current', async (req: AuthRequest, res) => {
-  const tenant = await prisma.tenant.findUnique({
-    where: { id: req.user!.tenantId },
-    include: {
-      _count: { select: { users: true, employees: true, departments: true } },
-    },
-  });
+  const tenant = await Tenant.findById(req.user!.tenantId);
 
   if (!tenant) {
     throw new NotFoundError('Tenant not found');
   }
 
-  res.json(tenant);
+  res.json({ ...tenant.toObject(), _count: await tenantCounts(req.user!.tenantId) });
 });
 
 /**
@@ -72,21 +89,13 @@ router.get('/current', async (req: AuthRequest, res) => {
  *       - bearerAuth: []
  */
 router.get('/:id', requirePermissions('tenants:read'), async (req: AuthRequest, res) => {
-  const tenant = await prisma.tenant.findFirst({
-    where: {
-      id: req.params.id,
-      deletedAt: null,
-    },
-    include: {
-      _count: { select: { users: true, employees: true, departments: true } },
-    },
-  });
+  const tenant = await Tenant.findOne({ _id: req.params.id, deletedAt: null });
 
   if (!tenant) {
     throw new NotFoundError('Tenant not found');
   }
 
-  res.json(tenant);
+  res.json({ ...tenant.toObject(), _count: await tenantCounts(req.params.id) });
 });
 
 /**
@@ -110,79 +119,68 @@ router.post(
   async (req: AuthRequest, res) => {
     const { name, slug, domain, subscriptionTier, settings, maxEmployees, maxAdmins, billingEmail } = req.body;
 
-    // Check unique slug
-    const existingSlug = await prisma.tenant.findUnique({ where: { slug } });
+    const existingSlug = await Tenant.findOne({ slug });
     if (existingSlug) {
       throw new BadRequestError('Slug already exists');
     }
 
-    // Check unique domain if provided
     if (domain) {
-      const existingDomain = await prisma.tenant.findUnique({ where: { domain } });
+      const existingDomain = await Tenant.findOne({ domain });
       if (existingDomain) {
         throw new BadRequestError('Domain already exists');
       }
     }
 
-    const tenant = await prisma.tenant.create({
-      data: {
-        name,
-        slug,
-        domain,
-        subscriptionTier: subscriptionTier || 'STARTER',
-        subscriptionStatus: 'ACTIVE',
-        settings: settings || {},
-        maxEmployees: maxEmployees || 50,
-        maxAdmins: maxAdmins || 5,
-        billingEmail,
-      },
+    const tenant = await Tenant.create({
+      name,
+      slug,
+      domain,
+      subscriptionTier: subscriptionTier || 'STARTER',
+      subscriptionStatus: 'ACTIVE',
+      settings: settings || {},
+      maxEmployees: maxEmployees || 50,
+      maxAdmins: maxAdmins || 5,
+      billingEmail,
     });
 
     // Create default roles
-    await prisma.role.createMany({
-      data: [
-        {
-          tenantId: tenant.id,
-          name: 'Admin',
-          permissions: ['*'],
-          isSystem: true,
-        },
-        {
-          tenantId: tenant.id,
-          name: 'HR Manager',
-          permissions: [
-            'employees:*',
-            'departments:*',
-            'attendance:*',
-            'leaves:*',
-            'payroll:read',
-            'performance:*',
-            'documents:*',
-            'reports:*',
-          ],
-          isSystem: true,
-        },
-        {
-          tenantId: tenant.id,
-          name: 'Manager',
-          permissions: [
-            'employees:read',
-            'departments:read',
-            'attendance:read',
-            'leaves:*',
-            'performance:*',
-            'reports:read',
-          ],
-          isSystem: true,
-        },
-        {
-          tenantId: tenant.id,
-          name: 'Employee',
-          permissions: ['read:self', 'update:self', 'leaves:create'],
-          isSystem: true,
-        },
-      ],
-    });
+    await Role.insertMany([
+      { tenantId: tenant._id, name: 'Admin', permissions: ['*'], isSystem: true },
+      {
+        tenantId: tenant._id,
+        name: 'HR Manager',
+        permissions: [
+          'employees:*',
+          'departments:*',
+          'attendance:*',
+          'leaves:*',
+          'payroll:read',
+          'performance:*',
+          'documents:*',
+          'reports:*',
+        ],
+        isSystem: true,
+      },
+      {
+        tenantId: tenant._id,
+        name: 'Manager',
+        permissions: [
+          'employees:read',
+          'departments:read',
+          'attendance:read',
+          'leaves:*',
+          'performance:*',
+          'reports:read',
+        ],
+        isSystem: true,
+      },
+      {
+        tenantId: tenant._id,
+        name: 'Employee',
+        permissions: ['read:self', 'update:self', 'leaves:create'],
+        isSystem: true,
+      },
+    ]);
 
     res.status(201).json(tenant);
   },
@@ -206,22 +204,17 @@ router.put(
     body('settings').optional(),
   ]),
   async (req: AuthRequest, res) => {
-    const tenant = await prisma.tenant.findFirst({
-      where: { id: req.params.id, deletedAt: null },
-    });
+    const tenant = await Tenant.findOne({ _id: req.params.id, deletedAt: null });
 
     if (!tenant) {
       throw new NotFoundError('Tenant not found');
     }
 
-    const updateData = { ...req.body };
-    delete updateData.slug; // Don't allow slug change
-    delete updateData.subscriptionTier; // Handled separately
-
-    const updated = await prisma.tenant.update({
-      where: { id: req.params.id },
-      data: updateData,
-    });
+    const updated = await Tenant.findByIdAndUpdate(
+      req.params.id,
+      pick(req.body, TENANT_UPDATABLE_FIELDS),
+      { new: true, runValidators: true },
+    );
 
     res.json(updated);
   },
@@ -240,12 +233,13 @@ router.put(
   '/current/settings',
   requirePermissions('tenants:update'),
   async (req: AuthRequest, res) => {
-    const updated = await prisma.tenant.update({
-      where: { id: req.user!.tenantId },
-      data: { settings: req.body },
-    });
+    const updated = await Tenant.findByIdAndUpdate(
+      req.user!.tenantId,
+      { settings: req.body },
+      { new: true },
+    );
 
-    res.json(updated.settings);
+    res.json(updated?.settings);
   },
 );
 
@@ -259,15 +253,20 @@ router.put(
  *       - bearerAuth: []
  */
 router.get('/current/roles', async (req: AuthRequest, res) => {
-  const roles = await prisma.role.findMany({
-    where: { tenantId: req.user!.tenantId },
-    include: {
-      _count: { select: { users: true } },
-    },
-    orderBy: { name: 'asc' },
-  });
+  const roles = await Role.find({ tenantId: req.user!.tenantId }).sort({ name: 1 }).lean();
 
-  res.json(roles);
+  const userCounts = await User.aggregate([
+    { $match: { tenantId: req.user!.tenantId } },
+    { $group: { _id: '$roleId', count: { $sum: 1 } } },
+  ]);
+  const countByRole = new Map(userCounts.map((c) => [String(c._id), c.count]));
+
+  res.json(
+    roles.map((r) => ({
+      ...r,
+      _count: { users: countByRole.get(String(r._id)) ?? 0 },
+    })),
+  );
 });
 
 /**
@@ -290,23 +289,18 @@ router.post(
   async (req: AuthRequest, res) => {
     const { name, description, permissions } = req.body;
 
-    // Check unique name
-    const existing = await prisma.role.findFirst({
-      where: { name, tenantId: req.user!.tenantId },
-    });
+    const existing = await Role.findOne({ name, tenantId: req.user!.tenantId });
 
     if (existing) {
       throw new BadRequestError('Role name already exists');
     }
 
-    const role = await prisma.role.create({
-      data: {
-        tenantId: req.user!.tenantId,
-        name,
-        description,
-        permissions,
-        isSystem: false,
-      },
+    const role = await Role.create({
+      tenantId: req.user!.tenantId,
+      name,
+      description,
+      permissions,
+      isSystem: false,
     });
 
     res.status(201).json(role);
@@ -326,9 +320,7 @@ router.put(
   '/current/roles/:id',
   requirePermissions('roles:update'),
   async (req: AuthRequest, res) => {
-    const role = await prisma.role.findFirst({
-      where: { id: req.params.id, tenantId: req.user!.tenantId },
-    });
+    const role = await Role.findOne({ _id: req.params.id, tenantId: req.user!.tenantId });
 
     if (!role) {
       throw new NotFoundError('Role not found');
@@ -338,14 +330,11 @@ router.put(
       throw new BadRequestError('Cannot rename system role');
     }
 
-    const updated = await prisma.role.update({
-      where: { id: req.params.id },
-      data: {
-        name: req.body.name,
-        description: req.body.description,
-        permissions: req.body.permissions,
-      },
-    });
+    const updated = await Role.findByIdAndUpdate(
+      req.params.id,
+      pick(req.body, ROLE_UPDATABLE_FIELDS),
+      { new: true, runValidators: true },
+    );
 
     res.json(updated);
   },
@@ -364,10 +353,7 @@ router.delete(
   '/current/roles/:id',
   requirePermissions('roles:delete'),
   async (req: AuthRequest, res) => {
-    const role = await prisma.role.findFirst({
-      where: { id: req.params.id, tenantId: req.user!.tenantId },
-      include: { _count: { select: { users: true } } },
-    });
+    const role = await Role.findOne({ _id: req.params.id, tenantId: req.user!.tenantId });
 
     if (!role) {
       throw new NotFoundError('Role not found');
@@ -377,11 +363,12 @@ router.delete(
       throw new BadRequestError('Cannot delete system role');
     }
 
-    if (role._count.users > 0) {
+    const assignedUsers = await User.countDocuments({ roleId: role._id });
+    if (assignedUsers > 0) {
       throw new BadRequestError('Cannot delete role with assigned users');
     }
 
-    await prisma.role.delete({ where: { id: req.params.id } });
+    await Role.deleteOne({ _id: role._id });
 
     res.json({ message: 'Role deleted successfully' });
   },
