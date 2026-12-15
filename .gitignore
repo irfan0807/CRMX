@@ -17,3 +17,7 @@ logs
 
 # OS files
 .DS_Store
+
+# Next.js build output
+.next
+coverage
