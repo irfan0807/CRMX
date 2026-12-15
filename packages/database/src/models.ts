@@ -1,6 +1,11 @@
 import mongoose, { Schema, Model } from 'mongoose';
 import type { Document as MongoDocument } from 'mongoose';
 
+// Include virtuals (the `id` string and populated relations such as `department`
+// or `approvals`) when documents are serialised with res.json() or toObject().
+mongoose.set('toJSON', { virtuals: true });
+mongoose.set('toObject', { virtuals: true });
+
 // ============================================================================
 // ENUMS
 // ============================================================================

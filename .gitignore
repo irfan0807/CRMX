@@ -21,3 +21,8 @@ logs
 # Next.js build output
 .next
 coverage
+
+# Python
+__pycache__/
+*.pyc
+.pytest_cache/
