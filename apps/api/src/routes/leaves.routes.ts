@@ -6,7 +6,7 @@ import { validate } from '../middleware/validate';
 import { authenticate, requirePermissions, AuthRequest } from '../middleware/auth';
 import { NotFoundError, BadRequestError } from '../middleware/errorHandler';
 
-const router = Router();
+const router: ReturnType<typeof Router> = Router();
 
 router.use(authenticate);
 
@@ -151,7 +151,7 @@ router.get(
       ];
     }
 
-    const result = await paginate(db.LeaveRequest, filter, page, limit, { createdAt: -1 });
+    const result = await paginate(db.LeaveRequest, filter, page, limit, { sort: { createdAt: -1 } });
 
     res.json(result);
   },
@@ -179,7 +179,7 @@ router.get('/my', async (req: AuthRequest, res) => {
     { employeeId: req.user!.employeeId },
     page,
     limit,
-    { createdAt: -1 }
+    { sort: { createdAt: -1 } }
   );
 
   res.json(result);
@@ -252,7 +252,7 @@ router.get('/requests', async (req: AuthRequest, res) => {
     filter.employeeId = req.user!.employeeId;
   }
 
-  const result = await paginate(db.LeaveRequest, filter, page, limit, { createdAt: -1 });
+  const result = await paginate(db.LeaveRequest, filter, page, limit, { sort: { createdAt: -1 } });
 
   res.json(result);
 });

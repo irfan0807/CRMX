@@ -5,7 +5,7 @@ This directory contains the AI service built with:
 - FastAPI for the REST API
 - OpenAI/Anthropic for LLM integration
 - LangChain for LLM orchestration
-- PostgreSQL for database queries
+- MongoDB (via Motor) for tenant-scoped analytics aggregations
 
 ## Setup
 

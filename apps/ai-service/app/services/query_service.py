@@ -1,327 +1,247 @@
-from typing import List, Dict, Any, Optional
-from sqlalchemy import text
-from sqlalchemy.ext.asyncio import AsyncSession
+"""
+Fixed, tenant-scoped MongoDB aggregations for the AI service.
+
+Collection names follow Mongoose's default pluralisation of the models in
+packages/database/src/models.ts. Every pipeline starts with a tenantId match.
+Only the pipelines in this module are run; client-supplied queries are not.
+"""
+from datetime import datetime, timedelta, timezone
+from typing import Any, Dict, List, Optional
 import logging
+
+from bson import ObjectId
+from motor.motor_asyncio import AsyncIOMotorDatabase
 
 logger = logging.getLogger(__name__)
 
 
-# Database schema context for LLM
 DATABASE_SCHEMA = """
-Tables:
+Collections (MongoDB; every document has tenantId: ObjectId for tenant isolation):
+
 1. employees
-   - id (UUID, PK)
-   - tenant_id (UUID, FK)
-   - employee_id (VARCHAR) - Employee code
-   - first_name (VARCHAR)
-   - last_name (VARCHAR)
-   - email (VARCHAR)
-   - phone (VARCHAR)
-   - date_of_birth (DATE)
-   - gender (ENUM: MALE, FEMALE, OTHER)
-   - hire_date (DATE)
-   - status (ENUM: ACTIVE, INACTIVE, ON_LEAVE, TERMINATED)
-   - department_id (UUID, FK)
-   - designation_id (UUID, FK)
-   - reporting_to_id (UUID, FK - self reference)
-   - created_at (TIMESTAMP)
-   - updated_at (TIMESTAMP)
+   - _id, tenantId, employeeNumber, firstName, lastName, email
+   - departmentId (ref departments), designationId, managerId (ref employees)
+   - status: ACTIVE | ON_LEAVE | PROBATION | NOTICE_PERIOD | TERMINATED | RESIGNED | RETIRED | DECEASED
+   - employmentType, gender, dateOfBirth, hireDate, terminationDate, deletedAt
 
 2. departments
-   - id (UUID, PK)
-   - tenant_id (UUID, FK)
-   - name (VARCHAR)
-   - code (VARCHAR)
-   - parent_id (UUID, FK - self reference)
-   - head_id (UUID, FK - employees)
-   - created_at (TIMESTAMP)
+   - _id, tenantId, name, code, parentId, isActive
 
-3. attendance_records
-   - id (UUID, PK)
-   - tenant_id (UUID, FK)
-   - employee_id (UUID, FK)
-   - date (DATE)
-   - clock_in (TIMESTAMP)
-   - clock_out (TIMESTAMP)
-   - status (ENUM: PRESENT, ABSENT, LATE, HALF_DAY, ON_LEAVE)
-   - work_hours (DECIMAL)
-   - overtime_hours (DECIMAL)
-   - notes (TEXT)
+3. attendancerecords
+   - _id, tenantId, employeeId, date, clockIn, clockOut
+   - status: PRESENT | ABSENT | HALF_DAY | LATE | EARLY_LEAVE | ON_LEAVE | HOLIDAY | WEEKEND | WORK_FROM_HOME
+   - workHours, overtime
 
-4. leave_requests
-   - id (UUID, PK)
-   - tenant_id (UUID, FK)
-   - employee_id (UUID, FK)
-   - leave_type_id (UUID, FK)
-   - start_date (DATE)
-   - end_date (DATE)
-   - days (DECIMAL)
-   - status (ENUM: PENDING, APPROVED, REJECTED, CANCELLED)
-   - reason (TEXT)
-   - approved_by_id (UUID, FK - employees)
-   - created_at (TIMESTAMP)
+4. leaverequests
+   - _id, tenantId, employeeId, leaveTypeId, startDate, endDate, totalDays
+   - status: PENDING | APPROVED | REJECTED | CANCELLED | REVOKED
 
-5. leave_balances
-   - id (UUID, PK)
-   - tenant_id (UUID, FK)
-   - employee_id (UUID, FK)
-   - leave_type_id (UUID, FK)
-   - year (INTEGER)
-   - allocated (DECIMAL)
-   - used (DECIMAL)
-   - carried_forward (DECIMAL)
+5. salaryrecords
+   - _id, tenantId, employeeId, basicSalary, currency, effectiveFrom, effectiveTo
+   - status: ACTIVE | SUPERSEDED
 
-6. payroll_records
-   - id (UUID, PK)
-   - tenant_id (UUID, FK)
-   - employee_id (UUID, FK)
-   - pay_period_start (DATE)
-   - pay_period_end (DATE)
-   - basic_salary (DECIMAL)
-   - allowances (JSONB)
-   - deductions (JSONB)
-   - gross_salary (DECIMAL)
-   - net_salary (DECIMAL)
-   - status (ENUM: DRAFT, PENDING, APPROVED, PAID)
-   - paid_at (TIMESTAMP)
+6. payslips
+   - _id, tenantId, employeeId, payPeriodStart, payPeriodEnd
+   - basicSalary, grossSalary, netSalary, totalDeductions
+   - status: DRAFT | GENERATED | APPROVED | PAID | CANCELLED
 
-7. performance_reviews
-   - id (UUID, PK)
-   - tenant_id (UUID, FK)
-   - employee_id (UUID, FK)
-   - reviewer_id (UUID, FK - employees)
-   - review_type (ENUM: QUARTERLY, ANNUAL, PROBATION)
-   - period_start (DATE)
-   - period_end (DATE)
-   - overall_rating (DECIMAL 1-5)
-   - status (ENUM: DRAFT, PENDING, COMPLETED)
-   - created_at (TIMESTAMP)
+7. performancereviews
+   - _id, tenantId, employeeId, reviewerId, reviewType, reviewPeriod
+   - overallRating (number 1-5), status: PENDING | IN_PROGRESS | SUBMITTED | ACKNOWLEDGED | COMPLETED | CANCELLED
+   - goals (array of {title, status, ...})
 
-8. goals
-   - id (UUID, PK)
-   - tenant_id (UUID, FK)
-   - employee_id (UUID, FK)
-   - title (VARCHAR)
-   - description (TEXT)
-   - progress (INTEGER 0-100)
-   - status (ENUM: NOT_STARTED, IN_PROGRESS, COMPLETED, OVERDUE)
-   - due_date (DATE)
-   - created_at (TIMESTAMP)
-
-Common Relationships:
-- All tables have tenant_id for multi-tenant isolation
-- employees.department_id -> departments.id
-- employees.reporting_to_id -> employees.id (hierarchy)
-- attendance_records.employee_id -> employees.id
-- leave_requests.employee_id -> employees.id
-- payroll_records.employee_id -> employees.id
-- performance_reviews.employee_id -> employees.id
+Relationships: employees.departmentId -> departments._id;
+attendancerecords/leaverequests/salaryrecords/payslips/performancereviews.employeeId -> employees._id
 """
 
 
+def _to_object_id(tenant_id: str) -> ObjectId:
+    try:
+        return ObjectId(tenant_id)
+    except Exception as exc:  # bson.errors.InvalidId
+        raise ValueError("tenant_id must be a 24-character hex ObjectId") from exc
+
+
+def _jsonable(value: Any) -> Any:
+    """Convert BSON types to JSON-friendly Python values."""
+    if isinstance(value, ObjectId):
+        return str(value)
+    if isinstance(value, datetime):
+        return value.isoformat()
+    if isinstance(value, dict):
+        return {k: _jsonable(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_jsonable(v) for v in value]
+    return value
+
+
 class QueryService:
-    """Service for database queries and data retrieval."""
-    
+    """Fixed statistics over the MongoDB collections."""
+
     def __init__(self):
         self.schema_context = DATABASE_SCHEMA
-    
+
     def get_schema_context(self) -> str:
-        """Get database schema context for LLM."""
+        """Schema description for the LLM (for explanation only; it is not executed)."""
         return self.schema_context
-    
-    async def execute_query(
+
+    async def _aggregate(
         self,
-        db: AsyncSession,
-        sql: str,
-        params: Optional[Dict[str, Any]] = None,
+        db: AsyncIOMotorDatabase,
+        collection: str,
+        pipeline: List[Dict[str, Any]],
     ) -> List[Dict[str, Any]]:
-        """Execute a SQL query and return results."""
-        try:
-            result = await db.execute(text(sql), params or {})
-            rows = result.fetchall()
-            columns = result.keys()
-            
-            return [dict(zip(columns, row)) for row in rows]
-        except Exception as e:
-            logger.error(f"Query execution error: {e}")
-            raise
-    
+        cursor = db[collection].aggregate(pipeline)
+        return [_jsonable(doc) for doc in await cursor.to_list(length=None)]
+
+    async def _run_all(
+        self,
+        db: AsyncIOMotorDatabase,
+        jobs: Dict[str, tuple],
+    ) -> Dict[str, Any]:
+        """Run named (collection, pipeline) jobs; a failing job yields []."""
+        results: Dict[str, Any] = {}
+        for key, (collection, pipeline) in jobs.items():
+            try:
+                results[key] = await self._aggregate(db, collection, pipeline)
+            except Exception as e:
+                logger.error(f"Error executing {key} aggregation: {e}")
+                results[key] = []
+        return results
+
     async def get_employee_stats(
         self,
-        db: AsyncSession,
+        db: AsyncIOMotorDatabase,
         tenant_id: str,
     ) -> Dict[str, Any]:
-        """Get employee statistics for a tenant."""
-        
-        queries = {
-            "total_employees": """
-                SELECT COUNT(*) as count FROM employees 
-                WHERE tenant_id = :tenant_id AND status != 'TERMINATED'
-            """,
-            "by_status": """
-                SELECT status, COUNT(*) as count 
-                FROM employees 
-                WHERE tenant_id = :tenant_id 
-                GROUP BY status
-            """,
-            "by_department": """
-                SELECT d.name as department, COUNT(e.id) as count 
-                FROM employees e
-                JOIN departments d ON e.department_id = d.id
-                WHERE e.tenant_id = :tenant_id AND e.status = 'ACTIVE'
-                GROUP BY d.name
-            """,
-            "recent_hires": """
-                SELECT COUNT(*) as count FROM employees 
-                WHERE tenant_id = :tenant_id 
-                AND hire_date >= CURRENT_DATE - INTERVAL '30 days'
-            """,
-            "age_distribution": """
-                SELECT 
-                    CASE 
-                        WHEN EXTRACT(YEAR FROM AGE(date_of_birth)) < 25 THEN 'Under 25'
-                        WHEN EXTRACT(YEAR FROM AGE(date_of_birth)) BETWEEN 25 AND 34 THEN '25-34'
-                        WHEN EXTRACT(YEAR FROM AGE(date_of_birth)) BETWEEN 35 AND 44 THEN '35-44'
-                        WHEN EXTRACT(YEAR FROM AGE(date_of_birth)) BETWEEN 45 AND 54 THEN '45-54'
-                        ELSE '55+'
-                    END as age_group,
-                    COUNT(*) as count
-                FROM employees
-                WHERE tenant_id = :tenant_id AND status = 'ACTIVE'
-                GROUP BY age_group
-                ORDER BY age_group
-            """,
-            "gender_ratio": """
-                SELECT gender, COUNT(*) as count 
-                FROM employees 
-                WHERE tenant_id = :tenant_id AND status = 'ACTIVE'
-                GROUP BY gender
-            """,
+        tid = _to_object_id(tenant_id)
+        now = datetime.now(timezone.utc)
+        active = {"tenantId": tid, "deletedAt": None}
+
+        jobs = {
+            "by_status": ("employees", [
+                {"$match": {**active}},
+                {"$group": {"_id": "$status", "count": {"$sum": 1}}},
+                {"$project": {"_id": 0, "status": "$_id", "count": 1}},
+            ]),
+            "by_department": ("employees", [
+                {"$match": {**active, "status": "ACTIVE"}},
+                {"$group": {"_id": "$departmentId", "count": {"$sum": 1}}},
+                {"$lookup": {"from": "departments", "localField": "_id",
+                             "foreignField": "_id", "as": "dept"}},
+                {"$project": {"_id": 0, "department": {"$arrayElemAt": ["$dept.name", 0]}, "count": 1}},
+            ]),
+            "recent_hires": ("employees", [
+                {"$match": {**active, "hireDate": {"$gte": now - timedelta(days=30)}}},
+                {"$count": "count"},
+            ]),
+            "age_distribution": ("employees", [
+                {"$match": {**active, "status": "ACTIVE", "dateOfBirth": {"$ne": None}}},
+                {"$project": {"ageGroup": {"$switch": {"branches": [
+                    {"case": {"$lt": [{"$dateDiff": {"startDate": "$dateOfBirth", "endDate": "$$NOW", "unit": "year"}}, 25]}, "then": "Under 25"},
+                    {"case": {"$lte": [{"$dateDiff": {"startDate": "$dateOfBirth", "endDate": "$$NOW", "unit": "year"}}, 34]}, "then": "25-34"},
+                    {"case": {"$lte": [{"$dateDiff": {"startDate": "$dateOfBirth", "endDate": "$$NOW", "unit": "year"}}, 44]}, "then": "35-44"},
+                    {"case": {"$lte": [{"$dateDiff": {"startDate": "$dateOfBirth", "endDate": "$$NOW", "unit": "year"}}, 54]}, "then": "45-54"},
+                ], "default": "55+"}}}},
+                {"$group": {"_id": "$ageGroup", "count": {"$sum": 1}}},
+                {"$project": {"_id": 0, "age_group": "$_id", "count": 1}},
+                {"$sort": {"age_group": 1}},
+            ]),
+            "gender_ratio": ("employees", [
+                {"$match": {**active, "status": "ACTIVE"}},
+                {"$group": {"_id": "$gender", "count": {"$sum": 1}}},
+                {"$project": {"_id": 0, "gender": "$_id", "count": 1}},
+            ]),
         }
-        
-        results = {}
-        params = {"tenant_id": tenant_id}
-        
-        for key, sql in queries.items():
-            try:
-                data = await self.execute_query(db, sql, params)
-                results[key] = data
-            except Exception as e:
-                logger.error(f"Error executing {key} query: {e}")
-                results[key] = []
-        
+
+        results = await self._run_all(db, jobs)
+
+        total = await db["employees"].count_documents({**active, "status": {"$ne": "TERMINATED"}})
+        results["total_employees"] = [{"count": total}]
         return results
-    
+
     async def get_attendance_stats(
         self,
-        db: AsyncSession,
+        db: AsyncIOMotorDatabase,
         tenant_id: str,
         start_date: Optional[str] = None,
         end_date: Optional[str] = None,
     ) -> Dict[str, Any]:
-        """Get attendance statistics."""
-        
-        date_filter = ""
-        params = {"tenant_id": tenant_id}
-        
+        tid = _to_object_id(tenant_id)
+        match: Dict[str, Any] = {"tenantId": tid}
+        date_range: Dict[str, Any] = {}
         if start_date:
-            date_filter += " AND date >= :start_date"
-            params["start_date"] = start_date
+            date_range["$gte"] = datetime.fromisoformat(start_date)
         if end_date:
-            date_filter += " AND date <= :end_date"
-            params["end_date"] = end_date
-        
-        queries = {
-            "by_status": f"""
-                SELECT status, COUNT(*) as count 
-                FROM attendance_records 
-                WHERE tenant_id = :tenant_id {date_filter}
-                GROUP BY status
-            """,
-            "daily_trend": f"""
-                SELECT date, status, COUNT(*) as count 
-                FROM attendance_records 
-                WHERE tenant_id = :tenant_id {date_filter}
-                GROUP BY date, status
-                ORDER BY date
-            """,
-            "avg_work_hours": f"""
-                SELECT 
-                    AVG(work_hours) as avg_hours,
-                    AVG(overtime_hours) as avg_overtime
-                FROM attendance_records 
-                WHERE tenant_id = :tenant_id {date_filter} AND status = 'PRESENT'
-            """,
+            date_range["$lte"] = datetime.fromisoformat(end_date)
+        if date_range:
+            match["date"] = date_range
+
+        jobs = {
+            "by_status": ("attendancerecords", [
+                {"$match": match},
+                {"$group": {"_id": "$status", "count": {"$sum": 1}}},
+                {"$project": {"_id": 0, "status": "$_id", "count": 1}},
+            ]),
+            "daily_trend": ("attendancerecords", [
+                {"$match": match},
+                {"$group": {
+                    "_id": {"date": {"$dateToString": {"format": "%Y-%m-%d", "date": "$date"}}, "status": "$status"},
+                    "count": {"$sum": 1},
+                }},
+                {"$project": {"_id": 0, "date": "$_id.date", "status": "$_id.status", "count": 1}},
+                {"$sort": {"date": 1}},
+            ]),
+            "avg_work_hours": ("attendancerecords", [
+                {"$match": {**match, "status": "PRESENT"}},
+                {"$group": {"_id": None, "avg_hours": {"$avg": "$workHours"}, "avg_overtime": {"$avg": "$overtime"}}},
+                {"$project": {"_id": 0, "avg_hours": 1, "avg_overtime": 1}},
+            ]),
         }
-        
-        results = {}
-        for key, sql in queries.items():
-            try:
-                data = await self.execute_query(db, sql, params)
-                results[key] = data
-            except Exception as e:
-                logger.error(f"Error executing {key} query: {e}")
-                results[key] = []
-        
-        return results
-    
+        return await self._run_all(db, jobs)
+
     async def get_payroll_stats(
         self,
-        db: AsyncSession,
+        db: AsyncIOMotorDatabase,
         tenant_id: str,
     ) -> Dict[str, Any]:
-        """Get payroll statistics."""
-        
-        queries = {
-            "total_payroll": """
-                SELECT 
-                    SUM(gross_salary) as total_gross,
-                    SUM(net_salary) as total_net,
-                    COUNT(*) as employee_count
-                FROM payroll_records 
-                WHERE tenant_id = :tenant_id 
-                AND status = 'PAID'
-                AND pay_period_end >= CURRENT_DATE - INTERVAL '30 days'
-            """,
-            "by_department": """
-                SELECT 
-                    d.name as department,
-                    SUM(p.gross_salary) as total_gross,
-                    AVG(p.gross_salary) as avg_salary,
-                    COUNT(*) as employee_count
-                FROM payroll_records p
-                JOIN employees e ON p.employee_id = e.id
-                JOIN departments d ON e.department_id = d.id
-                WHERE p.tenant_id = :tenant_id 
-                AND p.status = 'PAID'
-                AND p.pay_period_end >= CURRENT_DATE - INTERVAL '30 days'
-                GROUP BY d.name
-            """,
-            "monthly_trend": """
-                SELECT 
-                    DATE_TRUNC('month', pay_period_end) as month,
-                    SUM(gross_salary) as total_gross,
-                    SUM(net_salary) as total_net
-                FROM payroll_records 
-                WHERE tenant_id = :tenant_id AND status = 'PAID'
-                GROUP BY DATE_TRUNC('month', pay_period_end)
-                ORDER BY month DESC
-                LIMIT 12
-            """,
+        tid = _to_object_id(tenant_id)
+        recent = {"tenantId": tid, "status": "PAID", "payPeriodEnd": {"$gte": datetime.now(timezone.utc) - timedelta(days=30)}}
+        paid = {"tenantId": tid, "status": "PAID"}
+
+        jobs = {
+            "total_payroll": ("payslips", [
+                {"$match": recent},
+                {"$group": {"_id": None, "total_gross": {"$sum": "$grossSalary"},
+                            "total_net": {"$sum": "$netSalary"}, "employee_count": {"$sum": 1}}},
+                {"$project": {"_id": 0}},
+            ]),
+            "by_department": ("payslips", [
+                {"$match": recent},
+                {"$lookup": {"from": "employees", "localField": "employeeId", "foreignField": "_id", "as": "emp"}},
+                {"$unwind": "$emp"},
+                {"$lookup": {"from": "departments", "localField": "emp.departmentId", "foreignField": "_id", "as": "dept"}},
+                {"$group": {
+                    "_id": {"$arrayElemAt": ["$dept.name", 0]},
+                    "total_gross": {"$sum": "$grossSalary"},
+                    "avg_salary": {"$avg": "$grossSalary"},
+                    "employee_count": {"$sum": 1},
+                }},
+                {"$project": {"_id": 0, "department": "$_id", "total_gross": 1, "avg_salary": 1, "employee_count": 1}},
+            ]),
+            "monthly_trend": ("payslips", [
+                {"$match": paid},
+                {"$group": {
+                    "_id": {"$dateToString": {"format": "%Y-%m", "date": "$payPeriodEnd"}},
+                    "total_gross": {"$sum": "$grossSalary"},
+                    "total_net": {"$sum": "$netSalary"},
+                }},
+                {"$project": {"_id": 0, "month": "$_id", "total_gross": 1, "total_net": 1}},
+                {"$sort": {"month": -1}},
+                {"$limit": 12},
+            ]),
         }
-        
-        results = {}
-        params = {"tenant_id": tenant_id}
-        
-        for key, sql in queries.items():
-            try:
-                data = await self.execute_query(db, sql, params)
-                results[key] = data
-            except Exception as e:
-                logger.error(f"Error executing {key} query: {e}")
-                results[key] = []
-        
-        return results
+        return await self._run_all(db, jobs)
 
 
 # Singleton instance

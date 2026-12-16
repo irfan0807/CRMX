@@ -1,6 +1,11 @@
 import mongoose, { Schema, Model } from 'mongoose';
 import type { Document as MongoDocument } from 'mongoose';
 
+// Include virtuals (the `id` string and populated relations such as `department`
+// or `approvals`) when documents are serialised with res.json() or toObject().
+mongoose.set('toJSON', { virtuals: true });
+mongoose.set('toObject', { virtuals: true });
+
 // ============================================================================
 // ENUMS
 // ============================================================================
@@ -18,11 +23,12 @@ export const LeaveStatus = ['PENDING', 'APPROVED', 'REJECTED', 'CANCELLED', 'REV
 export const PayFrequency = ['WEEKLY', 'BI_WEEKLY', 'SEMI_MONTHLY', 'MONTHLY'] as const;
 export const PayslipStatus = ['DRAFT', 'GENERATED', 'APPROVED', 'PAID', 'CANCELLED'] as const;
 export const ReviewStatus = ['DRAFT', 'PENDING_REVIEW', 'IN_PROGRESS', 'COMPLETED', 'CANCELLED'] as const;
-export const DocumentType = ['CONTRACT', 'ID_PROOF', 'ADDRESS_PROOF', 'EDUCATION', 'EXPERIENCE', 'POLICY', 'PAYSLIP', 'TAX', 'OTHER'] as const;
-export const AssetStatus = ['AVAILABLE', 'ASSIGNED', 'MAINTENANCE', 'RETIRED', 'LOST', 'DAMAGED'] as const;
-export const AnnouncementType = ['GENERAL', 'POLICY', 'EVENT', 'ALERT', 'UPDATE'] as const;
+export const DocumentCategory = ['PERSONAL', 'CONTRACT', 'CERTIFICATE', 'IDENTIFICATION', 'EDUCATION', 'MEDICAL', 'LEGAL', 'FINANCIAL', 'PERFORMANCE', 'TRAINING', 'OTHER'] as const;
+export const DocumentStatus = ['ACTIVE', 'DELETED'] as const;
+export const AssetStatus = ['AVAILABLE', 'ASSIGNED', 'IN_USE', 'MAINTENANCE', 'RETIRED', 'LOST', 'DAMAGED'] as const;
+export const AnnouncementType = ['GENERAL', 'URGENT', 'EVENT', 'UPDATE', 'CELEBRATION', 'POLICY'] as const;
 export const AnnouncementPriority = ['LOW', 'NORMAL', 'HIGH', 'URGENT'] as const;
-export const HolidayType = ['PUBLIC', 'COMPANY', 'OPTIONAL', 'RESTRICTED'] as const;
+export const HolidayType = ['PUBLIC', 'COMPANY', 'OPTIONAL', 'RESTRICTED', 'REGIONAL'] as const;
 export const WorkflowStatus = ['PENDING', 'IN_PROGRESS', 'APPROVED', 'REJECTED', 'CANCELLED'] as const;
 export const ImportStatus = ['PENDING', 'PROCESSING', 'COMPLETED', 'FAILED', 'CANCELLED'] as const;
 
@@ -35,7 +41,7 @@ export interface ITenant extends MongoDocument {
   domain?: string;
   logo?: string;
   settings: Record<string, any>;
-  plan: typeof SubscriptionTier[number];
+  subscriptionTier: typeof SubscriptionTier[number];
   subscriptionStatus: typeof SubscriptionStatus[number];
   maxEmployees: number;
   maxAdmins: number;
@@ -78,15 +84,20 @@ export interface IUser extends MongoDocument {
   mustChangePassword: boolean;
   lastLoginAt?: Date;
   lastLoginIp?: string;
+  passwordChangedAt?: Date;
   createdAt: Date;
   updatedAt: Date;
   deletedAt?: Date;
+  // Populated relations (see virtuals on UserSchema)
+  role?: IRole;
+  tenant?: ITenant;
+  employee?: IEmployee;
 }
 
 export interface ISession extends MongoDocument {
   userId: mongoose.Types.ObjectId;
-  token: string;
   refreshToken?: string;
+  isValid: boolean;
   userAgent?: string;
   ipAddress?: string;
   expiresAt: Date;
@@ -104,6 +115,9 @@ export interface IDepartment extends MongoDocument {
   isActive: boolean;
   createdAt: Date;
   updatedAt: Date;
+  parent?: IDepartment;
+  children?: IDepartment[];
+  employees?: IEmployee[];
 }
 
 export interface IDesignation extends MongoDocument {
@@ -115,6 +129,80 @@ export interface IDesignation extends MongoDocument {
   description?: string;
   minSalary?: number;
   maxSalary?: number;
+  isActive: boolean;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export interface IPerformanceReview extends MongoDocument {
+  tenantId: mongoose.Types.ObjectId;
+  employeeId: mongoose.Types.ObjectId;
+  reviewerId: mongoose.Types.ObjectId;
+  reviewType: 'ANNUAL' | 'SEMI_ANNUAL' | 'QUARTERLY' | 'PROBATION' | 'PROJECT' | 'SPECIAL';
+  reviewPeriod: string;
+  dueDate: Date;
+  status: 'PENDING' | 'IN_PROGRESS' | 'SUBMITTED' | 'ACKNOWLEDGED' | 'COMPLETED' | 'CANCELLED';
+  goals: any[];
+  competencies: any[];
+  achievements?: string;
+  areasOfImprovement?: string;
+  managerComments?: string;
+  overallRating?: number;
+  recommendations?: string;
+  employeeComments?: string;
+  submittedAt?: Date;
+  acknowledgedAt?: Date;
+  completedAt?: Date;
+  createdAt: Date;
+  updatedAt: Date;
+  employee?: IEmployee;
+  reviewer?: IEmployee;
+}
+
+export interface IIntegration extends MongoDocument {
+  tenantId: mongoose.Types.ObjectId;
+  type: 'SAP' | 'QUICKBOOKS' | 'XERO' | 'SLACK' | 'TEAMS' | 'GOOGLE_WORKSPACE' | 'AZURE_AD' | 'CUSTOM_API';
+  name: string;
+  description?: string;
+  credentials: Record<string, any>;
+  settings: Record<string, any>;
+  fieldMappings: Record<string, any>;
+  syncFrequency: string;
+  status: 'PENDING' | 'ACTIVE' | 'ERROR' | 'DISABLED';
+  isActive: boolean;
+  lastSyncAt?: Date;
+  lastError?: string;
+  createdAt: Date;
+  updatedAt: Date;
+  syncLogs?: ISyncLog[];
+}
+
+export interface ISyncLog extends MongoDocument {
+  tenantId: mongoose.Types.ObjectId;
+  integrationId: mongoose.Types.ObjectId;
+  direction: 'PULL' | 'PUSH';
+  status: 'IN_PROGRESS' | 'SUCCESS' | 'PARTIAL' | 'FAILED';
+  startedAt: Date;
+  completedAt?: Date;
+  triggeredBy?: mongoose.Types.ObjectId;
+  recordsProcessed: number;
+  recordsCreated: number;
+  recordsUpdated: number;
+  recordsFailed: number;
+  errorMessages?: string[];
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export interface IPolicy extends MongoDocument {
+  tenantId: mongoose.Types.ObjectId;
+  title: string;
+  content: string;
+  category: 'HR' | 'FINANCE' | 'IT' | 'OPERATIONS' | 'COMPLIANCE' | 'SAFETY' | 'GENERAL';
+  version: string;
+  effectiveDate: Date;
+  attachments: any[];
+  createdById: mongoose.Types.ObjectId;
   isActive: boolean;
   createdAt: Date;
   updatedAt: Date;
@@ -139,6 +227,7 @@ export interface IEmployee extends MongoDocument {
   departmentId: mongoose.Types.ObjectId;
   designationId?: mongoose.Types.ObjectId;
   managerId?: mongoose.Types.ObjectId;
+  locationId?: string;
   employmentType: typeof EmploymentType[number];
   status: typeof EmploymentStatus[number];
   hireDate: Date;
@@ -163,10 +252,19 @@ export interface IEmployee extends MongoDocument {
   customFields: Record<string, any>;
   tags: string[];
   sapEmployeeId?: string;
+  externalId?: string;
   externalIds: Record<string, any>;
   createdAt: Date;
   updatedAt: Date;
   deletedAt?: Date;
+  // Populated relations (see virtuals on EmployeeSchema)
+  department?: IDepartment;
+  designation?: IDesignation;
+  manager?: IEmployee;
+  directReports?: IEmployee[];
+  salaryRecords?: any[];
+  leaveBalances?: any[];
+  user?: IUser;
 }
 
 export interface ILeaveType extends MongoDocument {
@@ -270,6 +368,8 @@ export interface ISalaryRecord extends MongoDocument {
   currency: string;
   effectiveFrom: Date;
   effectiveTo?: Date;
+  status: 'ACTIVE' | 'SUPERSEDED';
+  reason?: string;
   components: Record<string, any>[];
   createdAt: Date;
   updatedAt: Date;
@@ -319,27 +419,50 @@ export interface IAsset extends MongoDocument {
   status: typeof AssetStatus[number];
   assignedToId?: mongoose.Types.ObjectId;
   assignedAt?: Date;
-  location?: string;
+  manufacturer?: string;
+  modelNumber?: string;
+  warrantyExpiry?: Date;
+  locationId?: string;
+  specifications: Record<string, any>;
+  condition?: string;
+  assignmentHistory: any[];
+  maintenanceHistory: any[];
+  lastMaintenanceDate?: Date;
+  retiredAt?: Date;
+  retiredReason?: string;
   notes?: string;
   createdAt: Date;
   updatedAt: Date;
+  category?: IAssetCategory;
+  assignedTo?: IEmployee;
 }
 
 export interface IDocument extends MongoDocument {
   tenantId: mongoose.Types.ObjectId;
   employeeId?: mongoose.Types.ObjectId;
   name: string;
-  type: typeof DocumentType[number];
-  fileUrl: string;
-  fileSize?: number;
-  mimeType?: string;
   description?: string;
+  category: typeof DocumentCategory[number];
+  fileName: string;
+  fileType: string;
+  fileSize?: number;
+  filePath: string;
+  fileUrl: string;
+  entityType?: string;
+  entityId?: string;
   expiryDate?: Date;
+  isConfidential: boolean;
+  tags: string[];
+  uploadedById?: mongoose.Types.ObjectId;
+  status: typeof DocumentStatus[number];
   isVerified: boolean;
   verifiedAt?: Date;
   verifiedBy?: mongoose.Types.ObjectId;
+  deletedAt?: Date;
   createdAt: Date;
   updatedAt: Date;
+  employee?: IEmployee;
+  uploadedBy?: IUser;
 }
 
 export interface IAnnouncement extends MongoDocument {
@@ -350,13 +473,20 @@ export interface IAnnouncement extends MongoDocument {
   priority: typeof AnnouncementPriority[number];
   targetAudience: string;
   targetDepartments?: mongoose.Types.ObjectId[];
+  targetLocations?: string[];
+  attachments?: any[];
   authorId: mongoose.Types.ObjectId;
   publishAt?: Date;
   expiresAt?: Date;
   isActive: boolean;
   isPinned: boolean;
+  requireAcknowledgment: boolean;
+  acknowledgments: Array<{ userId: string; acknowledgedAt: string }>;
+  viewCount: number;
+  deletedAt?: Date;
   createdAt: Date;
   updatedAt: Date;
+  author?: IUser;
 }
 
 export interface IHoliday extends MongoDocument {
@@ -367,24 +497,29 @@ export interface IHoliday extends MongoDocument {
   description?: string;
   isRecurring: boolean;
   applicableDepartments?: mongoose.Types.ObjectId[];
+  applicableLocations?: string[];
   createdAt: Date;
   updatedAt: Date;
 }
 
 export interface IWorkflow extends MongoDocument {
   tenantId: mongoose.Types.ObjectId;
-  name: string;
   type: string;
-  entityType: string;
-  entityId: mongoose.Types.ObjectId;
-  requesterId: mongoose.Types.ObjectId;
-  currentStep: number;
-  status: typeof WorkflowStatus[number];
-  steps: Record<string, any>[];
+  title: string;
+  description?: string;
+  entityType?: string;
+  entityId?: string;
   data: Record<string, any>;
+  initiatorId: mongoose.Types.ObjectId;
+  status: typeof WorkflowStatus[number];
+  currentStep: number;
+  totalSteps: number;
+  isSequential: boolean;
   completedAt?: Date;
   createdAt: Date;
   updatedAt: Date;
+  initiator?: IUser;
+  approvals?: IWorkflowApproval[];
 }
 
 export interface IAuditLog extends MongoDocument {
@@ -393,12 +528,14 @@ export interface IAuditLog extends MongoDocument {
   action: string;
   entityType: string;
   entityId?: string;
+  description?: string;
   oldValues?: Record<string, any>;
   newValues?: Record<string, any>;
   ipAddress?: string;
   userAgent?: string;
   metadata?: Record<string, any>;
   createdAt: Date;
+  user?: IUser;
 }
 
 export interface IImportJob extends MongoDocument {
@@ -429,7 +566,7 @@ const TenantSchema = new Schema<ITenant>({
   domain: { type: String, unique: true, sparse: true },
   logo: String,
   settings: { type: Schema.Types.Mixed, default: {} },
-  plan: { type: String, enum: SubscriptionTier, default: 'STARTER' },
+  subscriptionTier: { type: String, enum: SubscriptionTier, default: 'STARTER' },
   subscriptionStatus: { type: String, enum: SubscriptionStatus, default: 'ACTIVE' },
   maxEmployees: { type: Number, default: 50 },
   maxAdmins: { type: Number, default: 5 },
@@ -439,6 +576,9 @@ const TenantSchema = new Schema<ITenant>({
   isActive: { type: Boolean, default: true },
   deletedAt: Date,
 }, { timestamps: true });
+TenantSchema.virtual('users', { ref: 'User', localField: '_id', foreignField: 'tenantId' });
+TenantSchema.virtual('employees', { ref: 'Employee', localField: '_id', foreignField: 'tenantId' });
+TenantSchema.virtual('departments', { ref: 'Department', localField: '_id', foreignField: 'tenantId' });
 
 const RoleSchema = new Schema<IRole>({
   tenantId: { type: Schema.Types.ObjectId, ref: 'Tenant', required: true },
@@ -447,6 +587,7 @@ const RoleSchema = new Schema<IRole>({
   permissions: [{ type: String }],
   isSystem: { type: Boolean, default: false },
 }, { timestamps: true });
+RoleSchema.virtual('users', { ref: 'User', localField: '_id', foreignField: 'roleId' });
 RoleSchema.index({ tenantId: 1, name: 1 }, { unique: true });
 
 const UserSchema = new Schema<IUser>({
@@ -469,15 +610,19 @@ const UserSchema = new Schema<IUser>({
   mustChangePassword: { type: Boolean, default: false },
   lastLoginAt: Date,
   lastLoginIp: String,
+  passwordChangedAt: Date,
   deletedAt: Date,
 }, { timestamps: true });
+UserSchema.virtual('role', { ref: 'Role', localField: 'roleId', foreignField: '_id', justOne: true });
+UserSchema.virtual('tenant', { ref: 'Tenant', localField: 'tenantId', foreignField: '_id', justOne: true });
+UserSchema.virtual('employee', { ref: 'Employee', localField: 'employeeId', foreignField: '_id', justOne: true });
 UserSchema.index({ tenantId: 1, email: 1 }, { unique: true });
 UserSchema.index({ email: 1 });
 
 const SessionSchema = new Schema<ISession>({
   userId: { type: Schema.Types.ObjectId, ref: 'User', required: true },
-  token: { type: String, required: true, unique: true },
   refreshToken: { type: String, unique: true, sparse: true },
+  isValid: { type: Boolean, default: true },
   userAgent: String,
   ipAddress: String,
   expiresAt: { type: Date, required: true },
@@ -494,6 +639,9 @@ const DepartmentSchema = new Schema<IDepartment>({
   isActive: { type: Boolean, default: true },
 }, { timestamps: true });
 DepartmentSchema.index({ tenantId: 1, code: 1 }, { unique: true });
+DepartmentSchema.virtual('parent', { ref: 'Department', localField: 'parentId', foreignField: '_id', justOne: true });
+DepartmentSchema.virtual('children', { ref: 'Department', localField: '_id', foreignField: 'parentId' });
+DepartmentSchema.virtual('employees', { ref: 'Employee', localField: '_id', foreignField: 'departmentId' });
 
 const DesignationSchema = new Schema<IDesignation>({
   tenantId: { type: Schema.Types.ObjectId, ref: 'Tenant', required: true },
@@ -527,6 +675,7 @@ const EmployeeSchema = new Schema<IEmployee>({
   departmentId: { type: Schema.Types.ObjectId, ref: 'Department', required: true },
   designationId: { type: Schema.Types.ObjectId, ref: 'Designation' },
   managerId: { type: Schema.Types.ObjectId, ref: 'Employee' },
+  locationId: String,
   employmentType: { type: String, enum: EmploymentType, default: 'FULL_TIME' },
   status: { type: String, enum: EmploymentStatus, default: 'ACTIVE' },
   hireDate: { type: Date, required: true },
@@ -551,9 +700,17 @@ const EmployeeSchema = new Schema<IEmployee>({
   customFields: { type: Schema.Types.Mixed, default: {} },
   tags: [{ type: String }],
   sapEmployeeId: String,
+  externalId: { type: String, index: true },
   externalIds: { type: Schema.Types.Mixed, default: {} },
   deletedAt: Date,
 }, { timestamps: true });
+EmployeeSchema.virtual('department', { ref: 'Department', localField: 'departmentId', foreignField: '_id', justOne: true });
+EmployeeSchema.virtual('designation', { ref: 'Designation', localField: 'designationId', foreignField: '_id', justOne: true });
+EmployeeSchema.virtual('manager', { ref: 'Employee', localField: 'managerId', foreignField: '_id', justOne: true });
+EmployeeSchema.virtual('user', { ref: 'User', localField: '_id', foreignField: 'employeeId', justOne: true });
+EmployeeSchema.virtual('directReports', { ref: 'Employee', localField: '_id', foreignField: 'managerId' });
+EmployeeSchema.virtual('salaryRecords', { ref: 'SalaryRecord', localField: '_id', foreignField: 'employeeId' });
+EmployeeSchema.virtual('leaveBalances', { ref: 'LeaveBalance', localField: '_id', foreignField: 'employeeId' });
 EmployeeSchema.index({ tenantId: 1, employeeNumber: 1 }, { unique: true });
 EmployeeSchema.index({ tenantId: 1, email: 1 }, { unique: true });
 EmployeeSchema.index({ departmentId: 1 });
@@ -656,6 +813,8 @@ const SalaryRecordSchema = new Schema<ISalaryRecord>({
   currency: { type: String, default: 'USD' },
   effectiveFrom: { type: Date, required: true },
   effectiveTo: Date,
+  status: { type: String, enum: ['ACTIVE', 'SUPERSEDED'], default: 'ACTIVE' },
+  reason: String,
   components: [Schema.Types.Mixed],
 }, { timestamps: true });
 
@@ -686,6 +845,7 @@ const AssetCategorySchema = new Schema<IAssetCategory>({
   isActive: { type: Boolean, default: true },
 }, { timestamps: true });
 AssetCategorySchema.index({ tenantId: 1, code: 1 }, { unique: true });
+AssetCategorySchema.virtual('assets', { ref: 'Asset', localField: '_id', foreignField: 'categoryId' });
 
 const AssetSchema = new Schema<IAsset>({
   tenantId: { type: Schema.Types.ObjectId, ref: 'Tenant', required: true },
@@ -700,25 +860,49 @@ const AssetSchema = new Schema<IAsset>({
   status: { type: String, enum: AssetStatus, default: 'AVAILABLE' },
   assignedToId: { type: Schema.Types.ObjectId, ref: 'Employee' },
   assignedAt: Date,
-  location: String,
+  manufacturer: String,
+  modelNumber: String,
+  warrantyExpiry: Date,
+  locationId: String,
+  specifications: { type: Schema.Types.Mixed, default: {} },
+  condition: String,
+  assignmentHistory: { type: Schema.Types.Mixed, default: [] },
+  maintenanceHistory: { type: Schema.Types.Mixed, default: [] },
+  lastMaintenanceDate: Date,
+  retiredAt: Date,
+  retiredReason: String,
   notes: String,
 }, { timestamps: true });
 AssetSchema.index({ tenantId: 1, assetTag: 1 }, { unique: true });
+AssetSchema.virtual('category', { ref: 'AssetCategory', localField: 'categoryId', foreignField: '_id', justOne: true });
+AssetSchema.virtual('assignedTo', { ref: 'Employee', localField: 'assignedToId', foreignField: '_id', justOne: true });
 
 const DocumentSchema = new Schema<IDocument>({
   tenantId: { type: Schema.Types.ObjectId, ref: 'Tenant', required: true },
   employeeId: { type: Schema.Types.ObjectId, ref: 'Employee' },
   name: { type: String, required: true },
-  type: { type: String, enum: DocumentType, default: 'OTHER' },
-  fileUrl: { type: String, required: true },
-  fileSize: Number,
-  mimeType: String,
   description: String,
+  category: { type: String, enum: DocumentCategory, default: 'OTHER' },
+  fileName: { type: String, required: true },
+  fileType: { type: String, required: true },
+  fileSize: Number,
+  filePath: { type: String, required: true },
+  fileUrl: { type: String, required: true },
+  entityType: String,
+  entityId: String,
   expiryDate: Date,
+  isConfidential: { type: Boolean, default: false },
+  tags: { type: [String], default: [] },
+  uploadedById: { type: Schema.Types.ObjectId, ref: 'User' },
+  status: { type: String, enum: DocumentStatus, default: 'ACTIVE' },
   isVerified: { type: Boolean, default: false },
   verifiedAt: Date,
   verifiedBy: { type: Schema.Types.ObjectId, ref: 'User' },
+  deletedAt: Date,
 }, { timestamps: true });
+DocumentSchema.index({ tenantId: 1, employeeId: 1 });
+DocumentSchema.virtual('employee', { ref: 'Employee', localField: 'employeeId', foreignField: '_id', justOne: true });
+DocumentSchema.virtual('uploadedBy', { ref: 'User', localField: 'uploadedById', foreignField: '_id', justOne: true });
 
 const AnnouncementSchema = new Schema<IAnnouncement>({
   tenantId: { type: Schema.Types.ObjectId, ref: 'Tenant', required: true },
@@ -728,12 +912,19 @@ const AnnouncementSchema = new Schema<IAnnouncement>({
   priority: { type: String, enum: AnnouncementPriority, default: 'NORMAL' },
   targetAudience: { type: String, default: 'ALL' },
   targetDepartments: [{ type: Schema.Types.ObjectId, ref: 'Department' }],
+  targetLocations: { type: [String], default: [] },
+  attachments: { type: Schema.Types.Mixed, default: [] },
   authorId: { type: Schema.Types.ObjectId, ref: 'User', required: true },
   publishAt: Date,
   expiresAt: Date,
   isActive: { type: Boolean, default: true },
   isPinned: { type: Boolean, default: false },
+  requireAcknowledgment: { type: Boolean, default: false },
+  acknowledgments: { type: Schema.Types.Mixed, default: [] },
+  viewCount: { type: Number, default: 0 },
+  deletedAt: Date,
 }, { timestamps: true });
+AnnouncementSchema.virtual('author', { ref: 'User', localField: 'authorId', foreignField: '_id', justOne: true });
 
 const HolidaySchema = new Schema<IHoliday>({
   tenantId: { type: Schema.Types.ObjectId, ref: 'Tenant', required: true },
@@ -743,21 +934,27 @@ const HolidaySchema = new Schema<IHoliday>({
   description: String,
   isRecurring: { type: Boolean, default: false },
   applicableDepartments: [{ type: Schema.Types.ObjectId, ref: 'Department' }],
+  applicableLocations: { type: [String], default: [] },
 }, { timestamps: true });
 
 const WorkflowSchema = new Schema<IWorkflow>({
   tenantId: { type: Schema.Types.ObjectId, ref: 'Tenant', required: true },
-  name: { type: String, required: true },
   type: { type: String, required: true },
-  entityType: { type: String, required: true },
-  entityId: { type: Schema.Types.ObjectId, required: true },
-  requesterId: { type: Schema.Types.ObjectId, ref: 'User', required: true },
-  currentStep: { type: Number, default: 0 },
-  status: { type: String, enum: WorkflowStatus, default: 'PENDING' },
-  steps: [Schema.Types.Mixed],
+  title: { type: String, required: true },
+  description: String,
+  entityType: String,
+  entityId: String,
   data: { type: Schema.Types.Mixed, default: {} },
+  initiatorId: { type: Schema.Types.ObjectId, ref: 'User', required: true },
+  status: { type: String, enum: WorkflowStatus, default: 'PENDING' },
+  currentStep: { type: Number, default: 1 },
+  totalSteps: { type: Number, default: 1 },
+  isSequential: { type: Boolean, default: true },
   completedAt: Date,
 }, { timestamps: true });
+WorkflowSchema.index({ tenantId: 1, status: 1 });
+WorkflowSchema.virtual('initiator', { ref: 'User', localField: 'initiatorId', foreignField: '_id', justOne: true });
+WorkflowSchema.virtual('approvals', { ref: 'WorkflowApproval', localField: '_id', foreignField: 'workflowId' });
 
 // ============================================================================
 // WORKFLOW APPROVAL INTERFACES & SCHEMA
@@ -765,24 +962,31 @@ const WorkflowSchema = new Schema<IWorkflow>({
 export interface IWorkflowApproval extends MongoDocument {
   tenantId: mongoose.Types.ObjectId;
   workflowId: mongoose.Types.ObjectId;
-  stepOrder: number;
+  stepNumber: number;
+  stepName?: string;
   approverId: mongoose.Types.ObjectId;
-  status: 'PENDING' | 'APPROVED' | 'REJECTED';
-  comments?: string;
-  approvedAt?: Date;
+  status: 'PENDING' | 'WAITING' | 'APPROVED' | 'REJECTED' | 'CANCELLED';
+  comment?: string;
+  decidedAt?: Date;
   createdAt: Date;
   updatedAt: Date;
+  approver?: IUser;
+  workflow?: IWorkflow;
 }
 
 const WorkflowApprovalSchema = new Schema<IWorkflowApproval>({
   tenantId: { type: Schema.Types.ObjectId, ref: 'Tenant', required: true },
   workflowId: { type: Schema.Types.ObjectId, ref: 'Workflow', required: true },
-  stepOrder: { type: Number, required: true },
+  stepNumber: { type: Number, required: true },
+  stepName: String,
   approverId: { type: Schema.Types.ObjectId, ref: 'User', required: true },
-  status: { type: String, enum: ['PENDING', 'APPROVED', 'REJECTED'], default: 'PENDING' },
-  comments: String,
-  approvedAt: Date,
+  status: { type: String, enum: ['PENDING', 'WAITING', 'APPROVED', 'REJECTED', 'CANCELLED'], default: 'PENDING' },
+  comment: String,
+  decidedAt: Date,
 }, { timestamps: true });
+WorkflowApprovalSchema.index({ workflowId: 1, stepNumber: 1 });
+WorkflowApprovalSchema.virtual('approver', { ref: 'User', localField: 'approverId', foreignField: '_id', justOne: true });
+WorkflowApprovalSchema.virtual('workflow', { ref: 'Workflow', localField: 'workflowId', foreignField: '_id', justOne: true });
 WorkflowApprovalSchema.index({ workflowId: 1, stepOrder: 1 });
 
 // ============================================================================
@@ -819,6 +1023,7 @@ const AuditLogSchema = new Schema<IAuditLog>({
   action: { type: String, required: true },
   entityType: { type: String, required: true },
   entityId: String,
+  description: String,
   oldValues: Schema.Types.Mixed,
   newValues: Schema.Types.Mixed,
   ipAddress: String,
@@ -826,6 +1031,7 @@ const AuditLogSchema = new Schema<IAuditLog>({
   metadata: Schema.Types.Mixed,
 }, { timestamps: { createdAt: true, updatedAt: false } });
 AuditLogSchema.index({ tenantId: 1, createdAt: -1 });
+AuditLogSchema.virtual('user', { ref: 'User', localField: 'userId', foreignField: '_id', justOne: true });
 
 const ImportJobSchema = new Schema<IImportJob>({
   tenantId: { type: Schema.Types.ObjectId, ref: 'Tenant', required: true },
@@ -846,27 +1052,101 @@ const ImportJobSchema = new Schema<IImportJob>({
 // ============================================================================
 // MODELS
 // ============================================================================
-export const Tenant = mongoose.models.Tenant || mongoose.model<ITenant>('Tenant', TenantSchema);
-export const Role = mongoose.models.Role || mongoose.model<IRole>('Role', RoleSchema);
-export const User = mongoose.models.User || mongoose.model<IUser>('User', UserSchema);
-export const Session = mongoose.models.Session || mongoose.model<ISession>('Session', SessionSchema);
-export const Department = mongoose.models.Department || mongoose.model<IDepartment>('Department', DepartmentSchema);
-export const Designation = mongoose.models.Designation || mongoose.model<IDesignation>('Designation', DesignationSchema);
-export const Employee = mongoose.models.Employee || mongoose.model<IEmployee>('Employee', EmployeeSchema);
-export const LeaveType = mongoose.models.LeaveType || mongoose.model<ILeaveType>('LeaveType', LeaveTypeSchema);
-export const LeaveRequest = mongoose.models.LeaveRequest || mongoose.model<ILeaveRequest>('LeaveRequest', LeaveRequestSchema);
-export const LeaveBalance = mongoose.models.LeaveBalance || mongoose.model<ILeaveBalance>('LeaveBalance', LeaveBalanceSchema);
-export const AttendanceRecord = mongoose.models.AttendanceRecord || mongoose.model<IAttendanceRecord>('AttendanceRecord', AttendanceRecordSchema);
-export const PayrollConfig = mongoose.models.PayrollConfig || mongoose.model<IPayrollConfig>('PayrollConfig', PayrollConfigSchema);
-export const SalaryRecord = mongoose.models.SalaryRecord || mongoose.model<ISalaryRecord>('SalaryRecord', SalaryRecordSchema);
-export const Payslip = mongoose.models.Payslip || mongoose.model<IPayslip>('Payslip', PayslipSchema);
-export const AssetCategory = mongoose.models.AssetCategory || mongoose.model<IAssetCategory>('AssetCategory', AssetCategorySchema);
-export const Asset = mongoose.models.Asset || mongoose.model<IAsset>('Asset', AssetSchema);
-export const DocumentModel = mongoose.models.Document || mongoose.model<IDocument>('Document', DocumentSchema);
-export const Announcement = mongoose.models.Announcement || mongoose.model<IAnnouncement>('Announcement', AnnouncementSchema);
-export const Holiday = mongoose.models.Holiday || mongoose.model<IHoliday>('Holiday', HolidaySchema);
-export const Workflow = mongoose.models.Workflow || mongoose.model<IWorkflow>('Workflow', WorkflowSchema);
-export const WorkflowApproval = mongoose.models.WorkflowApproval || mongoose.model<IWorkflowApproval>('WorkflowApproval', WorkflowApprovalSchema);
-export const Notification = mongoose.models.Notification || mongoose.model<INotification>('Notification', NotificationSchema);
-export const AuditLog = mongoose.models.AuditLog || mongoose.model<IAuditLog>('AuditLog', AuditLogSchema);
-export const ImportJob = mongoose.models.ImportJob || mongoose.model<IImportJob>('ImportJob', ImportJobSchema);
+const PerformanceReviewSchema = new Schema<IPerformanceReview>({
+  tenantId: { type: Schema.Types.ObjectId, ref: 'Tenant', required: true },
+  employeeId: { type: Schema.Types.ObjectId, ref: 'Employee', required: true },
+  reviewerId: { type: Schema.Types.ObjectId, ref: 'Employee', required: true },
+  reviewType: { type: String, enum: ['ANNUAL', 'SEMI_ANNUAL', 'QUARTERLY', 'PROBATION', 'PROJECT', 'SPECIAL'], required: true },
+  reviewPeriod: { type: String, required: true },
+  dueDate: { type: Date, required: true },
+  status: { type: String, enum: ['PENDING', 'IN_PROGRESS', 'SUBMITTED', 'ACKNOWLEDGED', 'COMPLETED', 'CANCELLED'], default: 'PENDING' },
+  goals: { type: Schema.Types.Mixed, default: [] },
+  competencies: { type: Schema.Types.Mixed, default: [] },
+  achievements: String,
+  areasOfImprovement: String,
+  managerComments: String,
+  overallRating: Number,
+  recommendations: String,
+  employeeComments: String,
+  submittedAt: Date,
+  acknowledgedAt: Date,
+  completedAt: Date,
+}, { timestamps: true });
+PerformanceReviewSchema.index({ tenantId: 1, employeeId: 1, reviewPeriod: 1 });
+PerformanceReviewSchema.virtual('employee', { ref: 'Employee', localField: 'employeeId', foreignField: '_id', justOne: true });
+PerformanceReviewSchema.virtual('reviewer', { ref: 'Employee', localField: 'reviewerId', foreignField: '_id', justOne: true });
+
+const IntegrationSchema = new Schema<IIntegration>({
+  tenantId: { type: Schema.Types.ObjectId, ref: 'Tenant', required: true },
+  type: { type: String, enum: ['SAP', 'QUICKBOOKS', 'XERO', 'SLACK', 'TEAMS', 'GOOGLE_WORKSPACE', 'AZURE_AD', 'CUSTOM_API'], required: true },
+  name: { type: String, required: true },
+  description: String,
+  credentials: { type: Schema.Types.Mixed, default: {} },
+  settings: { type: Schema.Types.Mixed, default: {} },
+  fieldMappings: { type: Schema.Types.Mixed, default: {} },
+  syncFrequency: { type: String, default: 'DAILY' },
+  status: { type: String, enum: ['PENDING', 'ACTIVE', 'ERROR', 'DISABLED'], default: 'PENDING' },
+  isActive: { type: Boolean, default: true },
+  lastSyncAt: Date,
+  lastError: String,
+}, { timestamps: true });
+IntegrationSchema.index({ tenantId: 1, type: 1 });
+IntegrationSchema.virtual('syncLogs', { ref: 'SyncLog', localField: '_id', foreignField: 'integrationId' });
+
+const SyncLogSchema = new Schema<ISyncLog>({
+  tenantId: { type: Schema.Types.ObjectId, ref: 'Tenant', required: true },
+  integrationId: { type: Schema.Types.ObjectId, ref: 'Integration', required: true },
+  direction: { type: String, enum: ['PULL', 'PUSH'], default: 'PULL' },
+  status: { type: String, enum: ['IN_PROGRESS', 'SUCCESS', 'PARTIAL', 'FAILED'], default: 'IN_PROGRESS' },
+  startedAt: { type: Date, default: Date.now },
+  completedAt: Date,
+  triggeredBy: { type: Schema.Types.ObjectId, ref: 'User' },
+  recordsProcessed: { type: Number, default: 0 },
+  recordsCreated: { type: Number, default: 0 },
+  recordsUpdated: { type: Number, default: 0 },
+  recordsFailed: { type: Number, default: 0 },
+  errorMessages: [String],
+}, { timestamps: true });
+SyncLogSchema.index({ integrationId: 1, createdAt: -1 });
+
+const PolicySchema = new Schema<IPolicy>({
+  tenantId: { type: Schema.Types.ObjectId, ref: 'Tenant', required: true },
+  title: { type: String, required: true },
+  content: { type: String, required: true },
+  category: { type: String, enum: ['HR', 'FINANCE', 'IT', 'OPERATIONS', 'COMPLIANCE', 'SAFETY', 'GENERAL'], default: 'GENERAL' },
+  version: { type: String, default: '1.0' },
+  effectiveDate: { type: Date, default: Date.now },
+  attachments: { type: Schema.Types.Mixed, default: [] },
+  createdById: { type: Schema.Types.ObjectId, ref: 'User' },
+  isActive: { type: Boolean, default: true },
+}, { timestamps: true });
+PolicySchema.index({ tenantId: 1, category: 1 });
+
+export const Tenant: Model<ITenant> = (mongoose.models.Tenant as Model<ITenant>) || mongoose.model<ITenant>('Tenant', TenantSchema);
+export const Role: Model<IRole> = (mongoose.models.Role as Model<IRole>) || mongoose.model<IRole>('Role', RoleSchema);
+export const User: Model<IUser> = (mongoose.models.User as Model<IUser>) || mongoose.model<IUser>('User', UserSchema);
+export const Session: Model<ISession> = (mongoose.models.Session as Model<ISession>) || mongoose.model<ISession>('Session', SessionSchema);
+export const Department: Model<IDepartment> = (mongoose.models.Department as Model<IDepartment>) || mongoose.model<IDepartment>('Department', DepartmentSchema);
+export const Designation: Model<IDesignation> = (mongoose.models.Designation as Model<IDesignation>) || mongoose.model<IDesignation>('Designation', DesignationSchema);
+export const Employee: Model<IEmployee> = (mongoose.models.Employee as Model<IEmployee>) || mongoose.model<IEmployee>('Employee', EmployeeSchema);
+export const LeaveType: Model<ILeaveType> = (mongoose.models.LeaveType as Model<ILeaveType>) || mongoose.model<ILeaveType>('LeaveType', LeaveTypeSchema);
+export const LeaveRequest: Model<ILeaveRequest> = (mongoose.models.LeaveRequest as Model<ILeaveRequest>) || mongoose.model<ILeaveRequest>('LeaveRequest', LeaveRequestSchema);
+export const LeaveBalance: Model<ILeaveBalance> = (mongoose.models.LeaveBalance as Model<ILeaveBalance>) || mongoose.model<ILeaveBalance>('LeaveBalance', LeaveBalanceSchema);
+export const AttendanceRecord: Model<IAttendanceRecord> = (mongoose.models.AttendanceRecord as Model<IAttendanceRecord>) || mongoose.model<IAttendanceRecord>('AttendanceRecord', AttendanceRecordSchema);
+export const PayrollConfig: Model<IPayrollConfig> = (mongoose.models.PayrollConfig as Model<IPayrollConfig>) || mongoose.model<IPayrollConfig>('PayrollConfig', PayrollConfigSchema);
+export const SalaryRecord: Model<ISalaryRecord> = (mongoose.models.SalaryRecord as Model<ISalaryRecord>) || mongoose.model<ISalaryRecord>('SalaryRecord', SalaryRecordSchema);
+export const Payslip: Model<IPayslip> = (mongoose.models.Payslip as Model<IPayslip>) || mongoose.model<IPayslip>('Payslip', PayslipSchema);
+export const AssetCategory: Model<IAssetCategory> = (mongoose.models.AssetCategory as Model<IAssetCategory>) || mongoose.model<IAssetCategory>('AssetCategory', AssetCategorySchema);
+export const Asset: Model<IAsset> = (mongoose.models.Asset as Model<IAsset>) || mongoose.model<IAsset>('Asset', AssetSchema);
+export const DocumentModel: Model<IDocument> = (mongoose.models.Document as Model<IDocument>) || mongoose.model<IDocument>('Document', DocumentSchema);
+export const Announcement: Model<IAnnouncement> = (mongoose.models.Announcement as Model<IAnnouncement>) || mongoose.model<IAnnouncement>('Announcement', AnnouncementSchema);
+export const Holiday: Model<IHoliday> = (mongoose.models.Holiday as Model<IHoliday>) || mongoose.model<IHoliday>('Holiday', HolidaySchema);
+export const Workflow: Model<IWorkflow> = (mongoose.models.Workflow as Model<IWorkflow>) || mongoose.model<IWorkflow>('Workflow', WorkflowSchema);
+export const WorkflowApproval: Model<IWorkflowApproval> = (mongoose.models.WorkflowApproval as Model<IWorkflowApproval>) || mongoose.model<IWorkflowApproval>('WorkflowApproval', WorkflowApprovalSchema);
+export const Notification: Model<INotification> = (mongoose.models.Notification as Model<INotification>) || mongoose.model<INotification>('Notification', NotificationSchema);
+export const AuditLog: Model<IAuditLog> = (mongoose.models.AuditLog as Model<IAuditLog>) || mongoose.model<IAuditLog>('AuditLog', AuditLogSchema);
+export const ImportJob: Model<IImportJob> = (mongoose.models.ImportJob as Model<IImportJob>) || mongoose.model<IImportJob>('ImportJob', ImportJobSchema);
+export const PerformanceReview: Model<IPerformanceReview> = (mongoose.models.PerformanceReview as Model<IPerformanceReview>) || mongoose.model<IPerformanceReview>('PerformanceReview', PerformanceReviewSchema);
+export const Integration: Model<IIntegration> = (mongoose.models.Integration as Model<IIntegration>) || mongoose.model<IIntegration>('Integration', IntegrationSchema);
+export const SyncLog: Model<ISyncLog> = (mongoose.models.SyncLog as Model<ISyncLog>) || mongoose.model<ISyncLog>('SyncLog', SyncLogSchema);
+export const Policy: Model<IPolicy> = (mongoose.models.Policy as Model<IPolicy>) || mongoose.model<IPolicy>('Policy', PolicySchema);

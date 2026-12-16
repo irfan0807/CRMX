@@ -3,15 +3,21 @@ import { body, query } from 'express-validator';
 import multer from 'multer';
 import path from 'path';
 import { v4 as uuidv4 } from 'uuid';
-import { prisma, paginate } from '../config/database';
+import { Types } from 'mongoose';
+import { DocumentModel, Employee, AuditLog } from '@super-crm/database';
+import { paginate } from '../config/database';
 import { validate } from '../middleware/validate';
 import { authenticate, requirePermissions, AuthRequest } from '../middleware/auth';
 import { NotFoundError, BadRequestError } from '../middleware/errorHandler';
 import { config } from '../config';
 
-const router = Router();
+const router: ReturnType<typeof Router> = Router();
 
 router.use(authenticate);
+
+function escapeRegex(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
 
 // Configure multer for file uploads
 const storage = multer.diskStorage({
@@ -69,7 +75,7 @@ router.get(
     const limit = parseInt(req.query.limit as string) || 20;
     const { category, employeeId, search, entityType, entityId } = req.query;
 
-    const where: any = {
+    const where: Record<string, any> = {
       tenantId: req.user!.tenantId,
     };
 
@@ -78,34 +84,17 @@ router.get(
     if (entityType) where.entityType = entityType;
     if (entityId) where.entityId = entityId;
     if (search) {
-      where.OR = [
-        { name: { contains: search as string, mode: 'insensitive' } },
-        { description: { contains: search as string, mode: 'insensitive' } },
-      ];
+      const pattern = new RegExp(escapeRegex(search as string), 'i');
+      where.$or = [{ name: pattern }, { description: pattern }];
     }
 
-    const result = await paginate(
-      prisma.document,
-      {
-        where,
-        orderBy: { createdAt: 'desc' },
-        include: {
-          employee: {
-            select: {
-              id: true,
-              firstName: true,
-              lastName: true,
-              employeeNumber: true,
-            },
-          },
-          uploadedBy: {
-            select: { id: true, firstName: true, lastName: true },
-          },
-        },
-      },
-      page,
-      limit,
-    );
+    const result = await paginate(DocumentModel, where, page, limit, {
+      sort: { createdAt: -1 },
+      populate: [
+        { path: 'employee', select: 'firstName lastName employeeNumber' },
+        { path: 'uploadedBy', select: 'firstName lastName' },
+      ],
+    });
 
     res.json(result);
   },
@@ -129,21 +118,13 @@ router.get('/my', async (req: AuthRequest, res) => {
   const limit = parseInt(req.query.limit as string) || 20;
   const { category } = req.query;
 
-  const where: any = {
+  const where: Record<string, any> = {
     employeeId: req.user!.employeeId,
   };
 
   if (category) where.category = category;
 
-  const result = await paginate(
-    prisma.document,
-    {
-      where,
-      orderBy: { createdAt: 'desc' },
-    },
-    page,
-    limit,
-  );
+  const result = await paginate(DocumentModel, where, page, limit, { sort: { createdAt: -1 } });
 
   res.json(result);
 });
@@ -158,27 +139,19 @@ router.get('/my', async (req: AuthRequest, res) => {
  *       - bearerAuth: []
  */
 router.get('/:id', async (req: AuthRequest, res) => {
-  const document = await prisma.document.findFirst({
-    where: {
-      id: req.params.id,
-      tenantId: req.user!.tenantId,
-    },
-    include: {
-      employee: {
-        select: { id: true, firstName: true, lastName: true },
-      },
-      uploadedBy: {
-        select: { id: true, firstName: true, lastName: true },
-      },
-    },
-  });
+  const document = await DocumentModel.findOne({
+    _id: req.params.id,
+    tenantId: req.user!.tenantId,
+  })
+    .populate({ path: 'employee', select: 'firstName lastName' })
+    .populate({ path: 'uploadedBy', select: 'firstName lastName' });
 
   if (!document) {
     throw new NotFoundError('Document not found');
   }
 
   // Check access
-  const isOwner = document.employeeId === req.user!.employeeId;
+  const isOwner = String(document.employeeId) === req.user!.employeeId;
   const hasPermission = req.user!.role.permissions.includes('documents:read');
 
   if (!isOwner && !hasPermission) {
@@ -237,9 +210,7 @@ router.post(
 
     // Verify employee if specified
     if (employeeId) {
-      const employee = await prisma.employee.findFirst({
-        where: { id: employeeId, tenantId: req.user!.tenantId },
-      });
+      const employee = await Employee.findOne({ _id: employeeId, tenantId: req.user!.tenantId });
 
       if (!employee) {
         throw new NotFoundError('Employee not found');
@@ -251,48 +222,40 @@ router.post(
       }
     }
 
-    const document = await prisma.document.create({
-      data: {
-        tenantId: req.user!.tenantId,
-        employeeId: targetEmployeeId,
-        name,
-        description,
-        category,
-        fileName: req.file.originalname,
-        fileType: req.file.mimetype,
-        fileSize: req.file.size,
-        filePath: req.file.path,
-        fileUrl: `/uploads/${req.file.filename}`,
-        entityType,
-        entityId,
-        expiryDate: expiryDate ? new Date(expiryDate) : null,
-        isConfidential: isConfidential === 'true',
-        tags: tags ? JSON.parse(tags) : [],
-        uploadedById: req.user!.id,
-        status: 'ACTIVE',
-      },
-      include: {
-        employee: {
-          select: { firstName: true, lastName: true },
-        },
-      },
+    const document = await DocumentModel.create({
+      tenantId: req.user!.tenantId,
+      employeeId: targetEmployeeId,
+      name,
+      description,
+      category,
+      fileName: req.file.originalname,
+      fileType: req.file.mimetype,
+      fileSize: req.file.size,
+      filePath: req.file.path,
+      fileUrl: `/uploads/${req.file.filename}`,
+      entityType,
+      entityId,
+      expiryDate: expiryDate ? new Date(expiryDate) : undefined,
+      isConfidential: isConfidential === 'true',
+      tags: tags ? JSON.parse(tags) : [],
+      uploadedById: req.user!.id,
+      status: 'ACTIVE',
     });
 
-    // Create audit log
-    await prisma.auditLog.create({
-      data: {
-        tenantId: req.user!.tenantId,
-        userId: req.user!.id,
-        action: 'CREATE',
-        entityType: 'document',
-        entityId: document.id,
-        newValues: { name, category, fileName: req.file.originalname },
-        ipAddress: req.ip,
-        userAgent: req.get('user-agent'),
-      },
+    await AuditLog.create({
+      tenantId: req.user!.tenantId,
+      userId: req.user!.id,
+      action: 'CREATE',
+      entityType: 'document',
+      entityId: String(document._id),
+      newValues: { name, category, fileName: req.file.originalname },
+      ipAddress: req.ip,
+      userAgent: req.get('user-agent'),
     });
 
-    res.status(201).json(document);
+    const created = await DocumentModel.findById(document._id).populate({ path: 'employee', select: 'firstName lastName' });
+
+    res.status(201).json(created);
   },
 );
 
@@ -324,11 +287,9 @@ router.put(
     ]),
   ]),
   async (req: AuthRequest, res) => {
-    const document = await prisma.document.findFirst({
-      where: {
-        id: req.params.id,
-        tenantId: req.user!.tenantId,
-      },
+    const document = await DocumentModel.findOne({
+      _id: req.params.id,
+      tenantId: req.user!.tenantId,
     });
 
     if (!document) {
@@ -336,7 +297,7 @@ router.put(
     }
 
     // Check access
-    const isOwner = document.employeeId === req.user!.employeeId;
+    const isOwner = String(document.employeeId) === req.user!.employeeId;
     const hasPermission = req.user!.role.permissions.includes('documents:manage');
 
     if (!isOwner && !hasPermission) {
@@ -345,9 +306,9 @@ router.put(
 
     const { name, description, category, expiryDate, isConfidential, tags, status } = req.body;
 
-    const updated = await prisma.document.update({
-      where: { id: req.params.id },
-      data: {
+    const updated = await DocumentModel.findByIdAndUpdate(
+      req.params.id,
+      {
         name,
         description,
         category,
@@ -355,9 +316,9 @@ router.put(
         isConfidential,
         tags,
         status,
-        updatedAt: new Date(),
       },
-    });
+      { new: true, runValidators: true },
+    );
 
     res.json(updated);
   },
@@ -373,11 +334,9 @@ router.put(
  *       - bearerAuth: []
  */
 router.delete('/:id', async (req: AuthRequest, res) => {
-  const document = await prisma.document.findFirst({
-    where: {
-      id: req.params.id,
-      tenantId: req.user!.tenantId,
-    },
+  const document = await DocumentModel.findOne({
+    _id: req.params.id,
+    tenantId: req.user!.tenantId,
   });
 
   if (!document) {
@@ -385,7 +344,7 @@ router.delete('/:id', async (req: AuthRequest, res) => {
   }
 
   // Check access
-  const isOwner = document.employeeId === req.user!.employeeId;
+  const isOwner = String(document.employeeId) === req.user!.employeeId;
   const hasPermission = req.user!.role.permissions.includes('documents:manage');
 
   if (!isOwner && !hasPermission) {
@@ -393,26 +352,17 @@ router.delete('/:id', async (req: AuthRequest, res) => {
   }
 
   // Soft delete
-  await prisma.document.update({
-    where: { id: req.params.id },
-    data: {
-      status: 'DELETED',
-      deletedAt: new Date(),
-    },
-  });
+  await DocumentModel.updateOne({ _id: req.params.id }, { status: 'DELETED', deletedAt: new Date() });
 
-  // Create audit log
-  await prisma.auditLog.create({
-    data: {
-      tenantId: req.user!.tenantId,
-      userId: req.user!.id,
-      action: 'DELETE',
-      entityType: 'document',
-      entityId: document.id,
-      oldValues: { name: document.name, category: document.category },
-      ipAddress: req.ip,
-      userAgent: req.get('user-agent'),
-    },
+  await AuditLog.create({
+    tenantId: req.user!.tenantId,
+    userId: req.user!.id,
+    action: 'DELETE',
+    entityType: 'document',
+    entityId: String(document._id),
+    oldValues: { name: document.name, category: document.category },
+    ipAddress: req.ip,
+    userAgent: req.get('user-agent'),
   });
 
   res.json({ message: 'Document deleted successfully' });
@@ -457,22 +407,20 @@ router.post(
 
     const documents = await Promise.all(
       files.map((file) =>
-        prisma.document.create({
-          data: {
-            tenantId: req.user!.tenantId,
-            employeeId: targetEmployeeId,
-            name: path.parse(file.originalname).name,
-            category,
-            fileName: file.originalname,
-            fileType: file.mimetype,
-            fileSize: file.size,
-            filePath: file.path,
-            fileUrl: `/uploads/${file.filename}`,
-            entityType,
-            entityId,
-            uploadedById: req.user!.id,
-            status: 'ACTIVE',
-          },
+        DocumentModel.create({
+          tenantId: req.user!.tenantId,
+          employeeId: targetEmployeeId,
+          name: path.parse(file.originalname).name,
+          category,
+          fileName: file.originalname,
+          fileType: file.mimetype,
+          fileSize: file.size,
+          filePath: file.path,
+          fileUrl: `/uploads/${file.filename}`,
+          entityType,
+          entityId,
+          uploadedById: req.user!.id,
+          status: 'ACTIVE',
         }),
       ),
     );
@@ -496,27 +444,16 @@ router.get('/reports/expiring', requirePermissions('documents:read'), async (req
   const expiryDate = new Date();
   expiryDate.setDate(expiryDate.getDate() + days);
 
-  const documents = await prisma.document.findMany({
-    where: {
-      tenantId: req.user!.tenantId,
-      status: 'ACTIVE',
-      expiryDate: {
-        lte: expiryDate,
-        gte: new Date(),
-      },
+  const documents = await DocumentModel.find({
+    tenantId: req.user!.tenantId,
+    status: 'ACTIVE',
+    expiryDate: {
+      $lte: expiryDate,
+      $gte: new Date(),
     },
-    include: {
-      employee: {
-        select: {
-          id: true,
-          firstName: true,
-          lastName: true,
-          email: true,
-        },
-      },
-    },
-    orderBy: { expiryDate: 'asc' },
-  });
+  })
+    .populate({ path: 'employee', select: 'firstName lastName email' })
+    .sort({ expiryDate: 1 });
 
   res.json(documents);
 });
@@ -531,46 +468,30 @@ router.get('/reports/expiring', requirePermissions('documents:read'), async (req
  *       - bearerAuth: []
  */
 router.get('/reports/stats', requirePermissions('documents:read'), async (req: AuthRequest, res) => {
-  const totalDocuments = await prisma.document.count({
-    where: {
-      tenantId: req.user!.tenantId,
-      status: 'ACTIVE',
-    },
-  });
+  const tenantId = new Types.ObjectId(req.user!.tenantId);
+  const active = { tenantId, status: 'ACTIVE' };
 
-  const byCategory = await prisma.document.groupBy({
-    by: ['category'],
-    where: {
-      tenantId: req.user!.tenantId,
-      status: 'ACTIVE',
-    },
-    _count: true,
-  });
+  const totalDocuments = await DocumentModel.countDocuments(active);
 
-  const totalSize = await prisma.document.aggregate({
-    where: {
-      tenantId: req.user!.tenantId,
-      status: 'ACTIVE',
-    },
-    _sum: {
-      fileSize: true,
-    },
-  });
+  const byCategoryRows = await DocumentModel.aggregate([
+    { $match: active },
+    { $group: { _id: '$category', count: { $sum: 1 } } },
+  ]);
 
-  const recentUploads = await prisma.document.count({
-    where: {
-      tenantId: req.user!.tenantId,
-      status: 'ACTIVE',
-      createdAt: {
-        gte: new Date(Date.now() - 7 * 24 * 60 * 60 * 1000),
-      },
-    },
+  const [totalSize] = await DocumentModel.aggregate([
+    { $match: active },
+    { $group: { _id: null, fileSize: { $sum: '$fileSize' } } },
+  ]);
+
+  const recentUploads = await DocumentModel.countDocuments({
+    ...active,
+    createdAt: { $gte: new Date(Date.now() - 7 * 24 * 60 * 60 * 1000) },
   });
 
   res.json({
     totalDocuments,
-    byCategory,
-    totalStorageUsed: totalSize._sum.fileSize,
+    byCategory: byCategoryRows.map((r) => ({ category: r._id, _count: r.count })),
+    totalStorageUsed: totalSize?.fileSize ?? 0,
     recentUploads,
   });
 });

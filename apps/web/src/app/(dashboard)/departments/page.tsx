@@ -164,7 +164,7 @@ export default function DepartmentsPage() {
   const filteredDepartments = search ? filterDepartments(departments) : departmentTree;
 
   // Render department row
-  const renderDepartmentRow = (dept: Department, level: number = 0) => {
+  const renderDepartmentRow = (dept: Department, level: number = 0): React.ReactNode => {
     const hasChildren = dept.children && dept.children.length > 0;
     const isExpanded = expandedDepts.has(dept.id);
 

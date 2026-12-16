@@ -1,14 +1,19 @@
 import { Router } from 'express';
 import { body, query } from 'express-validator';
-import { prisma, paginate } from '../config/database';
+import { Types } from 'mongoose';
+import { AssetCategory, Asset, Employee, User, Notification, AuditLog } from '@super-crm/database';
+import { paginate } from '../config/database';
 import { validate } from '../middleware/validate';
 import { authenticate, requirePermissions, AuthRequest } from '../middleware/auth';
 import { NotFoundError, BadRequestError } from '../middleware/errorHandler';
-import { Decimal } from '@prisma/client/runtime/library';
 
-const router = Router();
+const router: ReturnType<typeof Router> = Router();
 
 router.use(authenticate);
+
+function escapeRegex(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
 
 // ============ Asset Categories ============
 
@@ -22,18 +27,24 @@ router.use(authenticate);
  *       - bearerAuth: []
  */
 router.get('/categories', async (req: AuthRequest, res) => {
-  const categories = await prisma.assetCategory.findMany({
-    where: {
-      tenantId: req.user!.tenantId,
-      isActive: true,
-    },
-    orderBy: { name: 'asc' },
-    include: {
-      _count: { select: { assets: true } },
-    },
-  });
+  const tenantId = new Types.ObjectId(req.user!.tenantId);
 
-  res.json(categories);
+  const categories = await AssetCategory.find({ tenantId, isActive: true })
+    .sort({ name: 1 })
+    .lean();
+
+  const counts = await Asset.aggregate([
+    { $match: { tenantId } },
+    { $group: { _id: '$categoryId', count: { $sum: 1 } } },
+  ]);
+  const countById = new Map(counts.map((c) => [String(c._id), c.count]));
+
+  res.json(
+    categories.map((c) => ({
+      ...c,
+      _count: { assets: countById.get(String(c._id)) ?? 0 },
+    })),
+  );
 });
 
 /**
@@ -55,25 +66,21 @@ router.post(
   async (req: AuthRequest, res) => {
     const { name, code, description, depreciationRate, usefulLife, icon } = req.body;
 
-    const existing = await prisma.assetCategory.findFirst({
-      where: { code, tenantId: req.user!.tenantId },
-    });
+    const existing = await AssetCategory.findOne({ code, tenantId: req.user!.tenantId });
 
     if (existing) {
       throw new BadRequestError('Asset category code already exists');
     }
 
-    const category = await prisma.assetCategory.create({
-      data: {
-        tenantId: req.user!.tenantId,
-        name,
-        code,
-        description,
-        depreciationRate: depreciationRate ? new Decimal(depreciationRate) : null,
-        usefulLife,
-        icon,
-        isActive: true,
-      },
+    const category = await AssetCategory.create({
+      tenantId: req.user!.tenantId,
+      name,
+      code,
+      description,
+      depreciationRate: depreciationRate ? Number(depreciationRate) : undefined,
+      usefulLife,
+      icon,
+      isActive: true,
     });
 
     res.status(201).json(category);
@@ -103,7 +110,7 @@ router.get(
     const limit = parseInt(req.query.limit as string) || 20;
     const { categoryId, status, assignedTo, locationId, search } = req.query;
 
-    const where: any = {
+    const where: Record<string, any> = {
       tenantId: req.user!.tenantId,
     };
 
@@ -112,35 +119,21 @@ router.get(
     if (assignedTo) where.assignedToId = assignedTo;
     if (locationId) where.locationId = locationId;
     if (search) {
-      where.OR = [
-        { name: { contains: search as string, mode: 'insensitive' } },
-        { assetTag: { contains: search as string, mode: 'insensitive' } },
-        { serialNumber: { contains: search as string, mode: 'insensitive' } },
-      ];
+      const pattern = new RegExp(escapeRegex(search as string), 'i');
+      where.$or = [{ name: pattern }, { assetTag: pattern }, { serialNumber: pattern }];
     }
 
-    const result = await paginate(
-      prisma.asset,
-      {
-        where,
-        orderBy: { createdAt: 'desc' },
-        include: {
-          category: { select: { id: true, name: true, icon: true } },
-          assignedTo: {
-            select: {
-              id: true,
-              firstName: true,
-              lastName: true,
-              avatar: true,
-              department: { select: { name: true } },
-            },
-          },
-          location: { select: { id: true, name: true } },
+    const result = await paginate(Asset, where, page, limit, {
+      sort: { createdAt: -1 },
+      populate: [
+        { path: 'category', select: 'name icon' },
+        {
+          path: 'assignedTo',
+          select: 'firstName lastName avatar departmentId',
+          populate: { path: 'department', select: 'name' },
         },
-      },
-      page,
-      limit,
-    );
+      ],
+    });
 
     res.json(result);
   },
@@ -160,16 +153,12 @@ router.get('/my', async (req: AuthRequest, res) => {
     throw new BadRequestError('No employee profile linked');
   }
 
-  const assets = await prisma.asset.findMany({
-    where: {
-      assignedToId: req.user!.employeeId,
-      status: { in: ['ASSIGNED', 'IN_USE'] },
-    },
-    include: {
-      category: { select: { name: true, icon: true } },
-    },
-    orderBy: { assignedAt: 'desc' },
-  });
+  const assets = await Asset.find({
+    assignedToId: req.user!.employeeId,
+    status: { $in: ['ASSIGNED', 'IN_USE'] },
+  })
+    .populate({ path: 'category', select: 'name icon' })
+    .sort({ assignedAt: -1 });
 
   res.json(assets);
 });
@@ -184,26 +173,16 @@ router.get('/my', async (req: AuthRequest, res) => {
  *       - bearerAuth: []
  */
 router.get('/:id', requirePermissions('assets:read'), async (req: AuthRequest, res) => {
-  const asset = await prisma.asset.findFirst({
-    where: {
-      id: req.params.id,
-      tenantId: req.user!.tenantId,
-    },
-    include: {
-      category: true,
-      assignedTo: {
-        select: {
-          id: true,
-          firstName: true,
-          lastName: true,
-          email: true,
-          employeeNumber: true,
-          department: { select: { name: true } },
-        },
-      },
-      location: true,
-    },
-  });
+  const asset = await Asset.findOne({
+    _id: req.params.id,
+    tenantId: req.user!.tenantId,
+  })
+    .populate('category')
+    .populate({
+      path: 'assignedTo',
+      select: 'firstName lastName email employeeNumber departmentId',
+      populate: { path: 'department', select: 'name' },
+    });
 
   if (!asset) {
     throw new NotFoundError('Asset not found');
@@ -245,53 +224,44 @@ router.post(
       specifications,
     } = req.body;
 
-    // Check asset tag uniqueness
-    const existing = await prisma.asset.findFirst({
-      where: { assetTag, tenantId: req.user!.tenantId },
-    });
+    const existing = await Asset.findOne({ assetTag, tenantId: req.user!.tenantId });
 
     if (existing) {
       throw new BadRequestError('Asset tag already exists');
     }
 
-    const asset = await prisma.asset.create({
-      data: {
-        tenantId: req.user!.tenantId,
-        name,
-        assetTag,
-        categoryId,
-        serialNumber,
-        manufacturer,
-        model,
-        description,
-        purchaseDate: purchaseDate ? new Date(purchaseDate) : null,
-        purchasePrice: purchasePrice ? new Decimal(purchasePrice) : null,
-        currentValue: purchasePrice ? new Decimal(purchasePrice) : null,
-        warrantyExpiry: warrantyExpiry ? new Date(warrantyExpiry) : null,
-        locationId,
-        specifications: specifications || {},
-        status: 'AVAILABLE',
-      },
-      include: {
-        category: { select: { name: true } },
-      },
+    const asset = await Asset.create({
+      tenantId: req.user!.tenantId,
+      name,
+      assetTag,
+      categoryId,
+      serialNumber,
+      manufacturer,
+      modelNumber: model,
+      description,
+      purchaseDate: purchaseDate ? new Date(purchaseDate) : undefined,
+      purchasePrice: purchasePrice ? Number(purchasePrice) : undefined,
+      currentValue: purchasePrice ? Number(purchasePrice) : undefined,
+      warrantyExpiry: warrantyExpiry ? new Date(warrantyExpiry) : undefined,
+      locationId,
+      specifications: specifications || {},
+      status: 'AVAILABLE',
     });
 
-    // Create audit log
-    await prisma.auditLog.create({
-      data: {
-        tenantId: req.user!.tenantId,
-        userId: req.user!.id,
-        action: 'CREATE',
-        entityType: 'asset',
-        entityId: asset.id,
-        newValues: { name, assetTag, categoryId },
-        ipAddress: req.ip,
-        userAgent: req.get('user-agent'),
-      },
+    await AuditLog.create({
+      tenantId: req.user!.tenantId,
+      userId: req.user!.id,
+      action: 'CREATE',
+      entityType: 'asset',
+      entityId: String(asset._id),
+      newValues: { name, assetTag, categoryId },
+      ipAddress: req.ip,
+      userAgent: req.get('user-agent'),
     });
 
-    res.status(201).json(asset);
+    const created = await Asset.findById(asset._id).populate({ path: 'category', select: 'name' });
+
+    res.status(201).json(created);
   },
 );
 
@@ -308,11 +278,9 @@ router.put(
   '/:id',
   requirePermissions('assets:manage'),
   async (req: AuthRequest, res) => {
-    const asset = await prisma.asset.findFirst({
-      where: {
-        id: req.params.id,
-        tenantId: req.user!.tenantId,
-      },
+    const asset = await Asset.findOne({
+      _id: req.params.id,
+      tenantId: req.user!.tenantId,
     });
 
     if (!asset) {
@@ -341,45 +309,38 @@ router.put(
       locationId: asset.locationId,
     };
 
-    const updated = await prisma.asset.update({
-      where: { id: req.params.id },
-      data: {
+    const updated = await Asset.findByIdAndUpdate(
+      req.params.id,
+      {
         name,
         serialNumber,
         manufacturer,
-        model,
+        modelNumber: model,
         description,
         purchaseDate: purchaseDate ? new Date(purchaseDate) : undefined,
-        purchasePrice: purchasePrice ? new Decimal(purchasePrice) : undefined,
-        currentValue: currentValue ? new Decimal(currentValue) : undefined,
+        purchasePrice: purchasePrice ? Number(purchasePrice) : undefined,
+        currentValue: currentValue ? Number(currentValue) : undefined,
         warrantyExpiry: warrantyExpiry ? new Date(warrantyExpiry) : undefined,
         locationId,
         specifications,
         status,
         condition,
-        updatedAt: new Date(),
       },
-      include: {
-        category: { select: { name: true } },
-        assignedTo: {
-          select: { firstName: true, lastName: true },
-        },
-      },
-    });
+      { new: true, runValidators: true },
+    )
+      .populate({ path: 'category', select: 'name' })
+      .populate({ path: 'assignedTo', select: 'firstName lastName' });
 
-    // Create audit log
-    await prisma.auditLog.create({
-      data: {
-        tenantId: req.user!.tenantId,
-        userId: req.user!.id,
-        action: 'UPDATE',
-        entityType: 'asset',
-        entityId: asset.id,
-        oldValues,
-        newValues: { name, status, locationId },
-        ipAddress: req.ip,
-        userAgent: req.get('user-agent'),
-      },
+    await AuditLog.create({
+      tenantId: req.user!.tenantId,
+      userId: req.user!.id,
+      action: 'UPDATE',
+      entityType: 'asset',
+      entityId: String(asset._id),
+      oldValues,
+      newValues: { name, status, locationId },
+      ipAddress: req.ip,
+      userAgent: req.get('user-agent'),
     });
 
     res.json(updated);
@@ -402,11 +363,9 @@ router.post(
     body('employeeId').notEmpty(),
   ]),
   async (req: AuthRequest, res) => {
-    const asset = await prisma.asset.findFirst({
-      where: {
-        id: req.params.id,
-        tenantId: req.user!.tenantId,
-      },
+    const asset = await Asset.findOne({
+      _id: req.params.id,
+      tenantId: req.user!.tenantId,
     });
 
     if (!asset) {
@@ -419,23 +378,20 @@ router.post(
 
     const { employeeId, notes } = req.body;
 
-    // Verify employee
-    const employee = await prisma.employee.findFirst({
-      where: { id: employeeId, tenantId: req.user!.tenantId },
-    });
+    const employee = await Employee.findOne({ _id: employeeId, tenantId: req.user!.tenantId });
 
     if (!employee) {
       throw new NotFoundError('Employee not found');
     }
 
-    const updated = await prisma.asset.update({
-      where: { id: req.params.id },
-      data: {
+    const updated = await Asset.findByIdAndUpdate(
+      req.params.id,
+      {
         assignedToId: employeeId,
         assignedAt: new Date(),
         status: 'ASSIGNED',
-        assignmentHistory: {
-          push: {
+        $push: {
+          assignmentHistory: {
             employeeId,
             employeeName: `${employee.firstName} ${employee.lastName}`,
             assignedAt: new Date().toISOString(),
@@ -444,28 +400,22 @@ router.post(
           },
         },
       },
-      include: {
-        assignedTo: {
-          select: { firstName: true, lastName: true, email: true },
-        },
-      },
-    });
+      { new: true },
+    ).populate({ path: 'assignedTo', select: 'firstName lastName email' });
 
     // Notify employee
-    const user = await prisma.user.findFirst({
-      where: { employeeId },
-    });
+    const user = await User.findOne({ employeeId });
 
     if (user) {
-      await prisma.notification.create({
+      await Notification.create({
+        tenantId: req.user!.tenantId,
+        userId: user._id,
+        type: 'ASSET_ASSIGNED',
+        title: 'Asset Assigned',
+        message: `You have been assigned: ${asset.name} (${asset.assetTag})`,
         data: {
-          tenantId: req.user!.tenantId,
-          userId: user.id,
-          type: 'ASSET_ASSIGNED',
-          title: 'Asset Assigned',
-          message: `You have been assigned: ${asset.name} (${asset.assetTag})`,
           entityType: 'asset',
-          entityId: asset.id,
+          entityId: asset._id,
           channels: ['in_app', 'email'],
         },
       });
@@ -489,14 +439,9 @@ router.post(
   requirePermissions('assets:manage'),
   validate([body('reason').optional()]),
   async (req: AuthRequest, res) => {
-    const asset = await prisma.asset.findFirst({
-      where: {
-        id: req.params.id,
-        tenantId: req.user!.tenantId,
-      },
-      include: {
-        assignedTo: true,
-      },
+    const asset = await Asset.findOne({
+      _id: req.params.id,
+      tenantId: req.user!.tenantId,
     });
 
     if (!asset) {
@@ -507,7 +452,7 @@ router.post(
       throw new BadRequestError('Asset is not assigned');
     }
 
-    const history = (asset.assignmentHistory as any[]) || [];
+    const history = [...(asset.assignmentHistory ?? [])];
     const lastAssignment = history[history.length - 1];
     if (lastAssignment) {
       lastAssignment.returnedAt = new Date().toISOString();
@@ -515,15 +460,16 @@ router.post(
       lastAssignment.returnReason = req.body.reason;
     }
 
-    const updated = await prisma.asset.update({
-      where: { id: req.params.id },
-      data: {
+    const updated = await Asset.findByIdAndUpdate(
+      req.params.id,
+      {
         assignedToId: null,
         assignedAt: null,
         status: 'AVAILABLE',
         assignmentHistory: history,
       },
-    });
+      { new: true },
+    );
 
     res.json(updated);
   },
@@ -546,11 +492,9 @@ router.post(
     body('description').notEmpty(),
   ]),
   async (req: AuthRequest, res) => {
-    const asset = await prisma.asset.findFirst({
-      where: {
-        id: req.params.id,
-        tenantId: req.user!.tenantId,
-      },
+    const asset = await Asset.findOne({
+      _id: req.params.id,
+      tenantId: req.user!.tenantId,
     });
 
     if (!asset) {
@@ -559,27 +503,27 @@ router.post(
 
     const { type, description, cost, vendor, scheduledDate, completedDate, notes } = req.body;
 
-    const history = (asset.maintenanceHistory as any[]) || [];
-    history.push({
-      type,
-      description,
-      cost: cost ? parseFloat(cost) : null,
-      vendor,
-      scheduledDate,
-      completedDate,
-      notes,
-      recordedBy: req.user!.id,
-      recordedAt: new Date().toISOString(),
-    });
-
-    const updated = await prisma.asset.update({
-      where: { id: req.params.id },
-      data: {
-        maintenanceHistory: history,
+    const updated = await Asset.findByIdAndUpdate(
+      req.params.id,
+      {
+        $push: {
+          maintenanceHistory: {
+            type,
+            description,
+            cost: cost ? parseFloat(cost) : null,
+            vendor,
+            scheduledDate,
+            completedDate,
+            notes,
+            recordedBy: req.user!.id,
+            recordedAt: new Date().toISOString(),
+          },
+        },
         lastMaintenanceDate: completedDate ? new Date(completedDate) : new Date(),
         status: completedDate ? asset.status : 'MAINTENANCE',
       },
-    });
+      { new: true },
+    );
 
     res.json(updated);
   },
@@ -599,11 +543,9 @@ router.post(
   requirePermissions('assets:manage'),
   validate([body('reason').notEmpty()]),
   async (req: AuthRequest, res) => {
-    const asset = await prisma.asset.findFirst({
-      where: {
-        id: req.params.id,
-        tenantId: req.user!.tenantId,
-      },
+    const asset = await Asset.findOne({
+      _id: req.params.id,
+      tenantId: req.user!.tenantId,
     });
 
     if (!asset) {
@@ -614,14 +556,15 @@ router.post(
       throw new BadRequestError('Asset must be unassigned before retiring');
     }
 
-    const updated = await prisma.asset.update({
-      where: { id: req.params.id },
-      data: {
+    const updated = await Asset.findByIdAndUpdate(
+      req.params.id,
+      {
         status: 'RETIRED',
         retiredAt: new Date(),
         retiredReason: req.body.reason,
       },
-    });
+      { new: true },
+    );
 
     res.json(updated);
   },
@@ -629,7 +572,7 @@ router.post(
 
 /**
  * @swagger
- * /assets/stats:
+ * /assets/reports/stats:
  *   get:
  *     tags: [Assets]
  *     summary: Get asset statistics
@@ -637,39 +580,44 @@ router.post(
  *       - bearerAuth: []
  */
 router.get('/reports/stats', requirePermissions('assets:read'), async (req: AuthRequest, res) => {
-  const totalAssets = await prisma.asset.count({
-    where: { tenantId: req.user!.tenantId },
-  });
+  const tenantId = new Types.ObjectId(req.user!.tenantId);
+  const now = new Date();
 
-  const byStatus = await prisma.asset.groupBy({
-    by: ['status'],
-    where: { tenantId: req.user!.tenantId },
-    _count: true,
-  });
+  const totalAssets = await Asset.countDocuments({ tenantId });
 
-  const byCategory = await prisma.asset.groupBy({
-    by: ['categoryId'],
-    where: { tenantId: req.user!.tenantId },
-    _count: true,
-    _sum: { currentValue: true },
-  });
+  const byStatus = await Asset.aggregate([
+    { $match: { tenantId } },
+    { $group: { _id: '$status', count: { $sum: 1 } } },
+  ]);
 
-  const totalValue = await prisma.asset.aggregate({
-    where: {
-      tenantId: req.user!.tenantId,
-      status: { not: 'RETIRED' },
-    },
-    _sum: { currentValue: true, purchasePrice: true },
-  });
-
-  const warrantyExpiring = await prisma.asset.count({
-    where: {
-      tenantId: req.user!.tenantId,
-      status: { not: 'RETIRED' },
-      warrantyExpiry: {
-        lte: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000),
-        gte: new Date(),
+  const byCategory = await Asset.aggregate([
+    { $match: { tenantId } },
+    {
+      $group: {
+        _id: '$categoryId',
+        count: { $sum: 1 },
+        totalCurrentValue: { $sum: '$currentValue' },
       },
+    },
+  ]);
+
+  const [totals] = await Asset.aggregate([
+    { $match: { tenantId, status: { $ne: 'RETIRED' } } },
+    {
+      $group: {
+        _id: null,
+        currentValue: { $sum: '$currentValue' },
+        purchasePrice: { $sum: '$purchasePrice' },
+      },
+    },
+  ]);
+
+  const warrantyExpiring = await Asset.countDocuments({
+    tenantId,
+    status: { $ne: 'RETIRED' },
+    warrantyExpiry: {
+      $lte: new Date(now.getTime() + 30 * 24 * 60 * 60 * 1000),
+      $gte: now,
     },
   });
 
@@ -677,7 +625,10 @@ router.get('/reports/stats', requirePermissions('assets:read'), async (req: Auth
     totalAssets,
     byStatus,
     byCategory,
-    totalValue: totalValue._sum,
+    totalValue: {
+      currentValue: totals?.currentValue ?? 0,
+      purchasePrice: totals?.purchasePrice ?? 0,
+    },
     warrantyExpiring,
   });
 });

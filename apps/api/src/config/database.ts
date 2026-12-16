@@ -26,7 +26,6 @@ import {
   ImportJob,
 } from '@super-crm/database';
 
-const MONGODB_URI = process.env.MONGODB_URI || 'mongodb+srv://irfan:123456seven@cluster0.fvab2fw.mongodb.net/?appName=Cluster0';
 
 let isConnected = false;
 
@@ -36,7 +35,11 @@ export async function connectDB(): Promise<typeof mongoose> {
   }
 
   try {
-    const db = await mongoose.connect(MONGODB_URI);
+    const uri = process.env.MONGODB_URI;
+    if (!uri) {
+      throw new Error('Missing required environment variable: MONGODB_URI');
+    }
+    const db = await mongoose.connect(uri);
     isConnected = true;
     console.log('✅ MongoDB connected successfully');
     return db;
@@ -106,15 +109,21 @@ export const db = {
   importJob: ImportJob,
 };
 
-// Pagination helper
+// Pagination helper (Mongoose)
+export interface PaginateOptions {
+  sort?: Record<string, 1 | -1>;
+  populate?: mongoose.PopulateOptions | string | Array<mongoose.PopulateOptions | string>;
+  select?: string;
+}
+
 export async function paginate<T>(
   model: mongoose.Model<T>,
   filter: mongoose.FilterQuery<T> = {},
   page: number = 1,
   limit: number = 20,
-  sort: Record<string, 1 | -1> = { createdAt: -1 },
+  options: PaginateOptions = {},
 ): Promise<{
-  data: T[];
+  data: any[];
   meta: {
     total: number;
     page: number;
@@ -125,9 +134,12 @@ export async function paginate<T>(
   };
 }> {
   const skip = (page - 1) * limit;
+  let query = model.find(filter).sort(options.sort ?? { createdAt: -1 }).skip(skip).limit(limit);
+  if (options.select) query = query.select(options.select);
+  if (options.populate) query = query.populate(options.populate as any);
 
   const [data, total] = await Promise.all([
-    model.find(filter).sort(sort).skip(skip).limit(limit).exec(),
+    query.exec(),
     model.countDocuments(filter),
   ]);
 
@@ -148,5 +160,3 @@ export async function paginate<T>(
 
 export { mongoose };
 
-// Backward compatibility alias - routes should migrate to use `db` instead
-export const prisma = db;

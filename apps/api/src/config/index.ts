@@ -1,46 +1,65 @@
+/**
+ * Reads a required environment variable. Secrets and connection strings have
+ * no fallback values in source: the app fails fast at startup if they are unset.
+ * Copy .env.example to .env and fill in real values for local development.
+ */
+function requireEnv(name: string): string {
+  const value = process.env[name];
+  if (!value) {
+    throw new Error(`Missing required environment variable: ${name}`);
+  }
+  return value;
+}
+
 export const config = {
   // Server
   port: parseInt(process.env.PORT || '4000', 10),
   nodeEnv: process.env.NODE_ENV || 'development',
-  
+
   // CORS
   corsOrigins: (process.env.CORS_ORIGINS || 'http://localhost:3000').split(','),
-  
+
   // Database
-  databaseUrl: process.env.DATABASE_URL || 'postgresql://supercrm:supercrm_secret@localhost:5432/supercrm',
-  
+  mongodbUri: requireEnv('MONGODB_URI'),
+
   // Redis
   redis: {
     host: process.env.REDIS_HOST || 'localhost',
     port: parseInt(process.env.REDIS_PORT || '6379', 10),
-    password: process.env.REDIS_PASSWORD || 'redis_secret',
+    password: process.env.REDIS_PASSWORD,
     url: process.env.REDIS_URL,
   },
-  
+
   // JWT
   jwt: {
-    secret: process.env.JWT_SECRET || 'super-secret-jwt-key-change-in-production',
+    secret: requireEnv('JWT_SECRET'),
     expiresIn: process.env.JWT_EXPIRES_IN || '7d',
     refreshExpiresIn: process.env.JWT_REFRESH_EXPIRES_IN || '30d',
   },
-  
+
   // S3 / MinIO
   s3: {
     endpoint: process.env.S3_ENDPOINT || 'http://localhost:9000',
-    accessKey: process.env.S3_ACCESS_KEY || 'supercrm',
-    secretKey: process.env.S3_SECRET_KEY || 'minio_secret_key',
+    accessKey: process.env.S3_ACCESS_KEY,
+    secretKey: process.env.S3_SECRET_KEY,
     bucket: process.env.S3_BUCKET || 'supercrm-files',
     region: process.env.S3_REGION || 'us-east-1',
   },
   
   // Email
-  email: {
+  smtp: {
     host: process.env.SMTP_HOST || 'smtp.example.com',
     port: parseInt(process.env.SMTP_PORT || '587', 10),
     user: process.env.SMTP_USER,
     password: process.env.SMTP_PASSWORD,
     from: process.env.SMTP_FROM || 'noreply@supercrm.com',
   },
+
+  // Public URL of the web app (used in emailed links)
+  appUrl: process.env.APP_URL || 'http://localhost:3000',
+
+  // Local directory for uploaded files
+  uploadDir: process.env.UPLOAD_DIR || 'uploads',
   
   // AI Service
   ai: {
@@ -60,12 +79,12 @@ export const config = {
   // Security
   security: {
     bcryptRounds: parseInt(process.env.BCRYPT_ROUNDS || '12', 10),
-    encryptionKey: process.env.ENCRYPTION_KEY || '32-character-encryption-key-here',
+    encryptionKey: requireEnv('ENCRYPTION_KEY'),
   },
-  
+
   // RabbitMQ
   rabbitmq: {
-    url: process.env.RABBITMQ_URL || 'amqp://supercrm:rabbitmq_secret@localhost:5672',
+    url: process.env.RABBITMQ_URL,
   },
   
   // Elasticsearch

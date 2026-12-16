@@ -44,7 +44,7 @@ export default function AttendancePage() {
   // Fetch today's attendance
   const { data: todayData, isLoading } = useQuery({
     queryKey: ['attendance', 'today', selectedDate],
-    queryFn: () => attendanceApi.getRecords({ date: selectedDate }),
+    queryFn: () => attendanceApi.getAll({ date: selectedDate }),
   });
 
   const records = todayData?.data?.data || [];

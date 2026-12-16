@@ -54,7 +54,7 @@ Super CRM is a production-grade, enterprise SaaS platform for end-to-end company
 │  ┌─────────────────────────────────▼───────────────────────────────────┐   │
 │  │                         DATA LAYER                                   │   │
 │  │  ┌──────────────┐  ┌──────────────┐  ┌──────────────┐              │   │
-│  │  │  PostgreSQL  │  │    Redis     │  │  S3/MinIO    │              │   │
+│  │  │   MongoDB    │  │    Redis     │  │  S3/MinIO    │              │   │
 │  │  │ (Primary DB) │  │   (Cache)    │  │(File Storage)│              │   │
 │  │  └──────────────┘  └──────────────┘  └──────────────┘              │   │
 │  │  ┌──────────────┐  ┌──────────────┐                                │   │
@@ -73,7 +73,7 @@ Super CRM is a production-grade, enterprise SaaS platform for end-to-end company
 | Frontend | Next.js 14, React 18, TypeScript, Tailwind CSS, shadcn/ui |
 | Backend | NestJS, TypeScript, TypeORM, Bull (queues) |
 | AI/ML | Python 3.11, FastAPI, scikit-learn, pandas, OpenAI |
-| Database | PostgreSQL 15, Redis, Elasticsearch |
+| Database | MongoDB 7 with Mongoose, Redis, Elasticsearch |
 | Storage | S3-compatible (AWS S3/MinIO) |
 | Message Queue | RabbitMQ |
 | Containerization | Docker, Kubernetes |

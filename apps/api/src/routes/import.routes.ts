@@ -773,7 +773,7 @@ router.get(
       { tenantId: req.user!.tenantId },
       page,
       limit,
-      { createdAt: -1 },
+      { sort: { createdAt: -1 } },
     );
 
     res.json(result);

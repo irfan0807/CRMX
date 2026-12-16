@@ -1,13 +1,36 @@
 import { Router } from 'express';
 import { body, query } from 'express-validator';
-import { prisma, paginate } from '../config/database';
+import { Types } from 'mongoose';
+import { Employee, Department, DocumentModel, SalaryRecord, LeaveBalance, AuditLog } from '@super-crm/database';
+import { paginate } from '../config/database';
 import { validate } from '../middleware/validate';
 import { authenticate, requirePermissions, AuthRequest } from '../middleware/auth';
 import { NotFoundError, BadRequestError } from '../middleware/errorHandler';
 
-const router = Router();
+const router: ReturnType<typeof Router> = Router();
 
 router.use(authenticate);
+
+// Fields a client may change through PUT /employees/:id. Anything else (tenantId,
+// employeeNumber, deletedAt, ...) is ignored.
+const UPDATABLE_FIELDS = [
+  'firstName', 'lastName', 'middleName', 'displayName', 'email', 'personalEmail', 'phone', 'mobilePhone',
+  'dateOfBirth', 'gender', 'maritalStatus', 'nationality', 'bloodGroup', 'departmentId', 'designationId',
+  'managerId', 'employmentType', 'status', 'probationEndDate', 'confirmationDate', 'terminationDate',
+  'workLocationId', 'locationId', 'remoteWork', 'currentAddress', 'permanentAddress', 'bankName',
+  'bankAccountNumber', 'taxId', 'emergencyContact', 'customFields', 'tags', 'avatar', 'bio',
+] as const;
+
+const DATE_FIELDS = ['dateOfBirth', 'hireDate', 'probationEndDate', 'confirmationDate', 'terminationDate'] as const;
+
+function escapeRegex(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/** Maps a grouped aggregate to rows of the form { <field>: value, _count: n }. */
+function groupRows(rows: Array<{ _id: any; count: number }>, field: string) {
+  return rows.map((r) => ({ [field]: r._id, _count: r.count }));
+}
 
 /**
  * @swagger
@@ -33,37 +56,31 @@ router.get(
     const limit = parseInt(req.query.limit as string) || 20;
     const { departmentId, status, search } = req.query;
 
-    const where: any = {
+    const where: Record<string, any> = {
       tenantId: req.user!.tenantId,
       deletedAt: null,
     };
 
     if (departmentId) where.departmentId = departmentId;
-    if (status) where.employmentStatus = status;
+    if (status) where.status = status;
     if (search) {
-      where.OR = [
-        { firstName: { contains: search as string, mode: 'insensitive' } },
-        { lastName: { contains: search as string, mode: 'insensitive' } },
-        { email: { contains: search as string, mode: 'insensitive' } },
-        { employeeNumber: { contains: search as string, mode: 'insensitive' } },
+      const pattern = new RegExp(escapeRegex(search as string), 'i');
+      where.$or = [
+        { firstName: pattern },
+        { lastName: pattern },
+        { email: pattern },
+        { employeeNumber: pattern },
       ];
     }
 
-    const result = await paginate(
-      prisma.employee,
-      {
-        where,
-        orderBy: { createdAt: 'desc' },
-        include: {
-          department: { select: { id: true, name: true, code: true } },
-          designation: { select: { id: true, name: true } },
-          manager: { select: { id: true, firstName: true, lastName: true } },
-          workLocation: { select: { id: true, name: true } },
-        },
-      },
-      page,
-      limit,
-    );
+    const result = await paginate(Employee, where, page, limit, {
+      sort: { createdAt: -1 },
+      populate: [
+        { path: 'department', select: 'name code' },
+        { path: 'designation', select: 'name' },
+        { path: 'manager', select: 'firstName lastName' },
+      ],
+    });
 
     res.json(result);
   },
@@ -79,28 +96,18 @@ router.get(
  *       - bearerAuth: []
  */
 router.get('/:id', requirePermissions('employees:read'), async (req: AuthRequest, res) => {
-  const employee = await prisma.employee.findFirst({
-    where: {
-      id: req.params.id,
-      tenantId: req.user!.tenantId,
-      deletedAt: null,
-    },
-    include: {
-      department: true,
-      designation: true,
-      manager: { select: { id: true, firstName: true, lastName: true, email: true } },
-      directReports: { select: { id: true, firstName: true, lastName: true, email: true } },
-      workLocation: true,
-      user: { select: { id: true, email: true, status: true, role: true } },
-      salaryRecords: {
-        where: { isCurrent: true },
-        take: 1,
-      },
-      leaveBalances: {
-        include: { leaveType: true },
-      },
-    },
-  });
+  const employee = await Employee.findOne({
+    _id: req.params.id,
+    tenantId: req.user!.tenantId,
+    deletedAt: null,
+  })
+    .populate('department')
+    .populate('designation')
+    .populate({ path: 'manager', select: 'firstName lastName email' })
+    .populate({ path: 'directReports', match: { deletedAt: null }, select: 'firstName lastName email' })
+    .populate({ path: 'user', select: 'email status roleId', populate: { path: 'role' } })
+    .populate({ path: 'salaryRecords', match: { status: 'ACTIVE' }, options: { limit: 1 } })
+    .populate({ path: 'leaveBalances', populate: { path: 'leaveType' } });
 
   if (!employee) {
     throw new NotFoundError('Employee not found');
@@ -161,12 +168,9 @@ router.post(
       tags,
     } = req.body;
 
-    // Check unique constraints
-    const existing = await prisma.employee.findFirst({
-      where: {
-        tenantId: req.user!.tenantId,
-        OR: [{ employeeNumber }, { email }],
-      },
+    const existing = await Employee.findOne({
+      tenantId: req.user!.tenantId,
+      $or: [{ employeeNumber }, { email }],
     });
 
     if (existing) {
@@ -177,66 +181,59 @@ router.post(
       );
     }
 
-    // Verify department
-    const department = await prisma.department.findFirst({
-      where: { id: departmentId, tenantId: req.user!.tenantId },
-    });
+    const department = await Department.findOne({ _id: departmentId, tenantId: req.user!.tenantId });
 
     if (!department) {
       throw new BadRequestError('Invalid department');
     }
 
-    const employee = await prisma.employee.create({
-      data: {
-        tenantId: req.user!.tenantId,
-        employeeNumber,
-        firstName,
-        lastName,
-        email,
-        personalEmail,
-        phone,
-        mobilePhone,
-        dateOfBirth: dateOfBirth ? new Date(dateOfBirth) : undefined,
-        gender,
-        maritalStatus,
-        nationality,
-        departmentId,
-        designationId,
-        managerId,
-        employmentType: employmentType || 'FULL_TIME',
-        employmentStatus: 'ACTIVE',
-        hireDate: new Date(hireDate),
-        probationEndDate: probationEndDate ? new Date(probationEndDate) : undefined,
-        workLocationId,
-        remoteWork: remoteWork || false,
-        currentAddress,
-        permanentAddress,
-        bankName,
-        bankAccountNumber,
-        taxId,
-        emergencyContact,
-        customFields: customFields || {},
-        tags: tags || [],
-      },
-      include: {
-        department: true,
-        designation: true,
-        manager: { select: { id: true, firstName: true, lastName: true } },
-      },
+    const employee = await Employee.create({
+      tenantId: req.user!.tenantId,
+      employeeNumber,
+      firstName,
+      lastName,
+      email,
+      personalEmail,
+      phone,
+      mobilePhone,
+      dateOfBirth: dateOfBirth ? new Date(dateOfBirth) : undefined,
+      gender,
+      maritalStatus,
+      nationality,
+      departmentId,
+      designationId,
+      managerId,
+      employmentType: employmentType || 'FULL_TIME',
+      status: 'ACTIVE',
+      hireDate: new Date(hireDate),
+      probationEndDate: probationEndDate ? new Date(probationEndDate) : undefined,
+      workLocationId,
+      remoteWork: remoteWork || false,
+      currentAddress,
+      permanentAddress,
+      bankName,
+      bankAccountNumber,
+      taxId,
+      emergencyContact,
+      customFields: customFields || {},
+      tags: tags || [],
     });
 
-    await prisma.auditLog.create({
-      data: {
-        tenantId: req.user!.tenantId,
-        userId: req.user!.id,
-        action: 'CREATE',
-        entityType: 'employee',
-        entityId: employee.id,
-        newValues: { employeeNumber, firstName, lastName, email },
-      },
+    await AuditLog.create({
+      tenantId: req.user!.tenantId,
+      userId: req.user!.id,
+      action: 'CREATE',
+      entityType: 'employee',
+      entityId: String(employee._id),
+      newValues: { employeeNumber, firstName, lastName, email },
     });
 
-    res.status(201).json(employee);
+    const created = await Employee.findById(employee._id)
+      .populate('department')
+      .populate('designation')
+      .populate({ path: 'manager', select: 'firstName lastName' });
+
+    res.status(201).json(created);
   },
 );
 
@@ -253,49 +250,41 @@ router.put(
   '/:id',
   requirePermissions('employees:update'),
   async (req: AuthRequest, res) => {
-    const employee = await prisma.employee.findFirst({
-      where: {
-        id: req.params.id,
-        tenantId: req.user!.tenantId,
-        deletedAt: null,
-      },
+    const employee = await Employee.findOne({
+      _id: req.params.id,
+      tenantId: req.user!.tenantId,
+      deletedAt: null,
     });
 
     if (!employee) {
       throw new NotFoundError('Employee not found');
     }
 
-    const updateData = { ...req.body };
-    delete updateData.employeeNumber; // Don't allow changing employee number
-    delete updateData.tenantId;
+    const updateData: Record<string, any> = {};
+    for (const field of UPDATABLE_FIELDS) {
+      if (req.body[field] !== undefined) updateData[field] = req.body[field];
+    }
+    // Accept the legacy name for the employment status
+    if (req.body.employmentStatus !== undefined && updateData.status === undefined) {
+      updateData.status = req.body.employmentStatus;
+    }
+    for (const field of DATE_FIELDS) {
+      if (updateData[field]) updateData[field] = new Date(updateData[field]);
+    }
 
-    // Convert dates
-    if (updateData.dateOfBirth) updateData.dateOfBirth = new Date(updateData.dateOfBirth);
-    if (updateData.hireDate) updateData.hireDate = new Date(updateData.hireDate);
-    if (updateData.probationEndDate) updateData.probationEndDate = new Date(updateData.probationEndDate);
-    if (updateData.confirmationDate) updateData.confirmationDate = new Date(updateData.confirmationDate);
-    if (updateData.terminationDate) updateData.terminationDate = new Date(updateData.terminationDate);
+    const updated = await Employee.findByIdAndUpdate(req.params.id, updateData, { new: true, runValidators: true })
+      .populate('department')
+      .populate('designation')
+      .populate({ path: 'manager', select: 'firstName lastName' });
 
-    const updated = await prisma.employee.update({
-      where: { id: req.params.id },
-      data: updateData,
-      include: {
-        department: true,
-        designation: true,
-        manager: { select: { id: true, firstName: true, lastName: true } },
-      },
-    });
-
-    await prisma.auditLog.create({
-      data: {
-        tenantId: req.user!.tenantId,
-        userId: req.user!.id,
-        action: 'UPDATE',
-        entityType: 'employee',
-        entityId: updated.id,
-        oldValues: employee,
-        newValues: updateData,
-      },
+    await AuditLog.create({
+      tenantId: req.user!.tenantId,
+      userId: req.user!.id,
+      action: 'UPDATE',
+      entityType: 'employee',
+      entityId: String(employee._id),
+      oldValues: employee.toObject(),
+      newValues: updateData,
     });
 
     res.json(updated);
@@ -312,31 +301,24 @@ router.put(
  *       - bearerAuth: []
  */
 router.delete('/:id', requirePermissions('employees:delete'), async (req: AuthRequest, res) => {
-  const employee = await prisma.employee.findFirst({
-    where: {
-      id: req.params.id,
-      tenantId: req.user!.tenantId,
-      deletedAt: null,
-    },
+  const employee = await Employee.findOne({
+    _id: req.params.id,
+    tenantId: req.user!.tenantId,
+    deletedAt: null,
   });
 
   if (!employee) {
     throw new NotFoundError('Employee not found');
   }
 
-  await prisma.employee.update({
-    where: { id: req.params.id },
-    data: { deletedAt: new Date() },
-  });
+  await Employee.updateOne({ _id: employee._id }, { deletedAt: new Date() });
 
-  await prisma.auditLog.create({
-    data: {
-      tenantId: req.user!.tenantId,
-      userId: req.user!.id,
-      action: 'DELETE',
-      entityType: 'employee',
-      entityId: req.params.id,
-    },
+  await AuditLog.create({
+    tenantId: req.user!.tenantId,
+    userId: req.user!.id,
+    action: 'DELETE',
+    entityType: 'employee',
+    entityId: req.params.id,
   });
 
   res.json({ message: 'Employee deleted successfully' });
@@ -352,14 +334,11 @@ router.delete('/:id', requirePermissions('employees:delete'), async (req: AuthRe
  *       - bearerAuth: []
  */
 router.get('/:id/documents', requirePermissions('employees:read'), async (req: AuthRequest, res) => {
-  const documents = await prisma.document.findMany({
-    where: {
-      employeeId: req.params.id,
-      tenantId: req.user!.tenantId,
-      deletedAt: null,
-    },
-    orderBy: { createdAt: 'desc' },
-  });
+  const documents = await DocumentModel.find({
+    employeeId: req.params.id,
+    tenantId: req.user!.tenantId,
+    deletedAt: null,
+  }).sort({ createdAt: -1 });
 
   res.json(documents);
 });
@@ -374,13 +353,10 @@ router.get('/:id/documents', requirePermissions('employees:read'), async (req: A
  *       - bearerAuth: []
  */
 router.get('/:id/salary-history', requirePermissions('payroll:read'), async (req: AuthRequest, res) => {
-  const salaryRecords = await prisma.salaryRecord.findMany({
-    where: {
-      employeeId: req.params.id,
-      tenantId: req.user!.tenantId,
-    },
-    orderBy: { effectiveFrom: 'desc' },
-  });
+  const salaryRecords = await SalaryRecord.find({
+    employeeId: req.params.id,
+    tenantId: req.user!.tenantId,
+  }).sort({ effectiveFrom: -1 });
 
   res.json(salaryRecords);
 });
@@ -397,14 +373,11 @@ router.get('/:id/salary-history', requirePermissions('payroll:read'), async (req
 router.get('/:id/leave-balances', requirePermissions('leaves:read'), async (req: AuthRequest, res) => {
   const year = parseInt(req.query.year as string) || new Date().getFullYear();
 
-  const balances = await prisma.leaveBalance.findMany({
-    where: {
-      employeeId: req.params.id,
-      tenantId: req.user!.tenantId,
-      year,
-    },
-    include: { leaveType: true },
-  });
+  const balances = await LeaveBalance.find({
+    employeeId: req.params.id,
+    tenantId: req.user!.tenantId,
+    year,
+  }).populate('leaveType');
 
   res.json(balances);
 });
@@ -419,44 +392,27 @@ router.get('/:id/leave-balances', requirePermissions('leaves:read'), async (req:
  *       - bearerAuth: []
  */
 router.get('/:id/org-chart', requirePermissions('employees:read'), async (req: AuthRequest, res) => {
-  const employee = await prisma.employee.findFirst({
-    where: {
-      id: req.params.id,
-      tenantId: req.user!.tenantId,
-      deletedAt: null,
-    },
-    include: {
-      department: true,
-      designation: true,
-      manager: {
-        select: {
-          id: true,
-          firstName: true,
-          lastName: true,
-          designation: { select: { name: true } },
-          avatar: true,
-        },
-      },
-      directReports: {
-        where: { deletedAt: null },
-        select: {
-          id: true,
-          firstName: true,
-          lastName: true,
-          designation: { select: { name: true } },
-          avatar: true,
-          directReports: {
-            where: { deletedAt: null },
-            select: {
-              id: true,
-              firstName: true,
-              lastName: true,
-            },
-          },
-        },
-      },
-    },
-  });
+  const employee = await Employee.findOne({
+    _id: req.params.id,
+    tenantId: req.user!.tenantId,
+    deletedAt: null,
+  })
+    .populate('department')
+    .populate('designation')
+    .populate({
+      path: 'manager',
+      select: 'firstName lastName avatar designationId',
+      populate: { path: 'designation', select: 'name' },
+    })
+    .populate({
+      path: 'directReports',
+      match: { deletedAt: null },
+      select: 'firstName lastName avatar designationId',
+      populate: [
+        { path: 'designation', select: 'name' },
+        { path: 'directReports', match: { deletedAt: null }, select: 'firstName lastName' },
+      ],
+    });
 
   if (!employee) {
     throw new NotFoundError('Employee not found');
@@ -467,7 +423,7 @@ router.get('/:id/org-chart', requirePermissions('employees:read'), async (req: A
 
 /**
  * @swagger
- * /employees/stats:
+ * /employees/stats/overview:
  *   get:
  *     tags: [Employees]
  *     summary: Get employee statistics
@@ -475,7 +431,15 @@ router.get('/:id/org-chart', requirePermissions('employees:read'), async (req: A
  *       - bearerAuth: []
  */
 router.get('/stats/overview', requirePermissions('employees:read'), async (req: AuthRequest, res) => {
-  const tenantId = req.user!.tenantId;
+  const tenantId = new Types.ObjectId(req.user!.tenantId);
+  const now = new Date();
+  const base = { tenantId, deletedAt: null };
+
+  const groupBy = (field: string) =>
+    Employee.aggregate([
+      { $match: base },
+      { $group: { _id: `$${field}`, count: { $sum: 1 } } },
+    ]);
 
   const [
     totalEmployees,
@@ -486,33 +450,16 @@ router.get('/stats/overview', requirePermissions('employees:read'), async (req: 
     byEmploymentType,
     byStatus,
   ] = await Promise.all([
-    prisma.employee.count({ where: { tenantId, deletedAt: null } }),
-    prisma.employee.count({ where: { tenantId, employmentStatus: 'ACTIVE', deletedAt: null } }),
-    prisma.employee.count({ where: { tenantId, employmentStatus: 'ON_LEAVE', deletedAt: null } }),
-    prisma.employee.count({
-      where: {
-        tenantId,
-        deletedAt: null,
-        hireDate: {
-          gte: new Date(new Date().getFullYear(), new Date().getMonth(), 1),
-        },
-      },
+    Employee.countDocuments(base),
+    Employee.countDocuments({ ...base, status: 'ACTIVE' }),
+    Employee.countDocuments({ ...base, status: 'ON_LEAVE' }),
+    Employee.countDocuments({
+      ...base,
+      hireDate: { $gte: new Date(now.getFullYear(), now.getMonth(), 1) },
     }),
-    prisma.employee.groupBy({
-      by: ['departmentId'],
-      where: { tenantId, deletedAt: null },
-      _count: true,
-    }),
-    prisma.employee.groupBy({
-      by: ['employmentType'],
-      where: { tenantId, deletedAt: null },
-      _count: true,
-    }),
-    prisma.employee.groupBy({
-      by: ['employmentStatus'],
-      where: { tenantId, deletedAt: null },
-      _count: true,
-    }),
+    groupBy('departmentId'),
+    groupBy('employmentType'),
+    groupBy('status'),
   ]);
 
   res.json({
@@ -520,9 +467,9 @@ router.get('/stats/overview', requirePermissions('employees:read'), async (req: 
     activeEmployees,
     onLeaveEmployees,
     newHiresThisMonth,
-    byDepartment,
-    byEmploymentType,
-    byStatus,
+    byDepartment: groupRows(byDepartment, 'departmentId'),
+    byEmploymentType: groupRows(byEmploymentType, 'employmentType'),
+    byStatus: groupRows(byStatus, 'employmentStatus'),
   });
 });
 

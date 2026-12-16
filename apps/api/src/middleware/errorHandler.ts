@@ -71,23 +71,28 @@ export const errorHandler = (
     });
   }
 
-  // Handle Prisma errors
-  if (err.name === 'PrismaClientKnownRequestError') {
-    const prismaError = err as any;
-    
-    if (prismaError.code === 'P2002') {
-      return res.status(409).json({
-        error: 'A record with this value already exists',
-        statusCode: 409,
-      });
-    }
-    
-    if (prismaError.code === 'P2025') {
-      return res.status(404).json({
-        error: 'Record not found',
-        statusCode: 404,
-      });
-    }
+  // Handle MongoDB duplicate key errors (unique index violated)
+  if ((err as any).code === 11000) {
+    return res.status(409).json({
+      error: 'A record with this value already exists',
+      statusCode: 409,
+    });
+  }
+
+  // Handle Mongoose validation errors
+  if (err.name === 'ValidationError' && (err as any).errors) {
+    return res.status(400).json({
+      error: err.message,
+      statusCode: 400,
+    });
+  }
+
+  // Handle invalid ObjectId / malformed id in a request
+  if (err.name === 'CastError') {
+    return res.status(400).json({
+      error: 'Invalid identifier',
+      statusCode: 400,
+    });
   }
 
   // Handle JWT errors

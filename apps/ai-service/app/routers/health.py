@@ -1,5 +1,5 @@
 from fastapi import APIRouter, Depends
-from sqlalchemy.ext.asyncio import AsyncSession
+from motor.motor_asyncio import AsyncIOMotorDatabase
 from datetime import datetime
 
 from app.database import get_db
@@ -20,7 +20,7 @@ async def health_check():
 
 
 @router.get("/ready")
-async def readiness_check(db: AsyncSession = Depends(get_db)):
+async def readiness_check(db: AsyncIOMotorDatabase = Depends(get_db)):
     """Readiness check with database connectivity."""
     checks = {
         "database": False,
@@ -29,8 +29,7 @@ async def readiness_check(db: AsyncSession = Depends(get_db)):
     
     # Check database
     try:
-        from sqlalchemy import text
-        await db.execute(text("SELECT 1"))
+        await db.command("ping")
         checks["database"] = True
     except Exception:
         pass
@@ -64,7 +63,6 @@ async def service_info():
         "version": settings.app_version,
         "environment": settings.environment,
         "capabilities": [
-            "natural_language_query",
             "data_analysis",
             "insights_generation",
             "predictive_analytics",

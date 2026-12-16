@@ -113,19 +113,20 @@ services:
     restart: unless-stopped
     environment:
       NODE_ENV: ${NODE_ENV:-development}
-      DATABASE_URL: postgresql://${POSTGRES_USER:-supercrm}:${POSTGRES_PASSWORD:-supercrm_secret}@postgres:5432/${POSTGRES_DB:-supercrm}
+      MONGODB_URI: mongodb://${MONGO_USER:-supercrm}:${MONGO_PASSWORD:-supercrm_secret}@mongodb:27017/${MONGO_DB:-supercrm}?authSource=admin
       REDIS_URL: redis://:${REDIS_PASSWORD:-redis_secret}@redis:6379
       RABBITMQ_URL: amqp://${RABBITMQ_USER:-supercrm}:${RABBITMQ_PASSWORD:-rabbitmq_secret}@rabbitmq:5672
       ELASTICSEARCH_URL: http://elasticsearch:9200
       S3_ENDPOINT: http://minio:9000
       S3_ACCESS_KEY: ${MINIO_ROOT_USER:-supercrm}
       S3_SECRET_KEY: ${MINIO_ROOT_PASSWORD:-minio_secret_key}
-      JWT_SECRET: ${JWT_SECRET:-your-super-secret-jwt-key}
+      JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET in .env}
+      ENCRYPTION_KEY: ${ENCRYPTION_KEY:?set ENCRYPTION_KEY in .env}
       AI_SERVICE_URL: http://ai-service:8000
     ports:
       - "4000:4000"
     depends_on:
-      postgres:
+      mongodb:
         condition: service_healthy
       redis:
         condition: service_healthy
@@ -160,7 +161,7 @@ services:
     container_name: supercrm-ai
     restart: unless-stopped
     environment:
-      DATABASE_URL: postgresql://${POSTGRES_USER:-supercrm}:${POSTGRES_PASSWORD:-supercrm_secret}@postgres:5432/${POSTGRES_DB:-supercrm}
+      MONGODB_URI: mongodb://${MONGO_USER:-supercrm}:${MONGO_PASSWORD:-supercrm_secret}@mongodb:27017/${MONGO_DB:-supercrm}?authSource=admin
       REDIS_URL: redis://:${REDIS_PASSWORD:-redis_secret}@redis:6379
       OPENAI_API_KEY: ${OPENAI_API_KEY}
       RABBITMQ_URL: amqp://${RABBITMQ_USER:-supercrm}:${RABBITMQ_PASSWORD:-rabbitmq_secret}@rabbitmq:5672
