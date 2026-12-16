@@ -56,7 +56,7 @@ interface LeaveRequest {
   };
   startDate: string;
   endDate: string;
-  days: number;
+  totalDays: number;
   reason: string;
   status: string;
   createdAt: string;
@@ -76,6 +76,8 @@ export default function LeavesPage() {
   const [activeTab, setActiveTab] = useState('requests');
   const [statusFilter, setStatusFilter] = useState<string>('all');
   const [isApplyModalOpen, setIsApplyModalOpen] = useState(false);
+  const emptyLeaveForm = { leaveTypeId: '', startDate: '', endDate: '', reason: '' };
+  const [leaveForm, setLeaveForm] = useState(emptyLeaveForm);
 
   const canApprove = hasPermission('leaves:approve');
 
@@ -100,13 +102,50 @@ export default function LeavesPage() {
     queryFn: () => leavesApi.getTypes(),
   });
 
-  const requests: LeaveRequest[] = requestsData?.data?.data || [];
-  const balances: LeaveBalance[] = balancesData?.data?.data || [];
-  const leaveTypes = leaveTypesData?.data?.data || [];
+  // Some endpoints return a plain array, others a paginated { data } object.
+  const asList = (body: any) => (Array.isArray(body) ? body : body?.data || []);
+  const requests: LeaveRequest[] = asList(requestsData?.data);
+  const balances: LeaveBalance[] = asList(balancesData?.data).map((b: any) => {
+    const total = (b.allocated ?? 0) + (b.carryForward ?? 0);
+    return {
+      leaveType: { name: b.leaveTypeId?.name ?? 'Leave', code: b.leaveTypeId?.code ?? b.id },
+      total,
+      used: b.used ?? 0,
+      pending: b.pending ?? 0,
+      available: total - (b.used ?? 0) - (b.pending ?? 0),
+    };
+  });
+  const leaveTypes = asList(leaveTypesData?.data);
+
+  // Apply for leave
+  const applyMutation = useMutation({
+    mutationFn: (data: typeof emptyLeaveForm) => leavesApi.createRequest(data),
+    onSuccess: () => {
+      toast.success('Leave request submitted');
+      queryClient.invalidateQueries({ queryKey: ['leave-requests'] });
+      queryClient.invalidateQueries({ queryKey: ['leave-balances'] });
+      setIsApplyModalOpen(false);
+      setLeaveForm(emptyLeaveForm);
+    },
+    onError: (error: any) => {
+      const data = error?.response?.data;
+      toast.error(data?.error || data?.message || 'Failed to submit leave request');
+    },
+  });
+
+  const handleApply = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!leaveForm.leaveTypeId) {
+      toast.error('Please select a leave type');
+      return;
+    }
+    applyMutation.mutate(leaveForm);
+  };
 
   // Approve mutation
   const approveMutation = useMutation({
     mutationFn: (id: string) => leavesApi.approveRequest(id),
+    onError: () => toast.error('Failed to approve leave request'),
     onSuccess: () => {
       toast.success('Leave request approved');
       queryClient.invalidateQueries({ queryKey: ['leave-requests'] });
@@ -168,6 +207,7 @@ export default function LeavesPage() {
                 </Button>
               </DialogTrigger>
               <DialogContent>
+                <form onSubmit={handleApply}>
                 <DialogHeader>
                   <DialogTitle>Apply for Leave</DialogTitle>
                   <DialogDescription>
@@ -177,8 +217,11 @@ export default function LeavesPage() {
                 <div className="grid gap-4 py-4">
                   <div className="space-y-2">
                     <Label htmlFor="leaveType">Leave Type</Label>
-                    <Select>
-                      <SelectTrigger>
+                    <Select
+                      value={leaveForm.leaveTypeId}
+                      onValueChange={(value) => setLeaveForm({ ...leaveForm, leaveTypeId: value })}
+                    >
+                      <SelectTrigger id="leaveType">
                         <SelectValue placeholder="Select leave type" />
                       </SelectTrigger>
                       <SelectContent>
@@ -193,11 +236,11 @@ export default function LeavesPage() {
                   <div className="grid grid-cols-2 gap-4">
                     <div className="space-y-2">
                       <Label htmlFor="startDate">Start Date</Label>
-                      <Input id="startDate" type="date" />
+                      <Input id="startDate" type="date" required value={leaveForm.startDate} onChange={(e) => setLeaveForm({ ...leaveForm, startDate: e.target.value })} />
                     </div>
                     <div className="space-y-2">
                       <Label htmlFor="endDate">End Date</Label>
-                      <Input id="endDate" type="date" />
+                      <Input id="endDate" type="date" required min={leaveForm.startDate} value={leaveForm.endDate} onChange={(e) => setLeaveForm({ ...leaveForm, endDate: e.target.value })} />
                     </div>
                   </div>
                   <div className="space-y-2">
@@ -206,15 +249,20 @@ export default function LeavesPage() {
                       id="reason"
                       className="flex min-h-[80px] w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
                       placeholder="Enter reason for leave..."
+                      value={leaveForm.reason}
+                      onChange={(e) => setLeaveForm({ ...leaveForm, reason: e.target.value })}
                     />
                   </div>
                 </div>
                 <DialogFooter>
-                  <Button variant="outline" onClick={() => setIsApplyModalOpen(false)}>
+                  <Button type="button" variant="outline" onClick={() => setIsApplyModalOpen(false)}>
                     Cancel
                   </Button>
-                  <Button onClick={() => setIsApplyModalOpen(false)}>Submit Request</Button>
+                  <Button type="submit" disabled={applyMutation.isPending}>
+                    {applyMutation.isPending ? 'Submitting...' : 'Submit Request'}
+                  </Button>
                 </DialogFooter>
+                </form>
               </DialogContent>
             </Dialog>
           </div>
@@ -399,7 +447,7 @@ export default function LeavesPage() {
                               {formatDate(request.startDate)} - {formatDate(request.endDate)}
                             </div>
                           </td>
-                          <td>{request.days}</td>
+                          <td>{request.totalDays}</td>
                           <td className="max-w-[200px] truncate">{request.reason}</td>
                           <td>{getStatusBadge(request.status)}</td>
                           {canApprove && (
@@ -409,6 +457,8 @@ export default function LeavesPage() {
                                   <Button
                                     variant="ghost"
                                     size="icon-sm"
+                                    aria-label="Approve"
+                                    title="Approve"
                                     onClick={() => approveMutation.mutate(request.id)}
                                     className="text-green-600 hover:text-green-700 hover:bg-green-100"
                                   >
@@ -417,6 +467,8 @@ export default function LeavesPage() {
                                   <Button
                                     variant="ghost"
                                     size="icon-sm"
+                                    aria-label="Reject"
+                                    title="Reject"
                                     onClick={() => rejectMutation.mutate(request.id)}
                                     className="text-red-600 hover:text-red-700 hover:bg-red-100"
                                   >

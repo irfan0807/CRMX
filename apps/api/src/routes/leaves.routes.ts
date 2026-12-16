@@ -6,6 +6,11 @@ import { validate } from '../middleware/validate';
 import { authenticate, requirePermissions, AuthRequest } from '../middleware/auth';
 import { NotFoundError, BadRequestError } from '../middleware/errorHandler';
 
+
+const LEAVE_POPULATE = [
+  { path: 'employee', select: 'firstName lastName email avatar' },
+  { path: 'leaveType', select: 'name code' },
+];
 const router: ReturnType<typeof Router> = Router();
 
 router.use(authenticate);
@@ -151,7 +156,10 @@ router.get(
       ];
     }
 
-    const result = await paginate(db.LeaveRequest, filter, page, limit, { sort: { createdAt: -1 } });
+    const result = await paginate(db.LeaveRequest, filter, page, limit, {
+      sort: { createdAt: -1 },
+      populate: LEAVE_POPULATE,
+    });
 
     res.json(result);
   },
@@ -179,7 +187,7 @@ router.get('/my', async (req: AuthRequest, res) => {
     { employeeId: req.user!.employeeId },
     page,
     limit,
-    { sort: { createdAt: -1 } }
+    { sort: { createdAt: -1 }, populate: LEAVE_POPULATE }
   );
 
   res.json(result);
@@ -247,12 +255,22 @@ router.get('/requests', async (req: AuthRequest, res) => {
   const limit = parseInt(req.query.limit as string) || 20;
 
   const filter: any = { tenantId: req.user!.tenantId };
-  
-  if (req.user!.employeeId) {
+
+  // Approvers see every request in the tenant; everyone else sees their own.
+  const canApprove = req.user!.role.permissions.includes('leaves:approve');
+  if (!canApprove) {
+    if (!req.user!.employeeId) {
+      res.json({ data: [], meta: { total: 0, page, limit, totalPages: 0, hasNext: false, hasPrev: false } });
+      return;
+    }
     filter.employeeId = req.user!.employeeId;
   }
+  if (req.query.status) filter.status = req.query.status;
 
-  const result = await paginate(db.LeaveRequest, filter, page, limit, { sort: { createdAt: -1 } });
+  const result = await paginate(db.LeaveRequest, filter, page, limit, {
+    sort: { createdAt: -1 },
+    populate: LEAVE_POPULATE,
+  });
 
   res.json(result);
 });

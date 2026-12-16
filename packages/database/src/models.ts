@@ -756,6 +756,8 @@ const LeaveRequestSchema = new Schema<ILeaveRequest>({
   cancelReason: String,
   cancelledAt: Date,
 }, { timestamps: true });
+LeaveRequestSchema.virtual('employee', { ref: 'Employee', localField: 'employeeId', foreignField: '_id', justOne: true });
+LeaveRequestSchema.virtual('leaveType', { ref: 'LeaveType', localField: 'leaveTypeId', foreignField: '_id', justOne: true });
 LeaveRequestSchema.index({ tenantId: 1 });
 LeaveRequestSchema.index({ employeeId: 1 });
 LeaveRequestSchema.index({ status: 1 });
