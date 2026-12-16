@@ -1,0 +1,11 @@
+{
+  "name": "crmx-e2e",
+  "private": true,
+  "description": "Playwright end-to-end tests for CRMX",
+  "scripts": {
+    "test": "playwright test"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.49.1"
+  }
+}
