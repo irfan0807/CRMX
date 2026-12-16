@@ -40,7 +40,7 @@ class LLMService:
         Context: {context}
         
         Data:
-        {json.dumps(data, indent=2)}
+        {json.dumps(data, indent=2, default=str)}
         
         Provide 3-5 key insights as a JSON array of strings."""
         
@@ -53,9 +53,12 @@ class LLMService:
     
     async def generate_recommendations(
         self,
-        analysis_type: str,
-        metrics: Dict[str, Any],
-        insights: List[str],
+        analysis_type: str = "general",
+        metrics: Optional[Dict[str, Any]] = None,
+        insights: Optional[List[str]] = None,
+        data: Any = None,
+        goals: Optional[List[str]] = None,
+        constraints: Optional[List[str]] = None,
     ) -> List[str]:
         """Generate recommendations based on analysis."""
         
@@ -71,10 +74,13 @@ class LLMService:
         user_prompt = f"""Based on this {analysis_type} analysis, provide recommendations:
         
         Key Metrics:
-        {json.dumps(metrics, indent=2)}
+        {json.dumps(metrics if metrics is not None else data, indent=2, default=str)}
         
         Insights:
-        {json.dumps(insights, indent=2)}
+        {json.dumps(insights or [], indent=2)}
+        
+        Goals: {json.dumps(goals or [])}
+        Constraints: {json.dumps(constraints or [])}
         
         Provide 3-5 specific recommendations as a JSON array of strings."""
         
@@ -107,7 +113,7 @@ class LLMService:
         {f'Context: {context}' if context else ''}
         
         Data:
-        {json.dumps(data, indent=2) if isinstance(data, (dict, list)) else str(data)}
+        {json.dumps(data, indent=2, default=str) if isinstance(data, (dict, list)) else str(data)}
         
         Provide a clear, natural language answer."""
         
@@ -115,11 +121,19 @@ class LLMService:
     
     async def predict_trends(
         self,
-        historical_data: List[Dict[str, Any]],
-        prediction_type: str,
-        horizon_days: int,
+        historical_data: Any,
+        prediction_type: str = "trend",
+        horizon_days: int = 30,
+        prediction_horizon: Optional[int] = None,
+        factors: Optional[List[str]] = None,
     ) -> Dict[str, Any]:
         """Generate predictions based on historical data."""
+        if prediction_horizon is not None:
+            horizon_days = prediction_horizon
+        if isinstance(historical_data, list):
+            recent = historical_data[-50:]  # last 50 data points
+        else:
+            recent = historical_data
         
         system_prompt = """You are an HR predictive analytics expert. Based on historical data,
         provide predictions and forecasts.
@@ -133,8 +147,10 @@ class LLMService:
         user_prompt = f"""Analyze this historical data and provide {prediction_type} predictions 
         for the next {horizon_days} days:
         
+        Factors to consider: {json.dumps(factors or [])}
+        
         Historical Data:
-        {json.dumps(historical_data[-50:], indent=2)}  # Last 50 data points
+        {json.dumps(recent, indent=2, default=str)}
         
         Return a JSON object with:
         - "predictions": array of predicted values with dates

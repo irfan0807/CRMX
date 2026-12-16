@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { body, query } from 'express-validator';
 import axios from 'axios';
+import { randomUUID } from 'crypto';
 import { Types } from 'mongoose';
 import {
   Employee,
@@ -22,7 +23,38 @@ const router: ReturnType<typeof Router> = Router();
 router.use(authenticate);
 
 // AI Service URL
-const AI_SERVICE_URL = config.ai?.serviceUrl || 'http://localhost:8001';
+const AI_SERVICE_URL = config.ai?.serviceUrl || 'http://localhost:8000';
+
+/**
+ * Ask the AI service a question. It answers from the tenant's own data, plus any
+ * context we computed here (sent in the body).
+ */
+async function askAi(question: string, tenantId: string, context?: unknown, timeout = 30000) {
+  const response = await axios.post(
+    `${AI_SERVICE_URL}/api/insights/ask`,
+    context === undefined ? {} : { context },
+    { params: { question, tenant_id: tenantId }, timeout },
+  );
+  return response.data as { answer: string; category?: string; data_sources?: string[] };
+}
+
+/** Turn whatever the LLM returned (a list, an object of lists, or text) into a list of strings. */
+function toStringList(value: unknown): string[] {
+  if (!value) return [];
+  if (Array.isArray(value)) return value.map((v) => (typeof v === 'string' ? v : JSON.stringify(v)));
+  if (typeof value === 'object') {
+    const obj = value as Record<string, unknown>;
+    return toStringList(obj.insights ?? obj.recommendations ?? obj.factors);
+  }
+  return [String(value)];
+}
+
+const analysisResponse = (ai: { answer: string; data_sources?: string[] }) => ({
+  answer: ai.answer,
+  insights: [] as string[],
+  suggestions: [] as string[],
+  sources: ai.data_sources ?? [],
+});
 
 const monthsAgo = (n: number) => new Date(new Date().setMonth(new Date().getMonth() - n));
 const yearsAgo = (n: number) => new Date(new Date().setFullYear(new Date().getFullYear() - n));
@@ -89,26 +121,7 @@ router.post(
         ...(context || {}),
       };
 
-      const response = await axios.post(`${AI_SERVICE_URL}/api/analyze`, {
-        question,
-        context: hrContext,
-        domain: 'hr',
-        tenantId: req.user!.tenantId,
-      }, {
-        headers: {
-          'Content-Type': 'application/json',
-          'X-Tenant-ID': req.user!.tenantId,
-        },
-        timeout: 30000,
-      });
-
-      res.json({
-        answer: response.data.answer,
-        insights: response.data.insights,
-        suggestions: response.data.suggestions,
-        confidence: response.data.confidence,
-        sources: response.data.sources,
-      });
+      res.json(analysisResponse(await askAi(question, req.user!.tenantId, { domain: 'hr', ...hrContext })));
     } catch (error) {
       logger.error('AI HR analysis failed:', error);
       throw new BadRequestError('AI analysis temporarily unavailable');
@@ -170,16 +183,7 @@ router.post(
         monthlyTrend,
       };
 
-      const response = await axios.post(`${AI_SERVICE_URL}/api/analyze`, {
-        question,
-        context: payrollContext,
-        domain: 'payroll',
-        tenantId: req.user!.tenantId,
-      }, {
-        timeout: 30000,
-      });
-
-      res.json(response.data);
+      res.json(analysisResponse(await askAi(question, req.user!.tenantId, { domain: 'payroll', ...payrollContext })));
     } catch (error) {
       logger.error('AI payroll analysis failed:', error);
       throw new BadRequestError('AI analysis temporarily unavailable');
@@ -245,16 +249,7 @@ router.post(
         goalStats: goalStats.map((g) => ({ status: g._id, _count: g.count })),
       };
 
-      const response = await axios.post(`${AI_SERVICE_URL}/api/analyze`, {
-        question,
-        context: performanceContext,
-        domain: 'performance',
-        tenantId: req.user!.tenantId,
-      }, {
-        timeout: 30000,
-      });
-
-      res.json(response.data);
+      res.json(analysisResponse(await askAi(question, req.user!.tenantId, { domain: 'performance', ...performanceContext })));
     } catch (error) {
       logger.error('AI performance analysis failed:', error);
       throw new BadRequestError('AI analysis temporarily unavailable');
@@ -275,75 +270,25 @@ router.post(
   '/predict/attrition',
   requirePermissions('analytics:read'),
   async (req: AuthRequest, res) => {
-    const tenantId = new Types.ObjectId(req.user!.tenantId);
-
     try {
-      const employees = await Employee.find({ tenantId, status: 'ACTIVE', deletedAt: null })
-        .select('firstName lastName hireDate departmentId designationId')
-        .populate({ path: 'department', select: 'name' })
-        .populate({ path: 'designation', select: 'title' })
-        .lean();
-
-      const ids = employees.map((e) => e._id);
-
-      const [salaries, ratings, approvedLeaves] = await Promise.all([
-        SalaryRecord.aggregate([
-          { $match: { tenantId, status: 'ACTIVE', employeeId: { $in: ids } } },
-          { $group: { _id: '$employeeId', basicSalary: { $first: '$basicSalary' } } },
-        ]),
-        PerformanceReview.aggregate([
-          { $match: { tenantId, employeeId: { $in: ids }, overallRating: { $ne: null } } },
-          { $sort: { createdAt: -1 } },
-          { $group: { _id: '$employeeId', ratings: { $push: '$overallRating' } } },
-        ]),
-        LeaveRequest.find({ tenantId, employeeId: { $in: ids }, status: 'APPROVED' })
-          .select('startDate endDate employeeId')
-          .lean(),
-      ]);
-
-      const salaryById = new Map(salaries.map((s) => [String(s._id), s.basicSalary]));
-      const ratingsById = new Map(ratings.map((r) => [String(r._id), (r.ratings as number[]).slice(0, 3)]));
-      const leavesById = new Map<string, typeof approvedLeaves>();
-      for (const leave of approvedLeaves) {
-        const key = String(leave.employeeId);
-        leavesById.set(key, [...(leavesById.get(key) ?? []), leave]);
-      }
-
-      const employeeData = employees.map((emp: any) => {
-        const id = String(emp._id);
-        const recent = ratingsById.get(id) ?? [];
-        const leaves = leavesById.get(id) ?? [];
-        return {
-          id,
-          name: `${emp.firstName} ${emp.lastName}`,
-          department: emp.department?.name,
-          designation: emp.designation?.title,
-          tenureMonths: emp.hireDate
-            ? Math.floor((Date.now() - new Date(emp.hireDate).getTime()) / (1000 * 60 * 60 * 24 * 30))
-            : 0,
-          salary: salaryById.get(id) ?? 0,
-          avgPerformanceRating: recent.length
-            ? recent.reduce((sum, r) => sum + r, 0) / recent.length
-            : null,
-          leaveDays: leaves.reduce((sum, l) => {
-            const days = Math.ceil((new Date(l.endDate).getTime() - new Date(l.startDate).getTime()) / (1000 * 60 * 60 * 24));
-            return sum + days;
-          }, 0),
-        };
-      });
-
-      const response = await axios.post(`${AI_SERVICE_URL}/api/predict/attrition`, {
-        employees: employeeData,
-        tenantId: req.user!.tenantId,
-      }, {
+      // The AI service scores attrition risk for the organization as a whole; it does not
+      // score individual employees yet, so the per-employee list stays empty.
+      const response = await axios.post(`${AI_SERVICE_URL}/api/predict/attrition`, {}, {
+        params: { tenant_id: req.user!.tenantId },
         timeout: 60000,
       });
+      const data = response.data || {};
+      const factors = (data.risk_factors || []).map((f: any) =>
+        typeof f === 'string' ? f : [f.factor, f.value ? `(${f.value})` : ''].filter(Boolean).join(' '),
+      );
 
       res.json({
-        predictions: response.data.predictions,
-        highRiskCount: response.data.highRiskCount,
-        factors: response.data.factors,
-        recommendations: response.data.recommendations,
+        riskScore: data.risk_score,
+        riskLevel: data.risk_level,
+        predictions: [],
+        highRiskCount: 0,
+        factors,
+        recommendations: [...toStringList(data.recommendations), ...toStringList(data.analysis?.recommendations)],
       });
     } catch (error) {
       logger.error('AI attrition prediction failed:', error);
@@ -387,18 +332,19 @@ router.post(
         ]),
       ]);
 
+      const response = await axios.post(`${AI_SERVICE_URL}/api/predict/headcount`, {}, {
+        params: { tenant_id: req.user!.tenantId },
+        timeout: 60000,
+      });
+
       // No job requisition model exists yet, so open positions are not known.
-      const response = await axios.post(`${AI_SERVICE_URL}/api/predict/hiring`, {
+      res.json({
+        ...response.data,
         hiringHistory: byDepartment(hiringHistory),
         turnoverHistory: byDepartment(turnoverHistory),
         departmentSizes: byDepartment(departmentSizes),
         openPositions: null,
-        tenantId: req.user!.tenantId,
-      }, {
-        timeout: 60000,
       });
-
-      res.json(response.data);
     } catch (error) {
       logger.error('AI hiring prediction failed:', error);
       throw new BadRequestError('AI prediction temporarily unavailable');
@@ -434,24 +380,15 @@ router.post(
           .lean();
       }
 
-      const response = await axios.post(`${AI_SERVICE_URL}/api/chat`, {
-        message,
-        conversationId,
-        userId: req.user!.id,
-        tenantId: req.user!.tenantId,
-        context: {
-          userName: req.user!.email,
-          employee: employeeContext,
-          permissions: req.user!.role.permissions,
-        },
-      }, {
-        timeout: 30000,
+      const ai = await askAi(message, req.user!.tenantId, {
+        userName: req.user!.email,
+        employee: employeeContext,
       });
 
       res.json({
-        message: response.data.message,
-        conversationId: response.data.conversationId,
-        suggestions: response.data.suggestions,
+        message: ai.answer,
+        conversationId: conversationId || randomUUID(),
+        suggestions: [],
       });
     } catch (error) {
       logger.error('AI chat failed:', error);
@@ -559,21 +496,19 @@ router.post(
         reportData.attendance = attendanceStats.map((a) => ({ status: a._id, _count: a.count }));
       }
 
-      const response = await axios.post(`${AI_SERVICE_URL}/api/generate/report`, {
-        reportType,
-        period,
+      const response = await axios.post(`${AI_SERVICE_URL}/api/insights/generate`, {
         data: reportData,
-        customQuery,
-        tenantId: req.user!.tenantId,
+        context: `${reportType.replace(/_/g, ' ')} report for the ${period || 'yearly'} period${customQuery ? `: ${customQuery}` : ''}`,
       }, {
         timeout: 60000,
       });
+      const insights: string[] = (response.data.insights || []).map((i: any) => i.description || i.title);
 
       res.json({
-        report: response.data.report,
-        summary: response.data.summary,
-        insights: response.data.insights,
-        charts: response.data.charts,
+        report: reportData,
+        summary: insights[0] ?? 'No notable findings for this period.',
+        insights,
+        charts: [],
         generatedAt: new Date(),
       });
     } catch (error) {
@@ -608,20 +543,36 @@ router.post(
         ),
       );
 
-      const response = await axios.post(`${AI_SERVICE_URL}/api/sentiment/analyze`, {
-        texts: feedbackTexts,
-        tenantId: req.user!.tenantId,
+      if (feedbackTexts.length === 0) {
+        res.json({
+          overallSentiment: 'neutral',
+          sentimentBreakdown: { positive: 0, neutral: 0, negative: 0 },
+          topThemes: [],
+          concerns: [],
+          positives: [],
+          trend: null,
+        });
+        return;
+      }
+
+      const response = await axios.post(`${AI_SERVICE_URL}/api/insights/generate`, {
+        data: feedbackTexts,
+        context: 'Employee sentiment in performance review feedback from the last 3 months',
+        category: 'performance',
       }, {
         timeout: 60000,
       });
+      const insights: Array<{ description: string; impact?: string }> = response.data.insights || [];
+      const concerns = insights.filter((i) => i.impact === 'high').map((i) => i.description);
+      const positives = insights.filter((i) => i.impact !== 'high').map((i) => i.description);
 
       res.json({
-        overallSentiment: response.data.overallSentiment,
-        sentimentBreakdown: response.data.breakdown,
-        topThemes: response.data.themes,
-        concerns: response.data.concerns,
-        positives: response.data.positives,
-        trend: response.data.trend,
+        overallSentiment: concerns.length > positives.length ? 'negative' : positives.length ? 'positive' : 'neutral',
+        sentimentBreakdown: { positive: positives.length, neutral: 0, negative: concerns.length },
+        topThemes: insights.slice(0, 5).map((i) => i.description),
+        concerns,
+        positives,
+        trend: null,
       });
     } catch (error) {
       logger.error('AI sentiment analysis failed:', error);

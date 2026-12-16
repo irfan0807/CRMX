@@ -30,10 +30,11 @@ async def generate_forecast(
     """
     try:
         # Get prediction from LLM
-        prediction_text = await llm_service.predict_trends(
+        prediction = await llm_service.predict_trends(
             historical_data=request.historical_data,
-            prediction_horizon=request.horizon_days,
-            factors=request.factors,
+            prediction_type=request.prediction_type.value if hasattr(request.prediction_type, "value") else str(request.prediction_type),
+            horizon_days=request.horizon_days,
+            factors=(request.parameters or {}).get("factors"),
         )
         
         # Generate forecast data points
@@ -48,12 +49,12 @@ async def generate_forecast(
         
         return PredictionResponse(
             success=True,
-            metric_type=request.metric_type,
-            predictions=forecast,
-            trend_analysis=prediction_text,
-            confidence=confidence,
-            horizon_days=request.horizon_days,
-            generated_at=datetime.utcnow().isoformat(),
+            prediction_type=str(request.prediction_type.value if hasattr(request.prediction_type, "value") else request.prediction_type),
+            predictions=[f.dict() if hasattr(f, "dict") else f for f in forecast],
+            confidence_score=confidence,
+            factors=[str(f) for f in (prediction.get("factors") or [])] if isinstance(prediction, dict) else [],
+            methodology=(prediction.get("methodology") if isinstance(prediction, dict) else None) or "Trend extrapolation with LLM review",
+            generated_at=datetime.utcnow(),
         )
         
     except Exception as e:
