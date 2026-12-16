@@ -1,3 +1,4 @@
+import { Types } from 'mongoose';
 import { Router } from 'express';
 import { body, query } from 'express-validator';
 import dayjs from 'dayjs';
@@ -399,12 +400,14 @@ router.post(
  *       - bearerAuth: []
  */
 router.get('/payslips/my', async (req: AuthRequest, res) => {
-  if (!req.user!.employeeId) {
-    throw new BadRequestError('No employee profile linked');
-  }
-
   const page = parseInt(req.query.page as string) || 1;
   const limit = parseInt(req.query.limit as string) || 12;
+
+  // Users without an employee profile (such as a system admin) have no payslips.
+  if (!req.user!.employeeId) {
+    res.json({ data: [], meta: { total: 0, page, limit, totalPages: 0, hasNext: false, hasPrev: false } });
+    return;
+  }
 
   const filter = {
     employeeId: req.user!.employeeId,
@@ -545,7 +548,7 @@ router.get('/summary', requirePermissions('payroll:read'), async (req: AuthReque
   const monthlyData = await db.Payslip.aggregate([
     {
       $match: {
-        tenantId: req.user!.tenantId,
+        tenantId: new Types.ObjectId(req.user!.tenantId),
         status: 'PAID',
         payPeriodStart: {
           $gte: new Date(`${year}-01-01`),
@@ -569,7 +572,7 @@ router.get('/summary', requirePermissions('payroll:read'), async (req: AuthReque
   const totals = await db.Payslip.aggregate([
     {
       $match: {
-        tenantId: req.user!.tenantId,
+        tenantId: new Types.ObjectId(req.user!.tenantId),
         status: 'PAID',
         payPeriodStart: {
           $gte: new Date(`${year}-01-01`),
