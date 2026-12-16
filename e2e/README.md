@@ -19,6 +19,8 @@ pnpm --filter @super-crm/web start &
 cd e2e && npm install && npx playwright install chromium && npx playwright test
 ```
 
+Start each run from a fresh database (drop `crmx_e2e`, then seed), because the seed does not clear old data and the clock-in test fails if the admin already clocked in today.
+
 `NODE_ENV=test` turns off the API rate limiter (100 requests / 15 min / IP), which otherwise locks the test user out after a few pages.
 
 ## Extra checks
