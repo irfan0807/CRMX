@@ -9,6 +9,13 @@ async function apiLogin(email: string, password = 'Admin@123') {
   return pwRequest.newContext({ baseURL: `${API}/api/v1/`, extraHTTPHeaders: { Authorization: `Bearer ${accessToken}` } });
 }
 
+/** A random weekday 1-6 months ahead, so repeated runs don't overlap earlier requests. */
+function futureWeekday(): string {
+  const d = new Date(Date.now() + (30 + Math.floor(Math.random() * 150)) * 864e5);
+  while (d.getDay() === 0 || d.getDay() === 6) d.setDate(d.getDate() + 1);
+  return d.toISOString().slice(0, 10);
+}
+
 test.describe('departments', () => {
   test('create a department from the Add dialog and see it listed', async ({ page }) => {
     await loginViaUi(page);
@@ -34,16 +41,21 @@ test.describe('employees', () => {
 
   test('Add Employee dialog saves a new employee', async ({ page }) => {
     await loginViaUi(page);
-    const calls: string[] = [];
-    page.on('request', (r) => { if (r.url().startsWith(API) && r.method() === 'POST') calls.push(r.url()); });
+    const statuses: number[] = [];
+    page.on('response', (r) => { if (r.url().endsWith('/api/v1/employees') && r.request().method() === 'POST') statuses.push(r.status()); });
     await page.locator('a[href="/employees"]').first().click();
     await page.getByRole('button', { name: /add employee/i }).first().click();
-    await page.getByLabel('First Name').fill('Nina');
-    await page.getByLabel('Last Name').fill('Patel');
-    await page.getByLabel('Email').fill(`nina.${Date.now()}@demo.crmx.com`);
-    await page.getByRole('dialog').getByRole('button', { name: /add employee/i }).click();
-    await page.waitForTimeout(1500);
-    expect(calls.filter((u) => u.includes('/employees')), 'Add Employee should POST /employees').not.toEqual([]);
+    const stamp = Date.now() % 100000;
+    const dialog = page.getByRole('dialog');
+    await dialog.getByLabel('First Name').fill('Nina');
+    await dialog.getByLabel('Last Name').fill(`Patel${stamp}`);
+    await dialog.getByLabel('Email').fill(`nina.${stamp}@demo.crmx.com`);
+    await dialog.getByLabel('Employee Number').fill(`QA${stamp}`);
+    await dialog.getByLabel('Department').click();
+    await page.getByRole('option').first().click();
+    await dialog.getByRole('button', { name: /add employee/i }).click();
+    await expect(page.getByText('Employee added')).toBeVisible({ timeout: 10_000 });
+    expect(statuses, 'Add Employee should save through POST /employees').toEqual([201]);
   });
 });
 
@@ -63,21 +75,28 @@ test.describe('attendance', () => {
 test.describe('leaves', () => {
   test('Apply for Leave dialog submits a request', async ({ page }) => {
     await loginViaUi(page);
-    const calls: string[] = [];
-    page.on('request', (r) => { if (r.url().startsWith(API) && r.method() === 'POST') calls.push(r.url()); });
+    const statuses: number[] = [];
+    page.on('response', (r) => { if (r.url().endsWith('/api/v1/leaves') && r.request().method() === 'POST') statuses.push(r.status()); });
     await page.locator('a[href="/leaves"]').first().click();
     await page.getByRole('button', { name: /apply/i }).first().click();
-    await page.getByRole('button', { name: /submit request/i }).click();
-    await page.waitForTimeout(1500);
-    expect(calls.filter((u) => u.includes('/leaves')), 'Submit should POST a leave request').not.toEqual([]);
+    const dialog = page.getByRole('dialog');
+    await dialog.getByLabel('Leave Type').click();
+    await page.getByRole('option').first().click();
+    const day = futureWeekday();
+    await dialog.getByLabel('Start Date').fill(day);
+    await dialog.getByLabel('End Date').fill(day);
+    await dialog.getByLabel('Reason').fill('E2E apply test');
+    await dialog.getByRole('button', { name: /submit request/i }).click();
+    await expect(page.getByText('Leave request submitted')).toBeVisible({ timeout: 10_000 });
+    expect(statuses, 'Submit should save through POST /leaves').toEqual([201]);
   });
 
   test('manager approves a pending leave request', async ({ page }) => {
-    // Employee files a request through the API (the form above doesn't send one).
+    // Employee files a request through the API, then the manager approves it in the UI.
     const emp = await apiLogin('john.doe@demo.crmx.com');
     const types = await (await emp.get('leaves/types')).json();
     const typeId = (types.data ?? types)[0]?._id ?? (types.data ?? types)[0]?.id;
-    const day = new Date(Date.now() + 20 * 864e5 + Math.floor(Math.random() * 60) * 864e5).toISOString().slice(0, 10);
+    const day = futureWeekday();
     const created = await emp.post('leaves', { data: { leaveTypeId: typeId, startDate: day, endDate: day, reason: 'E2E' } });
     console.log('CREATE LEAVE', created.status(), (await created.text()).slice(0, 200));
     expect(created.ok()).toBeTruthy();
@@ -125,7 +144,7 @@ test.describe('AI insights', () => {
   for (const path of ['analyze/hr', 'analyze/payroll', 'analyze/performance', 'predict/attrition', 'predict/hiring-needs', 'chat', 'generate/report', 'sentiment/analyze']) {
     test(`API /ai/${path} reaches the AI service`, async () => {
       const admin = await apiLogin('admin@demo.crmx.com');
-      const body: Record<string, unknown> = { question: 'Summarise headcount', message: 'hello', reportType: 'headcount', texts: ['great team'] };
+      const body: Record<string, unknown> = { question: 'Summarise headcount', message: 'hello', reportType: 'hr_summary', texts: ['great team'] };
       const r = await admin.post(`ai/${path}`, { data: body });
       console.log(`AI ${path}`, r.status(), (await r.text()).slice(0, 160));
       expect(r.status()).toBeLessThan(400);
