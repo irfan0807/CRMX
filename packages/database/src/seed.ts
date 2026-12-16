@@ -48,6 +48,7 @@ async function main() {
       description: 'Full system access',
       permissions: [
         'users:read', 'users:write', 'users:delete',
+        'roles:read', 'roles:write', 'roles:delete',
         'employees:read', 'employees:write', 'employees:delete',
         'departments:read', 'departments:write', 'departments:delete',
         'attendance:read', 'attendance:write', 'attendance:approve',

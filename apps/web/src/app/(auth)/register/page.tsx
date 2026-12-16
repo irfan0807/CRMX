@@ -73,16 +73,16 @@ export default function RegisterPage() {
   const onSubmit = async (data: RegisterForm) => {
     clearError();
     try {
-      await registerUser({
+      const message = await registerUser({
         firstName: data.firstName,
         lastName: data.lastName,
         email: data.email,
         password: data.password,
       });
-      toast.success('Account created successfully! Please sign in.');
+      toast.success(message || 'Account created. Please sign in.');
       router.push('/login');
     } catch {
-      toast.error(error || 'Registration failed. Please try again.');
+      toast.error(useAuthStore.getState().error || 'Registration failed. Please try again.');
     }
   };
 

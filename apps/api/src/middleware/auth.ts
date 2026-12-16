@@ -74,6 +74,22 @@ export const authenticate = async (
   }
 };
 
+/**
+ * Roles are stored with coarse permissions ("employees:write", "tenants:manage"), while
+ * routes ask for specific ones ("employees:create", "employees:update"). A "write"
+ * permission covers create and update; a "manage" permission covers everything on
+ * that resource.
+ */
+export const grantsPermission = (userPermissions: string[], permission: string): boolean => {
+  if (userPermissions.includes(permission)) return true;
+  const [resource, action] = permission.split(':');
+  if (userPermissions.includes(`${resource}:manage`)) return true;
+  if ((action === 'create' || action === 'update') && userPermissions.includes(`${resource}:write`)) {
+    return true;
+  }
+  return false;
+};
+
 export const requirePermissions = (...permissions: string[]) => {
   return (req: AuthRequest, res: Response, next: NextFunction) => {
     if (!req.user) {
@@ -88,7 +104,7 @@ export const requirePermissions = (...permissions: string[]) => {
     }
 
     const hasPermission = permissions.some((permission) =>
-      userPermissions.includes(permission),
+      grantsPermission(userPermissions, permission),
     );
 
     if (!hasPermission) {

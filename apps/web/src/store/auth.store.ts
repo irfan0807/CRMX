@@ -14,9 +14,9 @@ export interface User {
   };
   employee?: {
     id: string;
-    employeeNumber: string;
-    departmentId: string;
-    designationId: string;
+    employeeNumber?: string;
+    departmentId?: string;
+    designationId?: string;
   };
   tenantId: string;
   status: string;
@@ -34,7 +34,7 @@ interface AuthState {
   // Actions
   login: (email: string, password: string) => Promise<void>;
   logout: () => Promise<void>;
-  register: (data: { email: string; password: string; firstName: string; lastName: string }) => Promise<void>;
+  register: (data: { email: string; password: string; firstName: string; lastName: string }) => Promise<string | undefined>;
   refreshAuth: () => Promise<void>;
   updateProfile: (data: Partial<User>) => Promise<void>;
   clearError: () => void;
@@ -74,10 +74,10 @@ export const useAuthStore = create<AuthState>()(
             error: null,
           });
         } catch (error: unknown) {
-          const err = error as { response?: { data?: { message?: string } } };
+          const err = error as { response?: { data?: { message?: string; error?: string } } };
           set({
             isLoading: false,
-            error: err.response?.data?.message || 'Login failed',
+            error: err.response?.data?.error || err.response?.data?.message || 'Login failed',
           });
           throw error;
         }
@@ -110,13 +110,14 @@ export const useAuthStore = create<AuthState>()(
       register: async (data) => {
         set({ isLoading: true, error: null });
         try {
-          await authApi.register(data);
+          const response = await authApi.register(data);
           set({ isLoading: false });
+          return response.data?.message as string | undefined;
         } catch (error: unknown) {
-          const err = error as { response?: { data?: { message?: string } } };
+          const err = error as { response?: { data?: { message?: string; error?: string } } };
           set({
             isLoading: false,
-            error: err.response?.data?.message || 'Registration failed',
+            error: err.response?.data?.error || err.response?.data?.message || 'Registration failed',
           });
           throw error;
         }
@@ -154,10 +155,10 @@ export const useAuthStore = create<AuthState>()(
             isLoading: false,
           });
         } catch (error: unknown) {
-          const err = error as { response?: { data?: { message?: string } } };
+          const err = error as { response?: { data?: { message?: string; error?: string } } };
           set({
             isLoading: false,
-            error: err.response?.data?.message || 'Update failed',
+            error: err.response?.data?.error || err.response?.data?.message || 'Update failed',
           });
           throw error;
         }
