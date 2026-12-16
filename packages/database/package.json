@@ -2,7 +2,8 @@
   "name": "@super-crm/database",
   "version": "1.0.0",
   "private": true,
-  "main": "src/index.ts",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
   "scripts": {
     "seed": "ts-node src/seed.ts",
     "build": "tsc"

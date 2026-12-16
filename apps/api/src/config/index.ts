@@ -17,7 +17,7 @@ export const config = {
   nodeEnv: process.env.NODE_ENV || 'development',
 
   // CORS
-  corsOrigins: (process.env.CORS_ORIGINS || 'http://localhost:3000').split(','),
+  corsOrigins: (process.env.CORS_ORIGINS || 'http://localhost:3000,http://localhost:3001').split(','),
 
   // Database
   mongodbUri: requireEnv('MONGODB_URI'),
@@ -56,7 +56,7 @@ export const config = {
   },
 
   // Public URL of the web app (used in emailed links)
-  appUrl: process.env.APP_URL || 'http://localhost:3000',
+  appUrl: process.env.APP_URL || 'http://localhost:3001',
 
   // Local directory for uploaded files
   uploadDir: process.env.UPLOAD_DIR || 'uploads',
@@ -77,6 +77,12 @@ export const config = {
   },
   
   // Security
+  // Rate limiting: requests per IP per 15 minutes
+  rateLimit: {
+    max: parseInt(process.env.RATE_LIMIT_MAX || '1000', 10),
+    authMax: parseInt(process.env.AUTH_RATE_LIMIT_MAX || '20', 10),
+  },
+
   security: {
     bcryptRounds: parseInt(process.env.BCRYPT_ROUNDS || '12', 10),
     encryptionKey: requireEnv('ENCRYPTION_KEY'),
