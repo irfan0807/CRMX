@@ -43,6 +43,9 @@ function load(company) {
 const SPM = load('supermology');
 const KRS = load('kairos');
 
+// A fresh random password for one-off sign-ups that are never used again.
+const throwawayPassword = () => randomBytes(12).toString('base64url') + 'aA1!';
+
 async function token(email, password, extra = {}) {
   const r = await api.post('/auth/login', { body: { email, password, ...extra } });
   return r.ok ? r.data.accessToken : null;
@@ -294,12 +297,12 @@ for (const [m, path, body, label] of mixes) {
 // ---------------------------------------------------------------------------
 {
   const email = `stranger.${randomBytes(3).toString('hex')}@gmail.com`;
-  const r = await api.post('/auth/register', { body: { email, password: `Str!${randomBytes(9).toString('base64url')}`, firstName: 'Random', lastName: 'Stranger', tenantId: KRS.S.tenantId } });
+  const r = await api.post('/auth/register', { body: { email, password: throwawayPassword(), firstName: 'Random', lastName: 'Stranger', tenantId: KRS.S.tenantId } });
   // the sign-up form normalises Gmail addresses (drops the dots), so match on the random tag
   const u = await db.collection('users').findOne({ email: new RegExp(email.split('@')[0].replace(/\./g, '') + '@') });
   probe('outsiders', 'A stranger cannot add themselves to Kairos by knowing its id', !u, `sign-up with Kairos's id answered ${r.status}${u ? `, and a ${u.status} account now waits in Kairos's approval queue` : ''}`);
   const email2 = `fake.${randomBytes(3).toString('hex')}@supermology.com`;
-  const r2 = await api.post('/auth/register', { body: { email: email2, password: `Str!${randomBytes(9).toString('base64url')}`, firstName: 'Fake', lastName: 'Staff', tenantId: KRS.S.tenantId } });
+  const r2 = await api.post('/auth/register', { body: { email: email2, password: throwawayPassword(), firstName: 'Fake', lastName: 'Staff', tenantId: KRS.S.tenantId } });
   const u2 = await db.collection('users').findOne({ email: email2 });
   probe('outsiders', "A Supermology address cannot sign up into Kairos", !u2 || tenantName.get(String(u2.tenantId)) !== 'Kairos', `answered ${r2.status}${u2 ? `, account created in ${tenantName.get(String(u2.tenantId))}` : ''}`);
 }

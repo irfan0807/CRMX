@@ -145,11 +145,17 @@ describe('tenant isolation', () => {
   it('cannot change its own tenant plan or limits', async () => {
     const res = await asA('put', `/api/v1/tenants/${A.tenantId}`)
       .send({ name: 'Renamed A', subscriptionTier: 'UNLIMITED', maxEmployees: 100000 });
-    expect(res.status).toBe(200);
-    const tenant = await db.Tenant.findById(A.tenantId).lean();
-    expect(tenant?.name).toBe('Renamed A');
+    // Plan and limits belong to the platform owner, so the whole change is refused and nothing moves.
+    expect(res.status).toBe(403);
+    let tenant = await db.Tenant.findById(A.tenantId).lean();
     expect(tenant?.subscriptionTier).toBe('STARTER');
     expect(tenant?.maxEmployees).toBe(50);
+    // The company's own details can still be changed.
+    const rename = await asA('put', `/api/v1/tenants/${A.tenantId}`).send({ name: 'Renamed A' });
+    expect(rename.status).toBe(200);
+    tenant = await db.Tenant.findById(A.tenantId).lean();
+    expect(tenant?.name).toBe('Renamed A');
+    expect(tenant?.subscriptionTier).toBe('STARTER');
   });
 });
 
