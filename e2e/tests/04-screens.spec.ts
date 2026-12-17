@@ -31,7 +31,11 @@ async function check(page: Page, size: string, path: string) {
       for (const el of Array.from(document.querySelectorAll('body *'))) {
         const r = el.getBoundingClientRect();
         const pr = el.parentElement?.getBoundingClientRect();
-        if (r.width > 0 && r.right > w && (!pr || pr.right <= w)) {
+        let scrolled = false;
+        for (let a = el.parentElement; a; a = a.parentElement) {
+          if (['auto', 'scroll', 'hidden'].includes(getComputedStyle(a).overflowX)) { scrolled = true; break; }
+        }
+        if (!scrolled && r.width > 0 && r.right > w && (!pr || pr.right <= w)) {
           out.push(`${el.tagName.toLowerCase()}.${String((el as HTMLElement).className).slice(0, 90)} right=${Math.round(r.right)} "${(el.textContent || '').trim().slice(0, 30)}"`);
         }
         if (out.length >= 6) break;
@@ -41,7 +45,10 @@ async function check(page: Page, size: string, path: string) {
     console.log(`WIDE ${size} /${path}\n  ${wide.join('\n  ')}`);
   }
   await page.screenshot({ path: `screenshots/${size}/${path}.png`, fullPage: true });
-  const serious = problems.filter((p) => p.kind.startsWith('HTTP') || p.kind === 'network' || p.kind === 'pageerror');
+  // A request cut short because the test moved on to the next page (ERR_ABORTED) is not a fault.
+  const serious = problems.filter(
+    (p) => (p.kind.startsWith('HTTP') || p.kind === 'network' || p.kind === 'pageerror') && !p.detail.includes('ERR_ABORTED'),
+  );
   console.log(`SCREEN ${size} /${path} chars=${body.length} overflow=${overflow} problems=${JSON.stringify(serious)}`);
   expect(body.length, 'the screen shows content').toBeGreaterThan(50);
   expect(serious, 'no errors on the screen').toEqual([]);

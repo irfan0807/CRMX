@@ -54,7 +54,7 @@ export function Header({ title, subtitle, actions }: HeaderProps) {
   return (
     <header
       className={cn(
-        'sticky top-0 z-20 flex h-16 items-center gap-2 md:gap-4 border-b bg-background/95 backdrop-blur supports-[backdrop-filter]:bg-background/60 px-4 md:px-6'
+        'sticky top-0 z-20 flex min-h-[4rem] flex-wrap items-center gap-2 py-2 md:h-16 md:flex-nowrap md:gap-4 md:py-0 border-b bg-background/95 backdrop-blur supports-[backdrop-filter]:bg-background/60 px-4 md:px-6'
       )}
     >
       {/* Mobile menu button */}
@@ -94,10 +94,14 @@ export function Header({ title, subtitle, actions }: HeaderProps) {
       </form>
       <div className="flex-1 sm:hidden" />
 
-      {/* Actions */}
-      <div className="flex items-center gap-2">
-        {actions}
+      {/* Page actions: their own scrollable row under the title on phones */}
+      {actions && (
+        <div className="order-last flex w-full items-center gap-2 overflow-x-auto pb-1 md:order-none md:w-auto md:overflow-visible md:pb-0">
+          {actions}
+        </div>
+      )}
 
+      <div className="flex items-center gap-2">
         {/* Theme Toggle */}
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
