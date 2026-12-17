@@ -283,6 +283,56 @@ router.get(
 
 /**
  * @swagger
+ * /payroll/tax-openings:
+ *   post:
+ *     tags: [Payroll]
+ *     summary: Load salary and income tax already paid this financial year outside CRMX
+ *     description: >
+ *       Body { openings: [{ employeeId, financialYear (e.g. 2026-27), grossSalary, incomeTaxDeducted,
+ *       professionalTax?, employeePf? }] }. Used for TDS when a company moves to CRMX mid-year
+ *       or an employee joins from another employer. Re-sending replaces the figures.
+ *     security:
+ *       - bearerAuth: []
+ */
+router.post(
+  '/tax-openings',
+  requirePermissions('payroll:manage'),
+  validate([
+    body('openings').isArray({ min: 1, max: 5000 }),
+    body('openings.*.employeeId').notEmpty(),
+    body('openings.*.financialYear').matches(/^\d{4}-\d{2}$/),
+    body('openings.*.grossSalary').isFloat({ min: 0 }),
+    body('openings.*.incomeTaxDeducted').isFloat({ min: 0 }),
+    body('openings.*.professionalTax').optional().isFloat({ min: 0 }),
+    body('openings.*.employeePf').optional().isFloat({ min: 0 }),
+  ]),
+  async (req: AuthRequest, res) => {
+    const tenantId = req.user!.tenantId;
+    const openings: any[] = req.body.openings;
+    const ids = [...new Set(openings.map((o) => String(o.employeeId)))];
+    if (ids.some((id) => !Types.ObjectId.isValid(id))) throw new BadRequestError('Invalid employeeId');
+    const found = await db.Employee.find({ tenantId, _id: { $in: ids }, deletedAt: null }).select('_id').lean();
+    if (found.length !== ids.length) throw new NotFoundError('Employee not found');
+    const result = await db.TaxOpening.bulkWrite(openings.map((o) => ({
+      updateOne: {
+        filter: { tenantId, employeeId: o.employeeId, financialYear: o.financialYear },
+        update: {
+          $set: {
+            grossSalary: Number(o.grossSalary),
+            incomeTaxDeducted: Number(o.incomeTaxDeducted),
+            professionalTax: Number(o.professionalTax || 0),
+            employeePf: Number(o.employeePf || 0),
+          },
+        },
+        upsert: true,
+      },
+    })));
+    res.json({ saved: result.upsertedCount + result.matchedCount });
+  },
+);
+
+/**
+ * @swagger
  * /payroll/payslips:
  *   post:
  *     tags: [Payroll]
@@ -344,6 +394,7 @@ router.post(
         currency: calc.currency,
         paidDays: calc.paidDays,
         lossOfPayDays: calc.lossOfPayDays,
+        incomeTax: calc.incomeTax,
         status: 'DRAFT',
       });
     } catch (e: any) {

@@ -1,29 +1,18 @@
 {
- "total": 23984,
- "server5xx": 7,
- "client4xx": 145,
+ "total": 23997,
+ "server5xx": 0,
+ "client4xx": 138,
  "rows": [
   {
    "route": "POST /auth/login",
-   "requests": 1371,
-   "ok": 1366,
+   "requests": 1375,
+   "ok": 1374,
    "client4xx": 1,
    "server5xx": 0,
-   "networkErr": 4,
-   "p50": 7811,
-   "p95": 31459,
-   "max": 53700
-  },
-  {
-   "route": "POST /attendance/clock-in",
-   "requests": 664,
-   "ok": 639,
-   "client4xx": 22,
-   "server5xx": 0,
-   "networkErr": 3,
-   "p50": 2330,
-   "p95": 26930,
-   "max": 49501
+   "networkErr": 0,
+   "p50": 2135,
+   "p95": 8842,
+   "max": 9036
   },
   {
    "route": "POST /users",
@@ -32,64 +21,9 @@
    "client4xx": 0,
    "server5xx": 0,
    "networkErr": 0,
-   "p50": 7796,
-   "p95": 8153,
-   "max": 10960
-  },
-  {
-   "route": "POST /leaves",
-   "requests": 1830,
-   "ok": 1781,
-   "client4xx": 49,
-   "server5xx": 0,
-   "networkErr": 0,
-   "p50": 121,
-   "p95": 2995,
-   "max": 6486
-  },
-  {
-   "route": "POST /leaves/:id/reject",
-   "requests": 146,
-   "ok": 146,
-   "client4xx": 0,
-   "server5xx": 0,
-   "networkErr": 0,
-   "p50": 122,
-   "p95": 2680,
-   "max": 4224
-  },
-  {
-   "route": "POST /performance/reviews/:id/acknowledge",
-   "requests": 476,
-   "ok": 476,
-   "client4xx": 0,
-   "server5xx": 0,
-   "networkErr": 0,
-   "p50": 78,
-   "p95": 2257,
-   "max": 3092
-  },
-  {
-   "route": "POST /leaves/:id/approve",
-   "requests": 1651,
-   "ok": 1616,
-   "client4xx": 35,
-   "server5xx": 0,
-   "networkErr": 0,
-   "p50": 118,
-   "p95": 2001,
-   "max": 5222
-  },
-  {
-   "route": "POST /performance/reviews/:id/submit",
-   "requests": 611,
-   "ok": 611,
-   "client4xx": 0,
-   "server5xx": 0,
-   "networkErr": 0,
-   "p50": 126,
-   "p95": 1095,
-   "max": 3109
+   "p50": 2045,
+   "p95": 2164,
+   "max": 2292
   },
   {
    "route": "POST /ai/generate/report",
@@ -98,20 +32,9 @@
    "client4xx": 0,
    "server5xx": 0,
    "networkErr": 0,
-   "p50": 467,
-   "p95": 681,
-   "max": 681
-  },
-  {
-   "route": "POST /ai/predict/attrition",
-   "requests": 11,
-   "ok": 11,
-   "client4xx": 0,
-   "server5xx": 0,
-   "networkErr": 0,
-   "p50": 378,
-   "p95": 654,
-   "max": 654
+   "p50": 437,
+   "p95": 651,
+   "max": 651
   },
   {
    "route": "POST /ai/analyze/hr",
@@ -120,20 +43,31 @@
    "client4xx": 0,
    "server5xx": 0,
    "networkErr": 0,
-   "p50": 570,
-   "p95": 630,
-   "max": 630
+   "p50": 421,
+   "p95": 640,
+   "max": 640
   },
   {
    "route": "POST /ai/chat",
-   "requests": 163,
-   "ok": 163,
+   "requests": 164,
+   "ok": 164,
    "client4xx": 0,
    "server5xx": 0,
    "networkErr": 0,
-   "p50": 439,
-   "p95": 620,
-   "max": 698
+   "p50": 493,
+   "p95": 637,
+   "max": 739
+  },
+  {
+   "route": "POST /ai/predict/attrition",
+   "requests": 11,
+   "ok": 11,
+   "client4xx": 0,
+   "server5xx": 0,
+   "networkErr": 0,
+   "p50": 406,
+   "p95": 559,
+   "max": 559
   },
   {
    "route": "GET /analytics/attendance",
@@ -142,42 +76,20 @@
    "client4xx": 0,
    "server5xx": 0,
    "networkErr": 0,
-   "p50": 237,
-   "p95": 474,
-   "max": 474
-  },
-  {
-   "route": "POST /leaves/:id/cancel",
-   "requests": 90,
-   "ok": 90,
-   "client4xx": 0,
-   "server5xx": 0,
-   "networkErr": 0,
-   "p50": 30,
-   "p95": 450,
-   "max": 3545
+   "p50": 251,
+   "p95": 554,
+   "max": 554
   },
   {
    "route": "POST /attendance/clock-out",
    "requests": 646,
-   "ok": 639,
-   "client4xx": 7,
-   "server5xx": 0,
-   "networkErr": 0,
-   "p50": 353,
-   "p95": 416,
-   "max": 784
-  },
-  {
-   "route": "POST /attendance/bulk",
-   "requests": 126,
-   "ok": 126,
+   "ok": 646,
    "client4xx": 0,
    "server5xx": 0,
    "networkErr": 0,
-   "p50": 359,
-   "p95": 403,
-   "max": 433
+   "p50": 373,
+   "p95": 450,
+   "max": 1069
   },
   {
    "route": "POST /tenants/:id/admins",
@@ -186,9 +98,20 @@
    "client4xx": 0,
    "server5xx": 0,
    "networkErr": 0,
-   "p50": 360,
-   "p95": 360,
-   "max": 360
+   "p50": 370,
+   "p95": 370,
+   "max": 370
+  },
+  {
+   "route": "POST /attendance/bulk",
+   "requests": 126,
+   "ok": 126,
+   "client4xx": 0,
+   "server5xx": 0,
+   "networkErr": 0,
+   "p50": 328,
+   "p95": 370,
+   "max": 412
   },
   {
    "route": "GET /analytics/dashboard",
@@ -197,64 +120,9 @@
    "client4xx": 0,
    "server5xx": 0,
    "networkErr": 0,
-   "p50": 240,
-   "p95": 336,
-   "max": 447
-  },
-  {
-   "route": "GET /analytics/hr",
-   "requests": 54,
-   "ok": 54,
-   "client4xx": 0,
-   "server5xx": 0,
-   "networkErr": 0,
-   "p50": 206,
-   "p95": 295,
-   "max": 364
-  },
-  {
-   "route": "POST /employees",
-   "requests": 658,
-   "ok": 658,
-   "client4xx": 0,
-   "server5xx": 0,
-   "networkErr": 0,
-   "p50": 227,
-   "p95": 290,
-   "max": 398
-  },
-  {
-   "route": "POST /performance/reviews",
-   "requests": 616,
-   "ok": 611,
-   "client4xx": 5,
-   "server5xx": 0,
-   "networkErr": 0,
-   "p50": 206,
-   "p95": 289,
-   "max": 348
-  },
-  {
-   "route": "GET /leaves/requests",
-   "requests": 326,
-   "ok": 326,
-   "client4xx": 0,
-   "server5xx": 0,
-   "networkErr": 0,
-   "p50": 191,
-   "p95": 284,
-   "max": 433
-  },
-  {
-   "route": "GET /employees/stats/overview",
-   "requests": 54,
-   "ok": 54,
-   "client4xx": 0,
-   "server5xx": 0,
-   "networkErr": 0,
-   "p50": 146,
-   "p95": 254,
-   "max": 285
+   "p50": 246,
+   "p95": 328,
+   "max": 379
   },
   {
    "route": "GET /analytics/payroll",
@@ -263,31 +131,42 @@
    "client4xx": 0,
    "server5xx": 0,
    "networkErr": 0,
-   "p50": 191,
-   "p95": 242,
-   "max": 242
+   "p50": 205,
+   "p95": 314,
+   "max": 314
   },
   {
-   "route": "POST /payroll/payslips",
-   "requests": 1312,
-   "ok": 1292,
-   "client4xx": 20,
-   "server5xx": 0,
-   "networkErr": 0,
-   "p50": 202,
-   "p95": 242,
-   "max": 301
-  },
-  {
-   "route": "GET /employees",
-   "requests": 327,
-   "ok": 327,
+   "route": "POST /employees",
+   "requests": 658,
+   "ok": 658,
    "client4xx": 0,
    "server5xx": 0,
    "networkErr": 0,
-   "p50": 140,
-   "p95": 230,
-   "max": 313
+   "p50": 223,
+   "p95": 308,
+   "max": 440
+  },
+  {
+   "route": "GET /analytics/hr",
+   "requests": 54,
+   "ok": 54,
+   "client4xx": 0,
+   "server5xx": 0,
+   "networkErr": 0,
+   "p50": 202,
+   "p95": 276,
+   "max": 341
+  },
+  {
+   "route": "GET /leaves/requests",
+   "requests": 326,
+   "ok": 326,
+   "client4xx": 0,
+   "server5xx": 0,
+   "networkErr": 0,
+   "p50": 189,
+   "p95": 273,
+   "max": 333
   },
   {
    "route": "GET /leaves/calendar/view",
@@ -296,9 +175,31 @@
    "client4xx": 0,
    "server5xx": 0,
    "networkErr": 0,
-   "p50": 138,
-   "p95": 225,
-   "max": 284
+   "p50": 117,
+   "p95": 264,
+   "max": 312
+  },
+  {
+   "route": "POST /payroll/payslips",
+   "requests": 1312,
+   "ok": 1292,
+   "client4xx": 20,
+   "server5xx": 0,
+   "networkErr": 0,
+   "p50": 209,
+   "p95": 250,
+   "max": 308
+  },
+  {
+   "route": "POST /performance/reviews",
+   "requests": 616,
+   "ok": 611,
+   "client4xx": 5,
+   "server5xx": 0,
+   "networkErr": 0,
+   "p50": 170,
+   "p95": 223,
+   "max": 272
   },
   {
    "route": "POST /payroll/salary-records",
@@ -307,9 +208,86 @@
    "client4xx": 0,
    "server5xx": 0,
    "networkErr": 0,
-   "p50": 174,
-   "p95": 216,
-   "max": 306
+   "p50": 149,
+   "p95": 197,
+   "max": 248
+  },
+  {
+   "route": "GET /employees/stats/overview",
+   "requests": 54,
+   "ok": 54,
+   "client4xx": 0,
+   "server5xx": 0,
+   "networkErr": 0,
+   "p50": 151,
+   "p95": 189,
+   "max": 209
+  },
+  {
+   "route": "GET /employees",
+   "requests": 328,
+   "ok": 328,
+   "client4xx": 0,
+   "server5xx": 0,
+   "networkErr": 0,
+   "p50": 137,
+   "p95": 188,
+   "max": 236
+  },
+  {
+   "route": "POST /performance/reviews/:id/submit",
+   "requests": 611,
+   "ok": 611,
+   "client4xx": 0,
+   "server5xx": 0,
+   "networkErr": 0,
+   "p50": 105,
+   "p95": 169,
+   "max": 214
+  },
+  {
+   "route": "POST /payroll/tax-openings",
+   "requests": 1,
+   "ok": 1,
+   "client4xx": 0,
+   "server5xx": 0,
+   "networkErr": 0,
+   "p50": 147,
+   "p95": 147,
+   "max": 147
+  },
+  {
+   "route": "POST /leaves",
+   "requests": 1830,
+   "ok": 1781,
+   "client4xx": 49,
+   "server5xx": 0,
+   "networkErr": 0,
+   "p50": 100,
+   "p95": 145,
+   "max": 225
+  },
+  {
+   "route": "POST /leaves/:id/reject",
+   "requests": 146,
+   "ok": 146,
+   "client4xx": 0,
+   "server5xx": 0,
+   "networkErr": 0,
+   "p50": 101,
+   "p95": 144,
+   "max": 170
+  },
+  {
+   "route": "POST /leaves/:id/approve",
+   "requests": 1651,
+   "ok": 1616,
+   "client4xx": 35,
+   "server5xx": 0,
+   "networkErr": 0,
+   "p50": 102,
+   "p95": 143,
+   "max": 289
   },
   {
    "route": "GET /leaves/my/balances",
@@ -318,20 +296,20 @@
    "client4xx": 0,
    "server5xx": 0,
    "networkErr": 0,
-   "p50": 98,
-   "p95": 147,
-   "max": 308
+   "p50": 97,
+   "p95": 130,
+   "max": 243
   },
   {
-   "route": "POST /leaves/balances/opening",
-   "requests": 21,
-   "ok": 21,
+   "route": "POST /performance/reviews/:id/acknowledge",
+   "requests": 476,
+   "ok": 476,
    "client4xx": 0,
    "server5xx": 0,
    "networkErr": 0,
-   "p50": 9,
-   "p95": 129,
-   "max": 182
+   "p50": 53,
+   "p95": 109,
+   "max": 201
   },
   {
    "route": "GET /announcements",
@@ -341,8 +319,19 @@
    "server5xx": 0,
    "networkErr": 0,
    "p50": 76,
-   "p95": 117,
-   "max": 288
+   "p95": 104,
+   "max": 237
+  },
+  {
+   "route": "GET /payroll/payslips/my",
+   "requests": 2170,
+   "ok": 2170,
+   "client4xx": 0,
+   "server5xx": 0,
+   "networkErr": 0,
+   "p50": 66,
+   "p95": 100,
+   "max": 211
   },
   {
    "route": "POST /payroll/payslips/:id/approve",
@@ -351,8 +340,19 @@
    "client4xx": 0,
    "server5xx": 0,
    "networkErr": 0,
-   "p50": 83,
-   "p95": 110,
+   "p50": 76,
+   "p95": 100,
+   "max": 148
+  },
+  {
+   "route": "POST /leaves/balances/opening",
+   "requests": 21,
+   "ok": 21,
+   "client4xx": 0,
+   "server5xx": 0,
+   "networkErr": 0,
+   "p50": 10,
+   "p95": 97,
    "max": 151
   },
   {
@@ -362,20 +362,20 @@
    "client4xx": 0,
    "server5xx": 0,
    "networkErr": 0,
-   "p50": 81,
-   "p95": 107,
-   "max": 143
+   "p50": 76,
+   "p95": 97,
+   "max": 119
   },
   {
-   "route": "GET /payroll/payslips/my",
-   "requests": 2170,
-   "ok": 2170,
+   "route": "POST /leaves/:id/cancel",
+   "requests": 90,
+   "ok": 90,
    "client4xx": 0,
    "server5xx": 0,
    "networkErr": 0,
-   "p50": 68,
-   "p95": 105,
-   "max": 273
+   "p50": 27,
+   "p95": 95,
+   "max": 161
   },
   {
    "route": "GET /attendance/my",
@@ -384,9 +384,9 @@
    "client4xx": 0,
    "server5xx": 0,
    "networkErr": 0,
-   "p50": 66,
-   "p95": 99,
-   "max": 227
+   "p50": 64,
+   "p95": 95,
+   "max": 216
   },
   {
    "route": "POST /departments",
@@ -395,9 +395,9 @@
    "client4xx": 0,
    "server5xx": 0,
    "networkErr": 0,
-   "p50": 27,
-   "p95": 70,
-   "max": 70
+   "p50": 24,
+   "p95": 86,
+   "max": 86
   },
   {
    "route": "GET /attendance/summary",
@@ -406,64 +406,9 @@
    "client4xx": 0,
    "server5xx": 0,
    "networkErr": 0,
-   "p50": 38,
-   "p95": 38,
-   "max": 38
-  },
-  {
-   "route": "POST /tenants",
-   "requests": 2,
-   "ok": 1,
-   "client4xx": 1,
-   "server5xx": 0,
-   "networkErr": 0,
-   "p50": 36,
-   "p95": 36,
-   "max": 36
-  },
-  {
-   "route": "PUT /employees/:id",
-   "requests": 22,
-   "ok": 22,
-   "client4xx": 0,
-   "server5xx": 0,
-   "networkErr": 0,
-   "p50": 23,
-   "p95": 30,
-   "max": 31
-  },
-  {
-   "route": "GET /tenants/current/roles",
-   "requests": 1,
-   "ok": 1,
-   "client4xx": 0,
-   "server5xx": 0,
-   "networkErr": 0,
-   "p50": 23,
-   "p95": 23,
-   "max": 23
-  },
-  {
-   "route": "PUT /payroll/config",
-   "requests": 2,
-   "ok": 2,
-   "client4xx": 0,
-   "server5xx": 0,
-   "networkErr": 0,
-   "p50": 22,
-   "p95": 22,
-   "max": 22
-  },
-  {
-   "route": "GET /employees/:id",
-   "requests": 1,
-   "ok": 1,
-   "client4xx": 0,
-   "server5xx": 0,
-   "networkErr": 0,
-   "p50": 22,
-   "p95": 22,
-   "max": 22
+   "p50": 44,
+   "p95": 44,
+   "max": 44
   },
   {
    "route": "PUT /departments/:id",
@@ -472,14 +417,69 @@
    "client4xx": 0,
    "server5xx": 0,
    "networkErr": 0,
-   "p50": 16,
-   "p95": 19,
-   "max": 19
+   "p50": 17,
+   "p95": 31,
+   "max": 31
   },
   {
-   "route": "GET /payroll/config",
-   "requests": 1,
+   "route": "POST /tenants",
+   "requests": 2,
    "ok": 1,
+   "client4xx": 1,
+   "server5xx": 0,
+   "networkErr": 0,
+   "p50": 29,
+   "p95": 29,
+   "max": 29
+  },
+  {
+   "route": "PUT /employees/:id",
+   "requests": 22,
+   "ok": 22,
+   "client4xx": 0,
+   "server5xx": 0,
+   "networkErr": 0,
+   "p50": 21,
+   "p95": 28,
+   "max": 33
+  },
+  {
+   "route": "POST /attendance/clock-in",
+   "requests": 668,
+   "ok": 646,
+   "client4xx": 22,
+   "server5xx": 0,
+   "networkErr": 0,
+   "p50": 14,
+   "p95": 26,
+   "max": 80
+  },
+  {
+   "route": "GET /employees/:id",
+   "requests": 3,
+   "ok": 3,
+   "client4xx": 0,
+   "server5xx": 0,
+   "networkErr": 0,
+   "p50": 19,
+   "p95": 22,
+   "max": 22
+  },
+  {
+   "route": "GET /payroll/payslips/:id",
+   "requests": 2,
+   "ok": 1,
+   "client4xx": 1,
+   "server5xx": 0,
+   "networkErr": 0,
+   "p50": 20,
+   "p95": 20,
+   "max": 20
+  },
+  {
+   "route": "PUT /payroll/config",
+   "requests": 2,
+   "ok": 2,
    "client4xx": 0,
    "server5xx": 0,
    "networkErr": 0,
@@ -488,10 +488,21 @@
    "max": 18
   },
   {
-   "route": "GET /payroll/payslips/:id",
-   "requests": 2,
+   "route": "GET /tenants/current/roles",
+   "requests": 1,
    "ok": 1,
-   "client4xx": 1,
+   "client4xx": 0,
+   "server5xx": 0,
+   "networkErr": 0,
+   "p50": 17,
+   "p95": 17,
+   "max": 17
+  },
+  {
+   "route": "PUT /users/:id",
+   "requests": 1,
+   "ok": 1,
+   "client4xx": 0,
    "server5xx": 0,
    "networkErr": 0,
    "p50": 17,
@@ -510,26 +521,15 @@
    "max": 15
   },
   {
-   "route": "POST /announcements/calendar/holidays",
-   "requests": 5,
-   "ok": 5,
-   "client4xx": 0,
-   "server5xx": 0,
-   "networkErr": 0,
-   "p50": 12,
-   "p95": 15,
-   "max": 15
-  },
-  {
-   "route": "PUT /users/:id",
+   "route": "GET /payroll/config",
    "requests": 1,
    "ok": 1,
    "client4xx": 0,
    "server5xx": 0,
    "networkErr": 0,
-   "p50": 14,
-   "p95": 14,
-   "max": 14
+   "p50": 13,
+   "p95": 13,
+   "max": 13
   },
   {
    "route": "GET /leaves/:id",
@@ -538,9 +538,20 @@
    "client4xx": 1,
    "server5xx": 0,
    "networkErr": 0,
-   "p50": 10,
-   "p95": 10,
-   "max": 10
+   "p50": 12,
+   "p95": 12,
+   "max": 12
+  },
+  {
+   "route": "POST /announcements/calendar/holidays",
+   "requests": 5,
+   "ok": 5,
+   "client4xx": 0,
+   "server5xx": 0,
+   "networkErr": 0,
+   "p50": 8,
+   "p95": 11,
+   "max": 11
   },
   {
    "route": "GET /attendance",
@@ -565,7 +576,7 @@
    "max": 6
   },
   {
-   "route": "PUT /tenants/:id",
+   "route": "GET /tenants/:id",
    "requests": 1,
    "ok": 0,
    "client4xx": 1,
@@ -576,19 +587,16 @@
    "max": 6
   },
   {
-   "route": "GET /tenants/:id",
+   "route": "PUT /tenants/:id",
    "requests": 1,
    "ok": 0,
    "client4xx": 1,
    "server5xx": 0,
    "networkErr": 0,
-   "p50": 5,
-   "p95": 5,
-   "max": 5
+   "p50": 6,
+   "p95": 6,
+   "max": 6
   }
  ],
- "errorSamples": {
-  "POST /auth/login 0": "{\"networkError\":\"ECONNRESET\"}",
-  "POST /attendance/clock-in 0": "{\"networkError\":\"ECONNRESET\"}"
- }
+ "errorSamples": {}
 }

@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { body, query } from 'express-validator';
 import dayjs from 'dayjs';
+import { tenantToday } from '../services/tenant-time';
 import { db, paginate } from '../config/database';
 import { validate } from '../middleware/validate';
 import { authenticate, requirePermissions, AuthRequest } from '../middleware/auth';
@@ -126,10 +127,12 @@ router.post(
       throw new BadRequestError('No employee profile linked');
     }
 
-    const today = dayjs().format('YYYY-MM-DD');
+    // The working day where the company is, not the server's (UTC) day.
+    const today = await tenantToday(req.user!.tenantId);
 
     // Check existing record
     const existing = await db.AttendanceRecord.findOne({
+      tenantId: req.user!.tenantId,
       employeeId: req.user!.employeeId,
       date: new Date(today),
     });
@@ -185,12 +188,24 @@ router.post(
       throw new BadRequestError('No employee profile linked');
     }
 
-    const today = dayjs().format('YYYY-MM-DD');
+    const today = await tenantToday(req.user!.tenantId);
 
-    const record = await db.AttendanceRecord.findOne({
+    let record = await db.AttendanceRecord.findOne({
+      tenantId: req.user!.tenantId,
       employeeId: req.user!.employeeId,
       date: new Date(today),
     });
+    // A shift that started yesterday (a night shift) is closed on the day it started.
+    if (!record || !record.clockIn) {
+      const open = await db.AttendanceRecord.findOne({
+        tenantId: req.user!.tenantId,
+        employeeId: req.user!.employeeId,
+        date: { $lt: new Date(today) },
+        clockIn: { $gte: new Date(Date.now() - 20 * 60 * 60 * 1000) },
+        clockOut: null,
+      }).sort({ clockIn: -1 });
+      if (open) record = open;
+    }
 
     if (!record || !record.clockIn) {
       throw new BadRequestError('No clock-in record found for today');

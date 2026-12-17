@@ -64,10 +64,51 @@ What changed in CRMX:
 - **Dashboards.** Id strings are now turned into ObjectIds in aggregate pipelines, so every analytics query
   finds the company's data again. Leave balances got their missing `leaveType` link, which ended the 500.
 
-Still open (not part of this round): the morning sign-in rush (p95 37 s), the per-IP sign-in limit that
-locks out an office, clock-in dates taken from the server's UTC day (this rerun happened to run when
-both dates agreed), employees asking the AI about company payroll, managers seeing bank details and PAN
-of people outside their team, and income tax (TDS).
+## Second round: the issues left open after the first fixes
+
+Rerun on 17 Dec 2026: 43 of 43 live checks and every verify check pass, with income tax now on payslips.
+
+- **9:30 AM sign-in rush.** Password checks ran on the server's single main thread, so 646 sign-ins queued
+  behind each other. They now run on a pool of worker threads (one per core, `PASSWORD_WORKERS` to change it).
+  Sign-in p95 for 646 people at once went from 37 s to 8.9 s on a 4-core test machine that also runs the
+  database and the simulator; a real server with more cores, or two API servers, brings it down further.
+- **Office IP lockout.** Sign-in was limited per IP address, so one office behind one internet address got
+  locked out. Failed sign-ins are now limited per account (20 by default) and per address (200 failures,
+  `AUTH_FAILED_PER_IP_MAX`), and successful sign-ins don't count. Browsing is limited per signed-in person.
+  200 colleagues behind one address: 0 refused (before: most of them). 25 wrong passwords on one account:
+  refused from attempt 21, and a colleague at the same office still signs in.
+- **Clock-in date.** Dates are now the company's own calendar day (`settings.timezone`, India time if unset),
+  not the server's UTC day. Clocking out after midnight closes the night shift's open record.
+- **AI and company payroll.** The AI chat now tells the AI service which company data the person's role may
+  read (employees, attendance, payroll). An employee asking about total payroll gets an answer from no
+  payroll data; HR still gets it. The answer lists which data it used. The employee's own leave balance is
+  added to their context.
+- **Bank details and PAN.** Bank name, account, routing, IBAN, SWIFT, PAN and tax choices are removed from
+  employee records unless the reader is that person, has payroll access, or has full employee access.
+  This also hides them from a manager for their own team, on purpose: managers don't need them to manage.
+  Salary records likewise need payroll access.
+- **Income tax (TDS).** Payslips now deduct monthly TDS: the year's tax on salary paid so far (including
+  what the company's old payroll paid from April, loaded once through `POST /payroll/tax-openings`), this
+  month, and the rest of the year at the current salary, minus TDS already deducted, spread over the months
+  left. October and November: 1,292 of 1,292 payslips deduct the amount an independent calculation expects.
+
+### Income tax rules used, and what was assumed
+- Rates are those the Income Tax Department publishes for AY 2026-27 (FY 2025-26). Budget 2026 kept them for
+  FY 2026-27, per news reports; check them each year.
+- New regime (the default for every employee): 0-4L nil, 4-8L 5%, 8-12L 10%, 12-16L 15%, 16-20L 20%,
+  20-24L 25%, above 24L 30%. No tax up to 12L of taxable income, with marginal relief just above it.
+  The official page doesn't spell out the above-24L rate; 30% is assumed from the Finance Act as reported.
+- Old regime (employee can choose it): 2.5L nil (3L at 60-79, 5L at 80+), 5%, 20% to 10L, 30% above;
+  rebate up to 12,500 at or below 5L; professional tax, 80C (with employee PF, capped at 1.5L) and other
+  declared deductions reduce income.
+- Assumed, not checked on an official page: standard deduction 75,000 (new) and 50,000 (old); 20% when the
+  employee has no PAN; surcharge 10%/15%/25% above 50L/1Cr/2Cr (37% above 5Cr in the old regime) with
+  marginal relief; 4% cess; income rounded to the nearest 10. Age defaults to 30 without a date of birth.
+- Not handled: HRA exemption, perquisites, bonuses paid outside the payslip, income from a previous employer
+  (only through a tax opening), and refunds. Two people who left on 13 Nov had October TDS deducted
+  (15,520 and 6,908) because their exit wasn't recorded yet when October payroll ran; their full-year
+  salary turned out below the 12L limit, and CRMX doesn't give that back on the final payslip, so they
+  would claim it in their tax return.
 
 ## Before the fixes: ranked by harm to the customer
 

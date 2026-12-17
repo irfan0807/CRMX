@@ -1,4 +1,5 @@
 import { db } from '../config/database';
+import { taxForYear, financialYear, ageOn, TaxRegime } from './income-tax';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const ymd = (d: Date | string) => new Date(d).toISOString().slice(0, 10);
@@ -48,6 +49,7 @@ export interface PayslipCalc {
   basic: number;
   earnings: { name: string; amount: number; fullMonthAmount?: number }[];
   deductions: { name: string; amount: number }[];
+  incomeTax: number;
   gross: number;
   totalDeductions: number;
   net: number;
@@ -62,7 +64,10 @@ export interface PayslipCalc {
  * - Loss of pay: ABSENT days not covered by approved paid leave, and approved unpaid leave on working days.
  * - Overtime is paid only when the tenant's payroll config turns it on.
  * - For India (config country IN) the employee's PF, ESI and professional tax are deducted
- *   unless config.statutory.enabled is false. Income tax (TDS) is not worked out here.
+ *   unless config.statutory.enabled is false, and income tax (TDS) unless config.statutory.tds is false.
+ *   TDS spreads the year's tax (see income-tax.ts) over the months left in the financial year:
+ *   salary paid so far (earlier payslips and any TaxOpening), this month, and the rest of the year
+ *   projected at the current monthly salary, up to the last working day when one is set.
  */
 export async function calculatePayslip(tenantId: any, employee: any, periodStart: Date, periodEnd: Date): Promise<PayslipCalc | null> {
   const config: any = await db.PayrollConfig.findOne({ tenantId }).lean();
@@ -186,12 +191,96 @@ export async function calculatePayslip(tenantId: any, employee: any, periodStart
       const pt = professionalTax(stateOf(employee), gross, new Date(endT).getUTCMonth() + 1);
       if (pt > 0) deductions.push({ name: 'Professional Tax', amount: pt });
     }
+    if (statutory.tds !== false) {
+      const tds = await monthlyTds({
+        tenantId, employee, statutory, periodStart: new Date(startT), periodEnd: new Date(endT),
+        gross, pf, pt: deductions.find((d) => d.name === 'Professional Tax')?.amount || 0,
+        latest: lastRec, lastDay,
+      });
+      if (tds > 0) deductions.push({ name: INCOME_TAX, amount: tds });
+    }
   }
 
   const totalDeductions = deductions.reduce((s, d) => s + d.amount, 0);
   return {
     onRollDays, paidDays, lossOfPayDays, periodDays, basic, earnings, deductions, gross, totalDeductions,
+    incomeTax: deductions.find((d) => d.name === INCOME_TAX)?.amount || 0,
     net: gross - totalDeductions,
     currency: config?.currency || records[records.length - 1].currency || 'USD',
   };
+}
+
+export const INCOME_TAX = 'Income Tax (TDS)';
+
+const monthStart = (y: number, m: number) => new Date(Date.UTC(y, m, 1));
+const daysIn = (y: number, m: number) => new Date(Date.UTC(y, m + 1, 0)).getUTCDate();
+
+/** This month's TDS: the year's tax not yet deducted, spread over this and the remaining months. */
+async function monthlyTds(a: {
+  tenantId: any; employee: any; statutory: any; periodStart: Date; periodEnd: Date;
+  gross: number; pf: number; pt: number; latest: any; lastDay: string | null;
+}): Promise<number> {
+  const fy = financialYear(a.periodEnd);
+  const regime: TaxRegime = a.employee.taxRegime === 'OLD' ? 'OLD' : 'NEW';
+
+  const [earlier, opening]: [any[], any] = await Promise.all([
+    db.Payslip.find({
+      tenantId: a.tenantId, employeeId: a.employee._id, status: { $ne: 'CANCELLED' },
+      payPeriodStart: { $gte: new Date(fy.start) }, payPeriodEnd: { $lt: a.periodStart },
+    }).select('grossSalary deductions incomeTax').lean(),
+    db.TaxOpening.findOne({ tenantId: a.tenantId, employeeId: a.employee._id, financialYear: fy.label }).lean(),
+  ]);
+  const deductionOf = (p: any, name: string) => (p.deductions || []).filter((d: any) => d.name === name).reduce((s: number, d: any) => s + Number(d.amount || 0), 0);
+
+  let grossSoFar = Number(opening?.grossSalary || 0);
+  let taxSoFar = Number(opening?.incomeTaxDeducted || 0);
+  let ptSoFar = Number(opening?.professionalTax || 0);
+  let pfSoFar = Number(opening?.employeePf || 0);
+  for (const p of earlier) {
+    grossSoFar += Number(p.grossSalary || 0);
+    taxSoFar += p.incomeTax != null ? Number(p.incomeTax) : deductionOf(p, INCOME_TAX);
+    ptSoFar += deductionOf(p, 'Professional Tax');
+    pfSoFar += deductionOf(p, 'Provident Fund (employee)');
+  }
+
+  // The rest of the year, at the current full monthly salary.
+  const monthlyGross = Number(a.latest.basicSalary || 0) + (a.latest.components || [])
+    .filter((c: any) => c.type === 'ALLOWANCE' || c.type === 'EARNING')
+    .reduce((s: number, c: any) => s + Number(c.amount || 0), 0);
+  const pfCeiling = Number(a.statutory.pfWageCeiling ?? 15000);
+  const monthlyPf = Math.round(Math.min(Number(a.latest.basicSalary || 0), pfCeiling) * Number(a.statutory.pfRate ?? 0.12));
+  const state = stateOf(a.employee);
+  let futureGross = 0; let futurePt = 0; let futurePf = 0; let futureMonths = 0;
+  const fyEnd = fy.end;
+  const end = a.periodEnd;
+  for (let y = end.getUTCFullYear(), m = end.getUTCMonth() + 1; ; m++) {
+    if (m > 11) { m = 0; y++; }
+    const first = monthStart(y, m).toISOString().slice(0, 10);
+    if (first > fyEnd) break;
+    if (a.lastDay && first > a.lastDay) break;
+    let share = 1;
+    if (a.lastDay && a.lastDay < `${first.slice(0, 8)}${String(daysIn(y, m)).padStart(2, '0')}`) {
+      share = Number(a.lastDay.slice(8, 10)) / daysIn(y, m);
+    }
+    const g = monthlyGross * share;
+    futureGross += g;
+    futurePf += Math.round(monthlyPf * share);
+    if (a.statutory.professionalTax !== false) futurePt += professionalTax(state, g, m + 1);
+    futureMonths++;
+  }
+
+  const declarations = a.employee.taxDeclarations || {};
+  const { annualTax } = taxForYear({
+    regime,
+    age: ageOn(a.employee.dateOfBirth, new Date(fy.end)),
+    grossSalary: grossSoFar + a.gross + futureGross,
+    professionalTax: ptSoFar + a.pt + futurePt,
+    employeePf: pfSoFar + a.pf + futurePf,
+    declared80C: Number(declarations.section80C || 0),
+    otherDeductions: Number(declarations.otherDeductions || 0),
+    hasPan: Boolean(a.employee.taxId),
+  });
+  const due = annualTax - taxSoFar;
+  if (due <= 0) return 0;
+  return Math.round(due / (futureMonths + 1));
 }

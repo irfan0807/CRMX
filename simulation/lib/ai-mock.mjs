@@ -14,7 +14,19 @@ createServer((req, res) => {
     const reply = (obj) => { res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify(obj)); };
     // a little latency, like a real model call
     setTimeout(() => {
-      if (url.pathname === '/api/insights/ask') return reply({ success: true, answer: 'Mock answer (no LLM key in this test).', category: 'general', data_sources: ['employees'] });
+      if (url.pathname === '/api/insights/ask') {
+        // Same data-area rules as the real service (apps/ai-service/app/routers/insights.py).
+        const q = (url.searchParams.get('question') || '').toLowerCase();
+        const has = (ws) => ws.some((w) => q.includes(w));
+        const category = has(['employee', 'staff', 'workforce', 'hire', 'tenure']) ? 'employees'
+          : has(['attendance', 'present', 'absent', 'late', 'leave']) ? 'attendance'
+          : has(['salary', 'payroll', 'compensation', 'pay']) ? 'payroll' : 'general';
+        const scopes = url.searchParams.has('scopes') ? url.searchParams.get('scopes').split(',').filter(Boolean) : null;
+        const wanted = category === 'general' ? ['employees', 'attendance', 'payroll'] : [category];
+        const readable = wanted.filter((c) => !scopes || scopes.includes(c));
+        const withheld = wanted.filter((c) => !readable.includes(c));
+        return reply({ success: true, answer: 'Mock answer (no LLM key in this test).', category, data_sources: readable, withheld });
+      }
       if (url.pathname === '/api/predict/attrition') return reply({ predictions: [], overall_risk: 'medium', risk_score: 0.31 });
       if (url.pathname === '/api/predict/headcount') return reply({ predictions: [{ month: '2027-01', headcount: 660 }], recommendations: ['mock'] });
       if (url.pathname === '/api/insights/generate') return reply({ insights: [{ title: 'Mock insight', description: 'mock', category: 'general' }], summary: 'mock' });
