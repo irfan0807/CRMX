@@ -1,28 +1,8 @@
 'use client';
 
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import {
-  FileText,
-  Upload,
-  Download,
-  Folder,
-  FolderOpen,
-  Plus,
-  Search,
-  Filter,
-  MoreVertical,
-  Trash2,
-  Eye,
-  Share2,
-  Lock,
-  File,
-  FileImage,
-  FileVideo,
-  FileType,
-  Grid,
-  List,
-} from 'lucide-react';
+import { FileText, Upload, Search, Download, Trash2, Loader2, Lock, AlertTriangle } from 'lucide-react';
 import { toast } from 'sonner';
 import { Header } from '@/components/layout/header';
 import { Button } from '@/components/ui/button';
@@ -38,15 +18,7 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
-  DialogTrigger,
 } from '@/components/ui/dialog';
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-} from '@/components/ui/dropdown-menu';
 import {
   Select,
   SelectContent,
@@ -54,342 +26,388 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select';
-import { documentsApi } from '@/lib/api';
-import { formatDate, formatFileSize } from '@/lib/utils';
+import { documentsApi, employeesApi } from '@/lib/api';
+import { downloadFile, formatDate } from '@/lib/utils';
+import { useAuthStore } from '@/store/auth.store';
 
-const documentCategories = [
-  { id: 'all', name: 'All Documents', icon: FileText },
-  { id: 'policies', name: 'Company Policies', icon: File },
-  { id: 'contracts', name: 'Contracts', icon: File },
-  { id: 'personal', name: 'Personal Documents', icon: Folder },
-  { id: 'templates', name: 'Templates', icon: Folder },
-  { id: 'training', name: 'Training Materials', icon: FileVideo },
-];
-
-const getFileIcon = (type: string) => {
-  if (type.includes('image')) return FileImage;
-  if (type.includes('video')) return FileVideo;
-  if (type.includes('pdf')) return FileType;
-  return FileText;
+type Doc = {
+  id: string;
+  name: string;
+  description?: string;
+  category: string;
+  fileName: string;
+  fileType: string;
+  fileSize?: number;
+  expiryDate?: string;
+  isConfidential: boolean;
+  isVerified?: boolean;
+  createdAt: string;
+  employeeId?: string;
+  employee?: { firstName: string; lastName: string; employeeNumber?: string } | null;
+  uploadedBy?: { firstName: string; lastName: string } | null;
 };
+type Stats = { totalDocuments: number; byCategory: { category: string; _count: number }[]; totalStorageUsed: number; recentUploads: number };
+
+const CATEGORIES = ['PERSONAL', 'CONTRACT', 'CERTIFICATE', 'IDENTIFICATION', 'EDUCATION', 'MEDICAL', 'LEGAL', 'FINANCIAL', 'PERFORMANCE', 'TRAINING', 'OTHER'];
+const ACCEPT = '.pdf,.doc,.docx,.xls,.xlsx,.jpg,.jpeg,.png';
+const label = (v: string) => v.charAt(0) + v.slice(1).toLowerCase();
+const errText = (err: any, fallback: string) => err?.response?.data?.message || fallback;
+
+function fileSize(bytes?: number) {
+  if (!bytes) return '–';
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)} KB`;
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+  return `${(bytes / 1024 / 1024 / 1024).toFixed(2)} GB`;
+}
+
+function expiryBadge(date?: string) {
+  if (!date) return null;
+  const days = Math.ceil((new Date(date).getTime() - Date.now()) / 86400000);
+  if (days < 0) return <Badge variant="error">Expired {formatDate(date)}</Badge>;
+  if (days <= 30) return <Badge variant="warning">Expires {formatDate(date)}</Badge>;
+  return <span className="text-xs text-muted-foreground">Valid to {formatDate(date)}</span>;
+}
+
+const emptyUpload = { name: '', category: 'PERSONAL', description: '', expiryDate: '', isConfidential: false, employeeId: '' };
 
 export default function DocumentsPage() {
   const queryClient = useQueryClient();
-  const [viewMode, setViewMode] = useState<'grid' | 'list'>('list');
-  const [selectedCategory, setSelectedCategory] = useState('all');
+  const { user, hasPermission } = useAuthStore();
+  const canRead = hasPermission('documents:read');
+  const canManage = hasPermission('documents:manage');
+  const myEmployeeId = user?.employee?.id;
+
+  const [tab, setTab] = useState(canRead ? 'all' : 'mine');
   const [search, setSearch] = useState('');
-  const [isUploadOpen, setIsUploadOpen] = useState(false);
+  const [category, setCategory] = useState('ALL');
+  const [page, setPage] = useState(1);
+  const [uploadOpen, setUploadOpen] = useState(false);
+  const [form, setForm] = useState(emptyUpload);
+  const [file, setFile] = useState<File | null>(null);
+  const [employeeSearch, setEmployeeSearch] = useState('');
+  const fileInput = useRef<HTMLInputElement>(null);
 
-  // Fetch documents
-  const { data, isLoading } = useQuery({
-    queryKey: ['documents', selectedCategory],
-    queryFn: () => documentsApi.getAll({ category: selectedCategory !== 'all' ? selectedCategory : undefined }),
+  const allQ = useQuery({
+    queryKey: ['documents', 'all', search, category, page],
+    queryFn: () =>
+      documentsApi
+        .getAll({ page, limit: 25, search: search || undefined, category: category === 'ALL' ? undefined : category })
+        .then((r) => r.data),
+    enabled: canRead && tab === 'all',
+  });
+  const myQ = useQuery({
+    queryKey: ['documents', 'mine'],
+    queryFn: () => documentsApi.getMy({ limit: 100 }).then((r) => r.data),
+    enabled: tab === 'mine',
+    retry: false,
+  });
+  const statsQ = useQuery({
+    queryKey: ['documents', 'stats'],
+    queryFn: () => documentsApi.getStats().then((r) => r.data as Stats),
+    enabled: canRead,
+  });
+  const expiringQ = useQuery({
+    queryKey: ['documents', 'expiring'],
+    queryFn: () => documentsApi.getExpiring(30).then((r) => r.data as Doc[]),
+    enabled: canRead,
+  });
+  const employeesQ = useQuery({
+    queryKey: ['employees', 'pick', employeeSearch],
+    queryFn: () => employeesApi.getAll({ limit: 20, search: employeeSearch || undefined }).then((r) => r.data?.data || []),
+    enabled: uploadOpen && canManage,
   });
 
-  const documents = data?.data?.data || [];
+  const refresh = () => queryClient.invalidateQueries({ queryKey: ['documents'] });
 
-  // Sample documents for demo
-  const sampleDocuments = [
-    { id: '1', name: 'Employee Handbook 2024.pdf', type: 'application/pdf', size: 2456000, category: 'policies', uploadedBy: 'HR Admin', uploadedAt: '2024-01-05', access: 'public' },
-    { id: '2', name: 'Leave Policy.pdf', type: 'application/pdf', size: 1234000, category: 'policies', uploadedBy: 'HR Admin', uploadedAt: '2024-01-03', access: 'public' },
-    { id: '3', name: 'John_Smith_Contract.pdf', type: 'application/pdf', size: 567000, category: 'contracts', uploadedBy: 'HR Manager', uploadedAt: '2023-12-20', access: 'private' },
-    { id: '4', name: 'Offer_Letter_Template.docx', type: 'application/docx', size: 45000, category: 'templates', uploadedBy: 'HR Admin', uploadedAt: '2023-11-15', access: 'department' },
-    { id: '5', name: 'Onboarding_Presentation.pptx', type: 'application/pptx', size: 8900000, category: 'training', uploadedBy: 'Training Team', uploadedAt: '2023-10-01', access: 'public' },
-    { id: '6', name: 'Code_of_Conduct.pdf', type: 'application/pdf', size: 890000, category: 'policies', uploadedBy: 'Legal', uploadedAt: '2023-09-20', access: 'public' },
-    { id: '7', name: 'Performance_Review_Form.xlsx', type: 'application/xlsx', size: 78000, category: 'templates', uploadedBy: 'HR Admin', uploadedAt: '2023-08-15', access: 'department' },
-  ];
-
-  const filteredDocuments = sampleDocuments.filter((doc) => {
-    const matchesCategory = selectedCategory === 'all' || doc.category === selectedCategory;
-    const matchesSearch = doc.name.toLowerCase().includes(search.toLowerCase());
-    return matchesCategory && matchesSearch;
+  const upload = useMutation({
+    mutationFn: () => {
+      const data = new FormData();
+      data.append('file', file!);
+      data.append('name', form.name);
+      data.append('category', form.category);
+      if (form.description) data.append('description', form.description);
+      if (form.expiryDate) data.append('expiryDate', form.expiryDate);
+      data.append('isConfidential', String(form.isConfidential));
+      if (form.employeeId) data.append('employeeId', form.employeeId);
+      return documentsApi.upload(data);
+    },
+    onSuccess: () => {
+      toast.success('Document uploaded');
+      setUploadOpen(false);
+      setForm(emptyUpload);
+      setFile(null);
+      refresh();
+    },
+    onError: (err) => toast.error(errText(err, 'The document could not be uploaded')),
   });
 
-  const getAccessBadge = (access: string) => {
-    switch (access) {
-      case 'public':
-        return <Badge variant="success">Public</Badge>;
-      case 'private':
-        return (
-          <Badge variant="error">
-            <Lock className="h-3 w-3 mr-1" />
-            Private
-          </Badge>
-        );
-      case 'department':
-        return <Badge variant="warning">Department</Badge>;
-      default:
-        return <Badge variant="secondary">{access}</Badge>;
+  const remove = useMutation({
+    mutationFn: (id: string) => documentsApi.delete(id),
+    onSuccess: () => {
+      toast.success('Document removed');
+      refresh();
+    },
+    onError: (err) => toast.error(errText(err, 'The document could not be removed')),
+  });
+
+  const download = async (doc: Doc) => {
+    try {
+      const res = await documentsApi.downloadFile(doc.id);
+      downloadFile(res.data, doc.fileName);
+    } catch (err) {
+      toast.error(errText(err, 'The file could not be downloaded'));
     }
   };
 
+  const canDelete = (doc: Doc) => canManage || (!!myEmployeeId && String(doc.employeeId) === String(myEmployeeId));
+
+  const renderList = (docs: Doc[], loading: boolean, showOwner: boolean, empty: string) =>
+    loading ? (
+      <div className="flex justify-center py-10"><Loader2 className="h-6 w-6 animate-spin text-muted-foreground" /></div>
+    ) : docs.length === 0 ? (
+      <div className="flex flex-col items-center gap-2 py-10 text-center text-muted-foreground">
+        <FileText className="h-8 w-8" />
+        <p>{empty}</p>
+      </div>
+    ) : (
+      <div className="divide-y">
+        {docs.map((d) => (
+          <div key={d.id} className="flex flex-col gap-2 py-3 sm:flex-row sm:items-center">
+            <div className="flex min-w-0 flex-1 items-start gap-3">
+              <FileText className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" />
+              <div className="min-w-0">
+                <p className="flex items-center gap-2 font-medium">
+                  <span className="truncate">{d.name}</span>
+                  {d.isConfidential && <Lock className="h-3 w-3 shrink-0 text-muted-foreground" aria-label="Confidential" />}
+                </p>
+                <p className="text-sm text-muted-foreground">
+                  {showOwner && d.employee ? `${d.employee.firstName} ${d.employee.lastName} · ` : ''}
+                  {label(d.category)} · {fileSize(d.fileSize)} · added {formatDate(d.createdAt)}
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center gap-2 pl-7 sm:pl-0">
+              {expiryBadge(d.expiryDate)}
+              <Button size="sm" variant="outline" onClick={() => download(d)}>
+                <Download className="mr-1 h-4 w-4" /> Download
+              </Button>
+              {canDelete(d) && (
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  aria-label="Remove document"
+                  onClick={() => {
+                    if (window.confirm(`Remove ${d.name}?`)) remove.mutate(d.id);
+                  }}
+                >
+                  <Trash2 className="h-4 w-4" />
+                </Button>
+              )}
+            </div>
+          </div>
+        ))}
+      </div>
+    );
+
+  const stats = statsQ.data;
+  const all: Doc[] = allQ.data?.data || [];
+  const meta = allQ.data?.meta;
+  const mine: Doc[] = myQ.data?.data || [];
+  const expiring = expiringQ.data || [];
+
   return (
     <div className="flex flex-col">
-      <Header
-        title="Documents"
-        subtitle="Manage company documents and files"
-      />
+      <Header title="Documents" subtitle="Contracts, ID proofs, certificates and letters" />
 
-      <div className="flex-1 p-6">
-        <div className="flex gap-6">
-          {/* Sidebar */}
-          <div className="w-64 shrink-0">
+      <div className="space-y-6 p-4 md:p-6">
+        {canRead && (
+          <div className="grid grid-cols-2 gap-4 md:grid-cols-4">
             <Card>
-              <CardHeader>
-                <CardTitle className="text-lg">Categories</CardTitle>
+              <CardHeader className="pb-2">
+                <CardDescription>Documents</CardDescription>
+                <CardTitle className="text-3xl">{stats?.totalDocuments ?? '–'}</CardTitle>
               </CardHeader>
-              <CardContent className="p-0">
-                <nav className="space-y-1 p-2">
-                  {documentCategories.map((category) => {
-                    const Icon = category.icon;
-                    return (
-                      <button
-                        key={category.id}
-                        onClick={() => setSelectedCategory(category.id)}
-                        className={`w-full flex items-center gap-3 px-3 py-2 rounded-lg text-sm transition-colors ${
-                          selectedCategory === category.id
-                            ? 'bg-primary text-primary-foreground'
-                            : 'hover:bg-muted'
-                        }`}
-                      >
-                        <Icon className="h-4 w-4" />
-                        {category.name}
-                      </button>
-                    );
-                  })}
-                </nav>
-              </CardContent>
             </Card>
-
-            <Card className="mt-4">
-              <CardHeader>
-                <CardTitle className="text-lg">Storage</CardTitle>
+            <Card>
+              <CardHeader className="pb-2">
+                <CardDescription>Added this week</CardDescription>
+                <CardTitle className="text-3xl">{stats?.recentUploads ?? '–'}</CardTitle>
               </CardHeader>
-              <CardContent>
-                <div className="space-y-2">
-                  <div className="flex justify-between text-sm">
-                    <span className="text-muted-foreground">Used</span>
-                    <span>24.5 GB / 50 GB</span>
-                  </div>
-                  <div className="h-2 bg-muted rounded-full overflow-hidden">
-                    <div className="h-full w-[49%] bg-primary rounded-full" />
-                  </div>
-                </div>
-              </CardContent>
+            </Card>
+            <Card>
+              <CardHeader className="pb-2">
+                <CardDescription>Expiring in 30 days</CardDescription>
+                <CardTitle className="text-3xl">{expiringQ.data ? expiring.length : '–'}</CardTitle>
+              </CardHeader>
+            </Card>
+            <Card>
+              <CardHeader className="pb-2">
+                <CardDescription>Storage used</CardDescription>
+                <CardTitle className="text-2xl">{stats ? fileSize(stats.totalStorageUsed) : '–'}</CardTitle>
+              </CardHeader>
             </Card>
           </div>
+        )}
 
-          {/* Main Content */}
-          <div className="flex-1">
-            <Card>
-              <CardHeader className="border-b">
-                <div className="flex items-center justify-between">
-                  <div>
-                    <CardTitle>
-                      {documentCategories.find((c) => c.id === selectedCategory)?.name || 'All Documents'}
-                    </CardTitle>
-                    <CardDescription>
-                      {filteredDocuments.length} files
-                    </CardDescription>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <Dialog open={isUploadOpen} onOpenChange={setIsUploadOpen}>
-                      <DialogTrigger asChild>
-                        <Button>
-                          <Upload className="h-4 w-4 mr-2" />
-                          Upload
-                        </Button>
-                      </DialogTrigger>
-                      <DialogContent>
-                        <DialogHeader>
-                          <DialogTitle>Upload Document</DialogTitle>
-                          <DialogDescription>
-                            Upload a new document to the system
-                          </DialogDescription>
-                        </DialogHeader>
-                        <div className="grid gap-4 py-4">
-                          <div className="border-2 border-dashed rounded-lg p-6 text-center">
-                            <Upload className="h-10 w-10 mx-auto text-muted-foreground mb-3" />
-                            <p className="text-sm text-muted-foreground mb-2">
-                              Drag and drop files here, or click to browse
-                            </p>
-                            <Input type="file" className="hidden" id="file-upload" />
-                            <label htmlFor="file-upload">
-                              <Button variant="outline" asChild>
-                                <span>Choose Files</span>
-                              </Button>
-                            </label>
-                          </div>
-                          <div className="grid gap-2">
-                            <Label>Category</Label>
-                            <Select defaultValue="policies">
-                              <SelectTrigger>
-                                <SelectValue />
-                              </SelectTrigger>
-                              <SelectContent>
-                                {documentCategories.slice(1).map((cat) => (
-                                  <SelectItem key={cat.id} value={cat.id}>
-                                    {cat.name}
-                                  </SelectItem>
-                                ))}
-                              </SelectContent>
-                            </Select>
-                          </div>
-                          <div className="grid gap-2">
-                            <Label>Access Level</Label>
-                            <Select defaultValue="department">
-                              <SelectTrigger>
-                                <SelectValue />
-                              </SelectTrigger>
-                              <SelectContent>
-                                <SelectItem value="public">Public - All Employees</SelectItem>
-                                <SelectItem value="department">Department Only</SelectItem>
-                                <SelectItem value="private">Private - Admin Only</SelectItem>
-                              </SelectContent>
-                            </Select>
-                          </div>
-                        </div>
-                        <DialogFooter>
-                          <Button variant="outline" onClick={() => setIsUploadOpen(false)}>
-                            Cancel
-                          </Button>
-                          <Button>Upload</Button>
-                        </DialogFooter>
-                      </DialogContent>
-                    </Dialog>
-                  </div>
-                </div>
-              </CardHeader>
-              <CardContent className="p-0">
-                {/* Search and filters */}
-                <div className="flex items-center gap-4 p-4 border-b">
-                  <div className="relative flex-1 max-w-sm">
-                    <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
+        {canRead && expiring.length > 0 && (
+          <Card className="border-yellow-300 dark:border-yellow-800">
+            <CardHeader className="pb-2">
+              <CardTitle className="flex items-center gap-2 text-base">
+                <AlertTriangle className="h-4 w-4 text-yellow-600" /> Renew soon
+              </CardTitle>
+              <CardDescription>These documents run out within 30 days.</CardDescription>
+            </CardHeader>
+            <CardContent>{renderList(expiring.slice(0, 5), false, true, '')}</CardContent>
+          </Card>
+        )}
+
+        <Tabs value={tab} onValueChange={setTab}>
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <TabsList>
+              {canRead && <TabsTrigger value="all">Everyone&apos;s</TabsTrigger>}
+              <TabsTrigger value="mine">Mine</TabsTrigger>
+            </TabsList>
+            <Button onClick={() => setUploadOpen(true)}>
+              <Upload className="mr-2 h-4 w-4" /> Upload
+            </Button>
+          </div>
+
+          {canRead && (
+            <TabsContent value="all" className="mt-4">
+              <Card>
+                <CardHeader className="flex flex-col gap-2 sm:flex-row">
+                  <div className="relative sm:w-72">
+                    <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
                     <Input
-                      placeholder="Search documents..."
                       className="pl-9"
+                      placeholder="Search documents"
                       value={search}
-                      onChange={(e) => setSearch(e.target.value)}
+                      onChange={(e) => {
+                        setSearch(e.target.value);
+                        setPage(1);
+                      }}
                     />
                   </div>
-                  <div className="flex items-center gap-2">
-                    <Button
-                      variant={viewMode === 'list' ? 'secondary' : 'ghost'}
-                      size="icon"
-                      onClick={() => setViewMode('list')}
-                    >
-                      <List className="h-4 w-4" />
-                    </Button>
-                    <Button
-                      variant={viewMode === 'grid' ? 'secondary' : 'ghost'}
-                      size="icon"
-                      onClick={() => setViewMode('grid')}
-                    >
-                      <Grid className="h-4 w-4" />
-                    </Button>
-                  </div>
-                </div>
+                  <Select
+                    value={category}
+                    onValueChange={(v) => {
+                      setCategory(v);
+                      setPage(1);
+                    }}
+                  >
+                    <SelectTrigger className="sm:w-48"><SelectValue /></SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="ALL">Every type</SelectItem>
+                      {CATEGORIES.map((c) => <SelectItem key={c} value={c}>{label(c)}</SelectItem>)}
+                    </SelectContent>
+                  </Select>
+                </CardHeader>
+                <CardContent>
+                  {renderList(all, allQ.isLoading, true, search || category !== 'ALL' ? 'No documents match.' : 'No documents uploaded yet.')}
+                  {meta && meta.totalPages > 1 && (
+                    <div className="mt-4 flex items-center justify-between text-sm text-muted-foreground">
+                      <span>Page {meta.page} of {meta.totalPages} · {meta.total} documents</span>
+                      <div className="flex gap-2">
+                        <Button size="sm" variant="outline" disabled={!meta.hasPrev} onClick={() => setPage((p) => p - 1)}>Previous</Button>
+                        <Button size="sm" variant="outline" disabled={!meta.hasNext} onClick={() => setPage((p) => p + 1)}>Next</Button>
+                      </div>
+                    </div>
+                  )}
+                </CardContent>
+              </Card>
+            </TabsContent>
+          )}
 
-                {/* Document List/Grid */}
-                {viewMode === 'list' ? (
-                  <table className="data-table">
-                    <thead className="table-header">
-                      <tr>
-                        <th>Name</th>
-                        <th>Category</th>
-                        <th>Size</th>
-                        <th>Uploaded By</th>
-                        <th>Date</th>
-                        <th>Access</th>
-                        <th className="w-[50px]">Actions</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {filteredDocuments.map((doc) => {
-                        const FileIcon = getFileIcon(doc.type);
-                        return (
-                          <tr key={doc.id}>
-                            <td>
-                              <div className="flex items-center gap-3">
-                                <div className="w-10 h-10 bg-muted rounded flex items-center justify-center">
-                                  <FileIcon className="h-5 w-5 text-primary" />
-                                </div>
-                                <span className="font-medium">{doc.name}</span>
-                              </div>
-                            </td>
-                            <td>
-                              <Badge variant="outline">
-                                {documentCategories.find((c) => c.id === doc.category)?.name}
-                              </Badge>
-                            </td>
-                            <td className="text-muted-foreground">
-                              {formatFileSize(doc.size)}
-                            </td>
-                            <td className="text-muted-foreground">{doc.uploadedBy}</td>
-                            <td className="text-muted-foreground">
-                              {formatDate(doc.uploadedAt)}
-                            </td>
-                            <td>{getAccessBadge(doc.access)}</td>
-                            <td>
-                              <DropdownMenu>
-                                <DropdownMenuTrigger asChild>
-                                  <Button variant="ghost" size="sm">
-                                    <MoreVertical className="h-4 w-4" />
-                                  </Button>
-                                </DropdownMenuTrigger>
-                                <DropdownMenuContent align="end">
-                                  <DropdownMenuItem>
-                                    <Eye className="h-4 w-4 mr-2" />
-                                    Preview
-                                  </DropdownMenuItem>
-                                  <DropdownMenuItem>
-                                    <Download className="h-4 w-4 mr-2" />
-                                    Download
-                                  </DropdownMenuItem>
-                                  <DropdownMenuItem>
-                                    <Share2 className="h-4 w-4 mr-2" />
-                                    Share
-                                  </DropdownMenuItem>
-                                  <DropdownMenuSeparator />
-                                  <DropdownMenuItem className="text-red-600">
-                                    <Trash2 className="h-4 w-4 mr-2" />
-                                    Delete
-                                  </DropdownMenuItem>
-                                </DropdownMenuContent>
-                              </DropdownMenu>
-                            </td>
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
+          <TabsContent value="mine" className="mt-4">
+            <Card>
+              <CardHeader>
+                <CardTitle>My documents</CardTitle>
+                <CardDescription>Only you and HR can see these.</CardDescription>
+              </CardHeader>
+              <CardContent>
+                {myQ.isError ? (
+                  <p className="py-8 text-center text-muted-foreground">Your sign-in is not linked to an employee record, so there is nothing to show here.</p>
                 ) : (
-                  <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4 p-4">
-                    {filteredDocuments.map((doc) => {
-                      const FileIcon = getFileIcon(doc.type);
-                      return (
-                        <Card key={doc.id} className="hover:border-primary cursor-pointer">
-                          <CardContent className="p-4">
-                            <div className="w-full h-24 bg-muted rounded flex items-center justify-center mb-3">
-                              <FileIcon className="h-10 w-10 text-primary" />
-                            </div>
-                            <p className="font-medium text-sm truncate" title={doc.name}>
-                              {doc.name}
-                            </p>
-                            <p className="text-xs text-muted-foreground mt-1">
-                              {formatFileSize(doc.size)}
-                            </p>
-                          </CardContent>
-                        </Card>
-                      );
-                    })}
-                  </div>
+                  renderList(mine, myQ.isLoading, false, 'You have not uploaded anything yet.')
                 )}
               </CardContent>
             </Card>
-          </div>
-        </div>
+          </TabsContent>
+        </Tabs>
       </div>
+
+      <Dialog open={uploadOpen} onOpenChange={setUploadOpen}>
+        <DialogContent className="max-w-lg">
+          <DialogHeader>
+            <DialogTitle>Upload a document</DialogTitle>
+            <DialogDescription>PDF, Word, Excel or a photo, up to 50 MB.</DialogDescription>
+          </DialogHeader>
+          <div className="space-y-4">
+            <div className="space-y-2">
+              <Label>File</Label>
+              <div className="flex items-center gap-3">
+                <Button type="button" variant="outline" onClick={() => fileInput.current?.click()}>Choose file</Button>
+                <span className="truncate text-sm text-muted-foreground">{file ? file.name : 'Nothing chosen'}</span>
+              </div>
+              <input
+                ref={fileInput}
+                type="file"
+                accept={ACCEPT}
+                className="hidden"
+                onChange={(e) => {
+                  const f = e.target.files?.[0] || null;
+                  setFile(f);
+                  if (f && !form.name) setForm((cur) => ({ ...cur, name: f.name.replace(/\.[^.]+$/, '') }));
+                }}
+              />
+            </div>
+            <div className="space-y-2">
+              <Label htmlFor="d-name">Name</Label>
+              <Input id="d-name" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} />
+            </div>
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <div className="space-y-2">
+                <Label>Type</Label>
+                <Select value={form.category} onValueChange={(v) => setForm({ ...form, category: v })}>
+                  <SelectTrigger><SelectValue /></SelectTrigger>
+                  <SelectContent>{CATEGORIES.map((c) => <SelectItem key={c} value={c}>{label(c)}</SelectItem>)}</SelectContent>
+                </Select>
+              </div>
+              <div className="space-y-2">
+                <Label htmlFor="d-expiry">Valid until (optional)</Label>
+                <Input id="d-expiry" type="date" value={form.expiryDate} onChange={(e) => setForm({ ...form, expiryDate: e.target.value })} />
+              </div>
+            </div>
+            {canManage && (
+              <div className="space-y-2">
+                <Label>For employee (leave empty for yourself)</Label>
+                <Input placeholder="Search by name" value={employeeSearch} onChange={(e) => setEmployeeSearch(e.target.value)} />
+                <Select value={form.employeeId || 'SELF'} onValueChange={(v) => setForm({ ...form, employeeId: v === 'SELF' ? '' : v })}>
+                  <SelectTrigger><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="SELF">Myself</SelectItem>
+                    {((employeesQ.data as any[]) || []).map((e) => (
+                      <SelectItem key={e.id} value={e.id}>{e.firstName} {e.lastName} ({e.employeeNumber})</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+            )}
+            <label className="flex items-center gap-2 text-sm">
+              <input type="checkbox" checked={form.isConfidential} onChange={(e) => setForm({ ...form, isConfidential: e.target.checked })} />
+              Confidential: only the employee and HR managers can open it
+            </label>
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setUploadOpen(false)}>Cancel</Button>
+            <Button disabled={!file || !form.name.trim() || upload.isPending} onClick={() => upload.mutate()}>
+              {upload.isPending && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+              Upload
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

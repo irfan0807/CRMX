@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { Types } from 'mongoose';
 import { body, query } from 'express-validator';
 import { db, paginate } from '../config/database';
 import { validate } from '../middleware/validate';
@@ -20,7 +21,7 @@ router.use(authenticate);
  *       - bearerAuth: []
  */
 router.get('/dashboard', requirePermissions('analytics:read'), async (req: AuthRequest, res) => {
-  const tenantId = req.user!.tenantId;
+  const tenantId = new Types.ObjectId(req.user!.tenantId);
 
   // Employee statistics using aggregation
   const employeeStats = await db.Employee.aggregate([
@@ -56,10 +57,16 @@ router.get('/dashboard', requirePermissions('analytics:read'), async (req: AuthR
   const today = new Date();
   today.setHours(0, 0, 0, 0);
 
+  const tomorrow = new Date(today);
+  tomorrow.setDate(tomorrow.getDate() + 1);
   const todayAttendance = await db.AttendanceRecord.aggregate([
-    { $match: { tenantId, date: today } },
+    { $match: { tenantId, date: { $gte: today, $lt: tomorrow } } },
     { $group: { _id: '$status', count: { $sum: 1 } } },
   ]);
+  const presentStatuses = ['PRESENT', 'LATE', 'HALF_DAY', 'EARLY_LEAVE', 'WORK_FROM_HOME'];
+  const presentToday = todayAttendance
+    .filter((a: any) => presentStatuses.includes(a._id))
+    .reduce((sum: number, a: any) => sum + a.count, 0);
 
   // Pending leave requests
   const pendingLeaves = await db.LeaveRequest.countDocuments({
@@ -119,17 +126,86 @@ router.get('/dashboard', requirePermissions('analytics:read'), async (req: AuthR
     { $group: { _id: '$status', count: { $sum: 1 } } },
   ]);
 
+  const recentExits = await db.Employee.countDocuments({
+    tenantId,
+    terminationDate: { $gte: thirtyDaysAgo, $lte: new Date() },
+  });
+
+  // Net pay of the two most recent payroll months, by pay period start.
+  const payrollMonths = await db.Payslip.aggregate([
+    { $match: { tenantId, status: { $ne: 'CANCELLED' } } },
+    {
+      $group: {
+        _id: { $dateToString: { format: '%Y-%m', date: '$payPeriodStart' } },
+        net: { $sum: '$netSalary' },
+        gross: { $sum: '$grossSalary' },
+        payslips: { $sum: 1 },
+      },
+    },
+    { $sort: { _id: -1 } },
+    { $limit: 2 },
+  ]);
+  const [latestPay, previousPay] = payrollMonths;
+
+  const recentActivity = await db.AuditLog.find({ tenantId })
+    .sort({ createdAt: -1 })
+    .limit(6)
+    .select('action entityType description createdAt userId')
+    .populate({ path: 'user', select: 'firstName lastName' })
+    .lean();
+
+  const latestAnnouncements = await db.Announcement.find({
+    tenantId,
+    isActive: true,
+    deletedAt: null,
+    $and: [
+      { $or: [{ publishAt: null }, { publishAt: { $lte: new Date() } }] },
+      { $or: [{ expiresAt: null }, { expiresAt: { $gt: new Date() } }] },
+    ],
+  })
+    .sort({ isPinned: -1, publishAt: -1 })
+    .limit(3)
+    .select('title content isPinned publishAt createdAt')
+    .lean();
+
   res.json({
     employees: {
       total: totalEmployees,
       active: activeEmployees,
       byDepartment: employeesByDepartment,
       recentHires,
+      recentExits,
     },
     attendance: {
       today: todayAttendance,
+      presentToday,
+      attendanceRate: activeEmployees ? Math.round((presentToday / activeEmployees) * 1000) / 10 : 0,
       onLeave: onLeaveToday,
     },
+    payroll: latestPay
+      ? {
+          month: latestPay._id,
+          net: latestPay.net,
+          gross: latestPay.gross,
+          payslips: latestPay.payslips,
+          previousMonth: previousPay?._id ?? null,
+          previousNet: previousPay?.net ?? null,
+        }
+      : null,
+    recentActivity: recentActivity.map((a: any) => ({
+      action: a.action,
+      entityType: a.entityType,
+      description: a.description,
+      createdAt: a.createdAt,
+      user: a.user ? { firstName: a.user.firstName, lastName: a.user.lastName } : null,
+    })),
+    announcements: latestAnnouncements.map((a: any) => ({
+      id: String(a._id),
+      title: a.title,
+      content: a.content,
+      isPinned: a.isPinned,
+      publishAt: a.publishAt || a.createdAt,
+    })),
     leaves: {
       pending: pendingLeaves,
     },
@@ -148,7 +224,7 @@ router.get('/dashboard', requirePermissions('analytics:read'), async (req: AuthR
  *       - bearerAuth: []
  */
 router.get('/hr', requirePermissions('analytics:read'), async (req: AuthRequest, res) => {
-  const tenantId = req.user!.tenantId;
+  const tenantId = new Types.ObjectId(req.user!.tenantId);
   const year = parseInt(req.query.year as string) || new Date().getFullYear();
 
   // Gender distribution
@@ -257,7 +333,7 @@ router.get('/hr', requirePermissions('analytics:read'), async (req: AuthRequest,
  *       - bearerAuth: []
  */
 router.get('/attendance', requirePermissions('analytics:read'), async (req: AuthRequest, res) => {
-  const tenantId = req.user!.tenantId;
+  const tenantId = new Types.ObjectId(req.user!.tenantId);
   const month = parseInt(req.query.month as string) || new Date().getMonth() + 1;
   const year = parseInt(req.query.year as string) || new Date().getFullYear();
 
@@ -403,7 +479,7 @@ router.get('/attendance', requirePermissions('analytics:read'), async (req: Auth
  *       - bearerAuth: []
  */
 router.get('/payroll', requirePermissions('analytics:read'), async (req: AuthRequest, res) => {
-  const tenantId = req.user!.tenantId;
+  const tenantId = new Types.ObjectId(req.user!.tenantId);
   const year = parseInt(req.query.year as string) || new Date().getFullYear();
 
   // Monthly payroll totals using Payslip aggregation
@@ -556,7 +632,7 @@ router.get('/payroll', requirePermissions('analytics:read'), async (req: AuthReq
  *       - bearerAuth: []
  */
 router.get('/ai/insights', requirePermissions('analytics:read'), async (req: AuthRequest, res) => {
-  const tenantId = req.user!.tenantId;
+  const tenantId = new Types.ObjectId(req.user!.tenantId);
 
   // Generate insights on-the-fly since we don't have an Insight model
   const insights = await generateInsights(tenantId);
@@ -564,7 +640,7 @@ router.get('/ai/insights', requirePermissions('analytics:read'), async (req: Aut
 });
 
 // Helper function to generate insights
-async function generateInsights(tenantId: string) {
+async function generateInsights(tenantId: Types.ObjectId) {
   const insights: Array<{ type: string; title: string; description: string; priority: string; category: string }> = [];
 
   // High turnover alert
@@ -657,7 +733,7 @@ router.post(
   validate([body('query').notEmpty()]),
   async (req: AuthRequest, res) => {
     const { query } = req.body;
-    const tenantId = req.user!.tenantId;
+    const tenantId = new Types.ObjectId(req.user!.tenantId);
 
     // Simple query parsing (in production, this would use NLP/LLM)
     let result: any = null;
@@ -711,7 +787,7 @@ router.post(
   '/snapshots',
   requirePermissions('analytics:manage'),
   async (req: AuthRequest, res) => {
-    const tenantId = req.user!.tenantId;
+    const tenantId = new Types.ObjectId(req.user!.tenantId);
 
     // Gather all metrics
     const employeeCount = await db.Employee.countDocuments({

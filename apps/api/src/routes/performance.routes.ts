@@ -4,7 +4,7 @@ import { Types } from 'mongoose';
 import { PerformanceReview, Employee, Notification } from '@super-crm/database';
 import { paginate } from '../config/database';
 import { validate } from '../middleware/validate';
-import { authenticate, requirePermissions, AuthRequest } from '../middleware/auth';
+import { authenticate, requirePermissions, hasPermission, AuthRequest } from '../middleware/auth';
 import { NotFoundError, BadRequestError } from '../middleware/errorHandler';
 
 const router: ReturnType<typeof Router> = Router();
@@ -145,9 +145,9 @@ router.get('/reviews/:id', async (req: AuthRequest, res) => {
   // Allow access to employee, reviewer, or with permission
   const isEmployee = String(review.employeeId) === req.user!.employeeId;
   const isReviewer = String(review.reviewerId) === req.user!.employeeId;
-  const hasPermission = req.user!.role.permissions.includes('performance:read');
+  const canSee = hasPermission(req, 'performance:read');
 
-  if (!isEmployee && !isReviewer && !hasPermission) {
+  if (!isEmployee && !isReviewer && !canSee) {
     throw new BadRequestError('Not authorized to view this review');
   }
 
@@ -260,9 +260,9 @@ router.put('/reviews/:id', async (req: AuthRequest, res) => {
 
   // Only reviewer or admin can update
   const isReviewer = String(review.reviewerId) === req.user!.employeeId;
-  const hasPermission = req.user!.role.permissions.includes('performance:manage');
+  const canSee = hasPermission(req, 'performance:manage');
 
-  if (!isReviewer && !hasPermission) {
+  if (!isReviewer && !canSee) {
     throw new BadRequestError('Not authorized to update this review');
   }
 
@@ -319,7 +319,7 @@ router.post(
     }
 
     // Only reviewer can submit
-    if (String(review.reviewerId) !== req.user!.employeeId && !req.user!.role.permissions.includes('performance:manage')) {
+    if (String(review.reviewerId) !== req.user!.employeeId && !hasPermission(req, 'performance:manage')) {
       throw new BadRequestError('Not authorized to submit this review');
     }
 
@@ -512,9 +512,9 @@ router.get('/stats', requirePermissions('performance:read'), async (req: AuthReq
  */
 router.get('/goals/:employeeId', async (req: AuthRequest, res) => {
   const isOwnProfile = req.params.employeeId === req.user!.employeeId;
-  const hasPermission = req.user!.role.permissions.includes('performance:read');
+  const canSee = hasPermission(req, 'performance:read');
 
-  if (!isOwnProfile && !hasPermission) {
+  if (!isOwnProfile && !canSee) {
     throw new BadRequestError('Not authorized to view goals');
   }
 

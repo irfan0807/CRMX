@@ -2,28 +2,7 @@
 
 import { useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import {
-  Package,
-  Plus,
-  Search,
-  Filter,
-  Edit,
-  Trash2,
-  MoreVertical,
-  Laptop,
-  Monitor,
-  Smartphone,
-  Car,
-  Headphones,
-  Building,
-  QrCode,
-  Download,
-  UserPlus,
-  History,
-  AlertTriangle,
-  CheckCircle2,
-  Clock,
-} from 'lucide-react';
+import { Package, Plus, Search, Loader2, UserPlus, UserMinus, Archive, Laptop } from 'lucide-react';
 import { toast } from 'sonner';
 import { Header } from '@/components/layout/header';
 import { Button } from '@/components/ui/button';
@@ -31,7 +10,6 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Badge } from '@/components/ui/badge';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
-import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import {
   Dialog,
   DialogContent,
@@ -39,15 +17,7 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
-  DialogTrigger,
 } from '@/components/ui/dialog';
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-} from '@/components/ui/dropdown-menu';
 import {
   Select,
   SelectContent,
@@ -55,576 +25,487 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select';
-import { assetsApi } from '@/lib/api';
-import { formatDate, formatCurrency } from '@/lib/utils';
+import { assetsApi, employeesApi } from '@/lib/api';
+import { formatCurrency, formatDate } from '@/lib/utils';
+import { useAuthStore } from '@/store/auth.store';
 
-const assetCategories = [
-  { id: 'laptop', name: 'Laptops', icon: Laptop },
-  { id: 'desktop', name: 'Desktops', icon: Monitor },
-  { id: 'phone', name: 'Phones', icon: Smartphone },
-  { id: 'vehicle', name: 'Vehicles', icon: Car },
-  { id: 'accessories', name: 'Accessories', icon: Headphones },
-  { id: 'furniture', name: 'Furniture', icon: Building },
-];
+type Asset = {
+  id: string;
+  name: string;
+  assetTag: string;
+  serialNumber?: string;
+  status: string;
+  manufacturer?: string;
+  modelNumber?: string;
+  purchaseDate?: string;
+  purchasePrice?: number;
+  currentValue?: number;
+  warrantyExpiry?: string;
+  assignedAt?: string;
+  category?: { name: string } | null;
+  assignedTo?: { id: string; firstName: string; lastName: string; department?: { name: string } | null } | null;
+};
+type Category = { _id?: string; id?: string; name: string; code: string; _count?: { assets: number } };
+type Stats = {
+  totalAssets: number;
+  byStatus: { _id: string; count: number }[];
+  totalValue: { currentValue: number; purchasePrice: number };
+  warrantyExpiring: number;
+};
+
+const STATUSES = ['AVAILABLE', 'ASSIGNED', 'IN_USE', 'MAINTENANCE', 'RETIRED', 'LOST', 'DAMAGED'];
+const label = (v: string) => (v.charAt(0) + v.slice(1).toLowerCase()).replace('_', ' ');
+const errText = (err: any, fallback: string) => err?.response?.data?.message || fallback;
+const catId = (c: Category) => String(c._id || c.id);
+
+function statusBadge(status: string) {
+  const variant =
+    status === 'AVAILABLE' ? 'success' : status === 'ASSIGNED' || status === 'IN_USE' ? 'info' : status === 'MAINTENANCE' ? 'warning' : status === 'RETIRED' ? 'secondary' : 'error';
+  return <Badge variant={variant as any}>{label(status)}</Badge>;
+}
+
+const emptyAsset = { name: '', assetTag: '', categoryId: '', serialNumber: '', manufacturer: '', model: '', purchaseDate: '', purchasePrice: '', warrantyExpiry: '' };
+
+function MyAssets() {
+  const { data, isLoading } = useQuery({
+    queryKey: ['assets', 'my'],
+    queryFn: () => assetsApi.getMy().then((r) => r.data as Asset[]),
+  });
+  const assets = data || [];
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>Things the company has given you</CardTitle>
+        <CardDescription>Ask HR or IT if something here is wrong.</CardDescription>
+      </CardHeader>
+      <CardContent>
+        {isLoading ? (
+          <div className="flex justify-center py-8"><Loader2 className="h-6 w-6 animate-spin text-muted-foreground" /></div>
+        ) : assets.length === 0 ? (
+          <p className="py-8 text-center text-muted-foreground">No company equipment is assigned to you.</p>
+        ) : (
+          <div className="divide-y">
+            {assets.map((a) => (
+              <div key={a.id} className="flex items-center gap-3 py-3">
+                <Laptop className="h-4 w-4 shrink-0 text-muted-foreground" />
+                <div className="min-w-0 flex-1">
+                  <p className="font-medium">{a.name}</p>
+                  <p className="text-sm text-muted-foreground">
+                    {a.assetTag}
+                    {a.serialNumber ? ` · serial ${a.serialNumber}` : ''}
+                    {a.assignedAt ? ` · since ${formatDate(a.assignedAt)}` : ''}
+                  </p>
+                </div>
+                {a.category && <Badge variant="outline">{a.category.name}</Badge>}
+              </div>
+            ))}
+          </div>
+        )}
+      </CardContent>
+    </Card>
+  );
+}
 
 export default function AssetsPage() {
   const queryClient = useQueryClient();
+  const { hasPermission } = useAuthStore();
+  const canRead = hasPermission('assets:read');
+  const canManage = hasPermission('assets:manage');
+
   const [search, setSearch] = useState('');
-  const [categoryFilter, setCategoryFilter] = useState('all');
-  const [statusFilter, setStatusFilter] = useState('all');
-  const [isAddOpen, setIsAddOpen] = useState(false);
-  const [isAssignOpen, setIsAssignOpen] = useState(false);
-  const [selectedAsset, setSelectedAsset] = useState<any>(null);
+  const [status, setStatus] = useState('ALL');
+  const [page, setPage] = useState(1);
+  const [addOpen, setAddOpen] = useState(false);
+  const [categoryOpen, setCategoryOpen] = useState(false);
+  const [assigning, setAssigning] = useState<Asset | null>(null);
+  const [retiring, setRetiring] = useState<Asset | null>(null);
+  const [form, setForm] = useState(emptyAsset);
+  const [category, setCategory] = useState({ name: '', code: '' });
+  const [employeeSearch, setEmployeeSearch] = useState('');
+  const [employeeId, setEmployeeId] = useState('');
+  const [retireReason, setRetireReason] = useState('');
 
-  // Form state
-  const [formData, setFormData] = useState({
-    name: '',
-    category: '',
-    serialNumber: '',
-    purchaseDate: '',
-    purchasePrice: '',
-    warrantyExpiry: '',
-    description: '',
+  const listQ = useQuery({
+    queryKey: ['assets', 'list', search, status, page],
+    queryFn: () =>
+      assetsApi
+        .getAll({ page, limit: 25, search: search || undefined, status: status === 'ALL' ? undefined : status })
+        .then((r) => r.data),
+    enabled: canRead,
+  });
+  const statsQ = useQuery({
+    queryKey: ['assets', 'stats'],
+    queryFn: () => assetsApi.getStats().then((r) => r.data as Stats),
+    enabled: canRead,
+  });
+  const categoriesQ = useQuery({
+    queryKey: ['assets', 'categories'],
+    queryFn: () => assetsApi.getCategories().then((r) => r.data as Category[]),
+    enabled: canRead,
+  });
+  const employeesQ = useQuery({
+    queryKey: ['employees', 'pick', employeeSearch],
+    queryFn: () => employeesApi.getAll({ limit: 20, status: 'ACTIVE', search: employeeSearch || undefined }).then((r) => r.data?.data || []),
+    enabled: !!assigning,
   });
 
-  // Fetch assets
-  const { data, isLoading } = useQuery({
-    queryKey: ['assets', categoryFilter, statusFilter],
-    queryFn: () => assetsApi.getAll({ category: categoryFilter !== 'all' ? categoryFilter : undefined }),
+  const refresh = () => queryClient.invalidateQueries({ queryKey: ['assets'] });
+
+  const addAsset = useMutation({
+    mutationFn: () =>
+      assetsApi.create({
+        ...form,
+        purchasePrice: form.purchasePrice ? Number(form.purchasePrice) : undefined,
+        purchaseDate: form.purchaseDate || undefined,
+        warrantyExpiry: form.warrantyExpiry || undefined,
+      }),
+    onSuccess: () => {
+      toast.success('Asset added');
+      setAddOpen(false);
+      setForm(emptyAsset);
+      refresh();
+    },
+    onError: (err) => toast.error(errText(err, 'The asset could not be added')),
+  });
+  const addCategory = useMutation({
+    mutationFn: () => assetsApi.createCategory(category),
+    onSuccess: () => {
+      toast.success('Category added');
+      setCategoryOpen(false);
+      setCategory({ name: '', code: '' });
+      refresh();
+    },
+    onError: (err) => toast.error(errText(err, 'The category could not be added')),
+  });
+  const assign = useMutation({
+    mutationFn: () => assetsApi.assign(assigning!.id, { employeeId }),
+    onSuccess: () => {
+      toast.success('Asset handed over');
+      setAssigning(null);
+      setEmployeeId('');
+      setEmployeeSearch('');
+      refresh();
+    },
+    onError: (err) => toast.error(errText(err, 'The asset could not be assigned')),
+  });
+  const unassign = useMutation({
+    mutationFn: (id: string) => assetsApi.unassign(id, {}),
+    onSuccess: () => {
+      toast.success('Asset returned');
+      refresh();
+    },
+    onError: (err) => toast.error(errText(err, 'The asset could not be returned')),
+  });
+  const retire = useMutation({
+    mutationFn: () => assetsApi.retire(retiring!.id, { reason: retireReason }),
+    onSuccess: () => {
+      toast.success('Asset retired');
+      setRetiring(null);
+      setRetireReason('');
+      refresh();
+    },
+    onError: (err) => toast.error(errText(err, 'The asset could not be retired')),
   });
 
-  const assets = data?.data?.data || [];
+  if (!canRead) {
+    return (
+      <div className="flex flex-col">
+        <Header title="My assets" subtitle="Company equipment you hold" />
+        <div className="p-4 md:p-6"><MyAssets /></div>
+      </div>
+    );
+  }
 
-  // Sample assets for demo
-  const sampleAssets = [
-    { id: '1', name: 'MacBook Pro 16"', category: 'laptop', serialNumber: 'MBP-2024-001', status: 'ASSIGNED', assignedTo: 'John Smith', purchaseDate: '2024-01-10', purchasePrice: 2499, warrantyExpiry: '2027-01-10' },
-    { id: '2', name: 'Dell XPS 15', category: 'laptop', serialNumber: 'DELL-XPS-002', status: 'AVAILABLE', assignedTo: null, purchaseDate: '2023-11-15', purchasePrice: 1899, warrantyExpiry: '2026-11-15' },
-    { id: '3', name: 'iPhone 15 Pro', category: 'phone', serialNumber: 'IPH-15P-003', status: 'ASSIGNED', assignedTo: 'Sarah Johnson', purchaseDate: '2023-12-01', purchasePrice: 1199, warrantyExpiry: '2024-12-01' },
-    { id: '4', name: 'Dell Monitor 27"', category: 'desktop', serialNumber: 'MON-DELL-004', status: 'MAINTENANCE', assignedTo: null, purchaseDate: '2023-06-20', purchasePrice: 399, warrantyExpiry: '2026-06-20' },
-    { id: '5', name: 'Standing Desk', category: 'furniture', serialNumber: 'DESK-001', status: 'ASSIGNED', assignedTo: 'Mike Brown', purchaseDate: '2023-03-15', purchasePrice: 699, warrantyExpiry: '2028-03-15' },
-    { id: '6', name: 'Toyota Camry 2023', category: 'vehicle', serialNumber: 'VEH-TOY-001', status: 'ASSIGNED', assignedTo: 'Manager A', purchaseDate: '2023-02-01', purchasePrice: 35000, warrantyExpiry: '2026-02-01' },
-    { id: '7', name: 'AirPods Pro', category: 'accessories', serialNumber: 'APP-001', status: 'RETIRED', assignedTo: null, purchaseDate: '2022-08-10', purchasePrice: 249, warrantyExpiry: '2023-08-10' },
-  ];
-
-  const filteredAssets = sampleAssets.filter((asset) => {
-    const matchesCategory = categoryFilter === 'all' || asset.category === categoryFilter;
-    const matchesStatus = statusFilter === 'all' || asset.status === statusFilter;
-    const matchesSearch =
-      asset.name.toLowerCase().includes(search.toLowerCase()) ||
-      asset.serialNumber.toLowerCase().includes(search.toLowerCase());
-    return matchesCategory && matchesStatus && matchesSearch;
-  });
-
-  const getStatusBadge = (status: string) => {
-    switch (status) {
-      case 'AVAILABLE':
-        return <Badge variant="success">Available</Badge>;
-      case 'ASSIGNED':
-        return <Badge variant="info">Assigned</Badge>;
-      case 'MAINTENANCE':
-        return <Badge variant="warning">Maintenance</Badge>;
-      case 'RETIRED':
-        return <Badge variant="secondary">Retired</Badge>;
-      default:
-        return <Badge variant="secondary">{status}</Badge>;
-    }
-  };
-
-  const getCategoryIcon = (category: string) => {
-    const cat = assetCategories.find((c) => c.id === category);
-    return cat ? cat.icon : Package;
-  };
-
-  // Calculate stats
-  const stats = {
-    total: sampleAssets.length,
-    available: sampleAssets.filter((a) => a.status === 'AVAILABLE').length,
-    assigned: sampleAssets.filter((a) => a.status === 'ASSIGNED').length,
-    maintenance: sampleAssets.filter((a) => a.status === 'MAINTENANCE').length,
-    totalValue: sampleAssets.reduce((sum, a) => sum + a.purchasePrice, 0),
-  };
+  const stats = statsQ.data;
+  const count = (s: string) => stats?.byStatus.find((b) => b._id === s)?.count ?? 0;
+  const assets: Asset[] = listQ.data?.data || [];
+  const meta = listQ.data?.meta;
+  const categories = categoriesQ.data || [];
 
   return (
     <div className="flex flex-col">
-      <Header
-        title="Assets"
-        subtitle="Track and manage company assets"
-      />
+      <Header title="Assets" subtitle="Laptops, phones and other company equipment" />
 
-      <div className="flex-1 space-y-6 p-6">
-        {/* Stats Cards */}
-        <div className="grid gap-4 md:grid-cols-5">
+      <div className="space-y-6 p-4 md:p-6">
+        <div className="grid grid-cols-2 gap-4 md:grid-cols-4">
           <Card>
             <CardHeader className="pb-2">
-              <CardDescription>Total Assets</CardDescription>
-              <CardTitle className="text-3xl">{stats.total}</CardTitle>
+              <CardDescription>All assets</CardDescription>
+              <CardTitle className="text-3xl">{stats?.totalAssets ?? '–'}</CardTitle>
             </CardHeader>
           </Card>
           <Card>
             <CardHeader className="pb-2">
-              <CardDescription>Available</CardDescription>
-              <CardTitle className="text-3xl text-green-600">{stats.available}</CardTitle>
+              <CardDescription>With employees</CardDescription>
+              <CardTitle className="text-3xl">{stats ? count('ASSIGNED') + count('IN_USE') : '–'}</CardTitle>
             </CardHeader>
           </Card>
           <Card>
             <CardHeader className="pb-2">
-              <CardDescription>Assigned</CardDescription>
-              <CardTitle className="text-3xl text-blue-600">{stats.assigned}</CardTitle>
+              <CardDescription>Free to hand out</CardDescription>
+              <CardTitle className="text-3xl">{stats ? count('AVAILABLE') : '–'}</CardTitle>
             </CardHeader>
           </Card>
           <Card>
             <CardHeader className="pb-2">
-              <CardDescription>In Maintenance</CardDescription>
-              <CardTitle className="text-3xl text-yellow-600">{stats.maintenance}</CardTitle>
-            </CardHeader>
-          </Card>
-          <Card>
-            <CardHeader className="pb-2">
-              <CardDescription>Total Value</CardDescription>
-              <CardTitle className="text-3xl">{formatCurrency(stats.totalValue)}</CardTitle>
+              <CardDescription>Value in use</CardDescription>
+              <CardTitle className="text-2xl">{stats ? formatCurrency(stats.totalValue.currentValue) : '–'}</CardTitle>
+              {!!stats?.warrantyExpiring && (
+                <p className="text-xs text-muted-foreground">{stats.warrantyExpiring} warranties end within 30 days</p>
+              )}
             </CardHeader>
           </Card>
         </div>
 
-        <Tabs defaultValue="inventory">
-          <TabsList>
-            <TabsTrigger value="inventory">Inventory</TabsTrigger>
-            <TabsTrigger value="assignments">Assignments</TabsTrigger>
-            <TabsTrigger value="maintenance">Maintenance</TabsTrigger>
-          </TabsList>
-
-          <TabsContent value="inventory" className="mt-6">
-            <Card>
-              <CardHeader className="border-b">
-                <div className="flex items-center justify-between">
-                  <div>
-                    <CardTitle>Asset Inventory</CardTitle>
-                    <CardDescription>
-                      View and manage all company assets
-                    </CardDescription>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <Button variant="outline">
-                      <Download className="h-4 w-4 mr-2" />
-                      Export
-                    </Button>
-                    <Dialog open={isAddOpen} onOpenChange={setIsAddOpen}>
-                      <DialogTrigger asChild>
-                        <Button>
-                          <Plus className="h-4 w-4 mr-2" />
-                          Add Asset
-                        </Button>
-                      </DialogTrigger>
-                      <DialogContent className="max-w-2xl">
-                        <DialogHeader>
-                          <DialogTitle>Add New Asset</DialogTitle>
-                          <DialogDescription>
-                            Register a new asset in the system
-                          </DialogDescription>
-                        </DialogHeader>
-                        <div className="grid gap-4 py-4">
-                          <div className="grid grid-cols-2 gap-4">
-                            <div className="grid gap-2">
-                              <Label>Asset Name</Label>
-                              <Input
-                                placeholder="e.g., MacBook Pro 16"
-                                value={formData.name}
-                                onChange={(e) => setFormData({ ...formData, name: e.target.value })}
-                              />
-                            </div>
-                            <div className="grid gap-2">
-                              <Label>Category</Label>
-                              <Select
-                                value={formData.category}
-                                onValueChange={(value) => setFormData({ ...formData, category: value })}
-                              >
-                                <SelectTrigger>
-                                  <SelectValue placeholder="Select category" />
-                                </SelectTrigger>
-                                <SelectContent>
-                                  {assetCategories.map((cat) => (
-                                    <SelectItem key={cat.id} value={cat.id}>
-                                      {cat.name}
-                                    </SelectItem>
-                                  ))}
-                                </SelectContent>
-                              </Select>
-                            </div>
-                          </div>
-                          <div className="grid grid-cols-2 gap-4">
-                            <div className="grid gap-2">
-                              <Label>Serial Number</Label>
-                              <Input
-                                placeholder="Enter serial number"
-                                value={formData.serialNumber}
-                                onChange={(e) => setFormData({ ...formData, serialNumber: e.target.value })}
-                              />
-                            </div>
-                            <div className="grid gap-2">
-                              <Label>Purchase Price</Label>
-                              <Input
-                                type="number"
-                                placeholder="0.00"
-                                value={formData.purchasePrice}
-                                onChange={(e) => setFormData({ ...formData, purchasePrice: e.target.value })}
-                              />
-                            </div>
-                          </div>
-                          <div className="grid grid-cols-2 gap-4">
-                            <div className="grid gap-2">
-                              <Label>Purchase Date</Label>
-                              <Input
-                                type="date"
-                                value={formData.purchaseDate}
-                                onChange={(e) => setFormData({ ...formData, purchaseDate: e.target.value })}
-                              />
-                            </div>
-                            <div className="grid gap-2">
-                              <Label>Warranty Expiry</Label>
-                              <Input
-                                type="date"
-                                value={formData.warrantyExpiry}
-                                onChange={(e) => setFormData({ ...formData, warrantyExpiry: e.target.value })}
-                              />
-                            </div>
-                          </div>
-                          <div className="grid gap-2">
-                            <Label>Description</Label>
-                            <Input
-                              placeholder="Additional details"
-                              value={formData.description}
-                              onChange={(e) => setFormData({ ...formData, description: e.target.value })}
-                            />
-                          </div>
-                        </div>
-                        <DialogFooter>
-                          <Button variant="outline" onClick={() => setIsAddOpen(false)}>
-                            Cancel
-                          </Button>
-                          <Button>Add Asset</Button>
-                        </DialogFooter>
-                      </DialogContent>
-                    </Dialog>
-                  </div>
-                </div>
-              </CardHeader>
-              <CardContent className="p-0">
-                {/* Filters */}
-                <div className="flex flex-wrap items-center gap-4 p-4 border-b">
-                  <div className="relative flex-1 max-w-sm">
-                    <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
-                    <Input
-                      placeholder="Search assets..."
-                      className="pl-9"
-                      value={search}
-                      onChange={(e) => setSearch(e.target.value)}
-                    />
-                  </div>
-                  <Select value={categoryFilter} onValueChange={setCategoryFilter}>
-                    <SelectTrigger className="w-[150px]">
-                      <SelectValue placeholder="Category" />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="all">All Categories</SelectItem>
-                      {assetCategories.map((cat) => (
-                        <SelectItem key={cat.id} value={cat.id}>
-                          {cat.name}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                  <Select value={statusFilter} onValueChange={setStatusFilter}>
-                    <SelectTrigger className="w-[150px]">
-                      <SelectValue placeholder="Status" />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="all">All Status</SelectItem>
-                      <SelectItem value="AVAILABLE">Available</SelectItem>
-                      <SelectItem value="ASSIGNED">Assigned</SelectItem>
-                      <SelectItem value="MAINTENANCE">Maintenance</SelectItem>
-                      <SelectItem value="RETIRED">Retired</SelectItem>
-                    </SelectContent>
-                  </Select>
-                </div>
-
-                {/* Table */}
-                <table className="data-table">
-                  <thead className="table-header">
-                    <tr>
-                      <th>Asset</th>
-                      <th>Serial Number</th>
-                      <th>Category</th>
-                      <th>Assigned To</th>
-                      <th>Value</th>
-                      <th>Warranty</th>
-                      <th>Status</th>
-                      <th className="w-[50px]">Actions</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {filteredAssets.map((asset) => {
-                      const CategoryIcon = getCategoryIcon(asset.category);
-                      const warrantyExpired = new Date(asset.warrantyExpiry) < new Date();
-                      return (
-                        <tr key={asset.id}>
-                          <td>
-                            <div className="flex items-center gap-3">
-                              <div className="w-10 h-10 bg-primary/10 rounded flex items-center justify-center">
-                                <CategoryIcon className="h-5 w-5 text-primary" />
-                              </div>
-                              <span className="font-medium">{asset.name}</span>
-                            </div>
-                          </td>
-                          <td>
-                            <code className="text-xs bg-muted px-2 py-1 rounded">
-                              {asset.serialNumber}
-                            </code>
-                          </td>
-                          <td>
-                            <Badge variant="outline">
-                              {assetCategories.find((c) => c.id === asset.category)?.name}
-                            </Badge>
-                          </td>
-                          <td>
-                            {asset.assignedTo || (
-                              <span className="text-muted-foreground">Unassigned</span>
-                            )}
-                          </td>
-                          <td>{formatCurrency(asset.purchasePrice)}</td>
-                          <td>
-                            <div className="flex items-center gap-1">
-                              {warrantyExpired ? (
-                                <AlertTriangle className="h-4 w-4 text-red-500" />
-                              ) : (
-                                <CheckCircle2 className="h-4 w-4 text-green-500" />
-                              )}
-                              <span className={warrantyExpired ? 'text-red-500' : ''}>
-                                {formatDate(asset.warrantyExpiry)}
-                              </span>
-                            </div>
-                          </td>
-                          <td>{getStatusBadge(asset.status)}</td>
-                          <td>
-                            <DropdownMenu>
-                              <DropdownMenuTrigger asChild>
-                                <Button variant="ghost" size="sm">
-                                  <MoreVertical className="h-4 w-4" />
-                                </Button>
-                              </DropdownMenuTrigger>
-                              <DropdownMenuContent align="end">
-                                <DropdownMenuItem>
-                                  <Edit className="h-4 w-4 mr-2" />
-                                  Edit
-                                </DropdownMenuItem>
-                                <DropdownMenuItem
-                                  onClick={() => {
-                                    setSelectedAsset(asset);
-                                    setIsAssignOpen(true);
-                                  }}
-                                >
-                                  <UserPlus className="h-4 w-4 mr-2" />
-                                  Assign
-                                </DropdownMenuItem>
-                                <DropdownMenuItem>
-                                  <History className="h-4 w-4 mr-2" />
-                                  View History
-                                </DropdownMenuItem>
-                                <DropdownMenuItem>
-                                  <QrCode className="h-4 w-4 mr-2" />
-                                  Generate QR
-                                </DropdownMenuItem>
-                                <DropdownMenuSeparator />
-                                <DropdownMenuItem className="text-red-600">
-                                  <Trash2 className="h-4 w-4 mr-2" />
-                                  Delete
-                                </DropdownMenuItem>
-                              </DropdownMenuContent>
-                            </DropdownMenu>
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </CardContent>
-            </Card>
-          </TabsContent>
-
-          <TabsContent value="assignments" className="mt-6">
-            <Card>
-              <CardHeader>
-                <CardTitle>Asset Assignments</CardTitle>
-                <CardDescription>
-                  Track asset assignments to employees
-                </CardDescription>
-              </CardHeader>
-              <CardContent>
-                <div className="space-y-4">
-                  {sampleAssets
-                    .filter((a) => a.status === 'ASSIGNED')
-                    .map((asset) => {
-                      const CategoryIcon = getCategoryIcon(asset.category);
-                      return (
-                        <div
-                          key={asset.id}
-                          className="flex items-center justify-between p-4 border rounded-lg"
-                        >
-                          <div className="flex items-center gap-4">
-                            <div className="w-12 h-12 bg-primary/10 rounded-lg flex items-center justify-center">
-                              <CategoryIcon className="h-6 w-6 text-primary" />
-                            </div>
-                            <div>
-                              <p className="font-medium">{asset.name}</p>
-                              <p className="text-sm text-muted-foreground">
-                                {asset.serialNumber}
-                              </p>
-                            </div>
-                          </div>
-                          <div className="flex items-center gap-4">
-                            <div className="text-right">
-                              <p className="font-medium">{asset.assignedTo}</p>
-                              <p className="text-sm text-muted-foreground">
-                                Since {formatDate(asset.purchaseDate)}
-                              </p>
-                            </div>
-                            <Button variant="outline" size="sm">
-                              Unassign
-                            </Button>
-                          </div>
-                        </div>
-                      );
-                    })}
-                </div>
-              </CardContent>
-            </Card>
-          </TabsContent>
-
-          <TabsContent value="maintenance" className="mt-6">
-            <div className="grid gap-6 md:grid-cols-2">
-              <Card>
-                <CardHeader>
-                  <CardTitle className="flex items-center gap-2">
-                    <Clock className="h-5 w-5" />
-                    Currently in Maintenance
-                  </CardTitle>
-                </CardHeader>
-                <CardContent>
-                  {sampleAssets.filter((a) => a.status === 'MAINTENANCE').length === 0 ? (
-                    <p className="text-center text-muted-foreground py-8">
-                      No assets currently in maintenance
-                    </p>
-                  ) : (
-                    <div className="space-y-3">
-                      {sampleAssets
-                        .filter((a) => a.status === 'MAINTENANCE')
-                        .map((asset) => {
-                          const CategoryIcon = getCategoryIcon(asset.category);
-                          return (
-                            <div
-                              key={asset.id}
-                              className="flex items-center justify-between p-3 bg-yellow-50 dark:bg-yellow-950 rounded-lg"
-                            >
-                              <div className="flex items-center gap-3">
-                                <CategoryIcon className="h-5 w-5 text-yellow-600" />
-                                <div>
-                                  <p className="font-medium">{asset.name}</p>
-                                  <p className="text-xs text-muted-foreground">{asset.serialNumber}</p>
-                                </div>
-                              </div>
-                              <Button size="sm" variant="outline">
-                                Mark Ready
-                              </Button>
-                            </div>
-                          );
-                        })}
-                    </div>
-                  )}
-                </CardContent>
-              </Card>
-
-              <Card>
-                <CardHeader>
-                  <CardTitle className="flex items-center gap-2">
-                    <AlertTriangle className="h-5 w-5" />
-                    Warranty Expiring Soon
-                  </CardTitle>
-                </CardHeader>
-                <CardContent>
-                  <div className="space-y-3">
-                    {sampleAssets
-                      .filter((a) => {
-                        const expiry = new Date(a.warrantyExpiry);
-                        const threeMonthsFromNow = new Date();
-                        threeMonthsFromNow.setMonth(threeMonthsFromNow.getMonth() + 3);
-                        return expiry < threeMonthsFromNow && expiry > new Date();
-                      })
-                      .map((asset) => {
-                        const CategoryIcon = getCategoryIcon(asset.category);
-                        return (
-                          <div
-                            key={asset.id}
-                            className="flex items-center justify-between p-3 bg-orange-50 dark:bg-orange-950 rounded-lg"
-                          >
-                            <div className="flex items-center gap-3">
-                              <CategoryIcon className="h-5 w-5 text-orange-600" />
-                              <div>
-                                <p className="font-medium">{asset.name}</p>
-                                <p className="text-xs text-muted-foreground">
-                                  Expires: {formatDate(asset.warrantyExpiry)}
-                                </p>
-                              </div>
-                            </div>
-                            <Button size="sm" variant="outline">
-                              Renew
-                            </Button>
-                          </div>
-                        );
-                      })}
-                  </div>
-                </CardContent>
-              </Card>
-            </div>
-          </TabsContent>
-        </Tabs>
-      </div>
-
-      {/* Assign Dialog */}
-      <Dialog open={isAssignOpen} onOpenChange={setIsAssignOpen}>
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle>Assign Asset</DialogTitle>
-            <DialogDescription>
-              Assign {selectedAsset?.name} to an employee
-            </DialogDescription>
-          </DialogHeader>
-          <div className="grid gap-4 py-4">
-            <div className="grid gap-2">
-              <Label>Select Employee</Label>
-              <Select>
-                <SelectTrigger>
-                  <SelectValue placeholder="Choose employee" />
-                </SelectTrigger>
+        <Card>
+          <CardHeader className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
+            <div className="flex flex-col gap-2 sm:flex-row">
+              <div className="relative sm:w-72">
+                <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+                <Input
+                  className="pl-9"
+                  placeholder="Name, tag or serial"
+                  value={search}
+                  onChange={(e) => {
+                    setSearch(e.target.value);
+                    setPage(1);
+                  }}
+                />
+              </div>
+              <Select
+                value={status}
+                onValueChange={(v) => {
+                  setStatus(v);
+                  setPage(1);
+                }}
+              >
+                <SelectTrigger className="sm:w-44"><SelectValue /></SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="1">John Smith</SelectItem>
-                  <SelectItem value="2">Sarah Johnson</SelectItem>
-                  <SelectItem value="3">Mike Brown</SelectItem>
+                  <SelectItem value="ALL">Every status</SelectItem>
+                  {STATUSES.map((s) => <SelectItem key={s} value={s}>{label(s)}</SelectItem>)}
                 </SelectContent>
               </Select>
             </div>
-            <div className="grid gap-2">
-              <Label>Assignment Date</Label>
-              <Input type="date" defaultValue={new Date().toISOString().split('T')[0]} />
+            {canManage && (
+              <div className="flex gap-2">
+                <Button variant="outline" onClick={() => setCategoryOpen(true)}>New category</Button>
+                <Button onClick={() => setAddOpen(true)} disabled={categories.length === 0} title={categories.length === 0 ? 'Add a category first' : undefined}>
+                  <Plus className="mr-2 h-4 w-4" /> Add asset
+                </Button>
+              </div>
+            )}
+          </CardHeader>
+          <CardContent>
+            {listQ.isLoading ? (
+              <div className="flex justify-center py-10"><Loader2 className="h-6 w-6 animate-spin text-muted-foreground" /></div>
+            ) : assets.length === 0 ? (
+              <div className="flex flex-col items-center gap-2 py-10 text-center text-muted-foreground">
+                <Package className="h-8 w-8" />
+                <p>{search || status !== 'ALL' ? 'No assets match.' : 'No assets recorded yet.'}</p>
+                {canManage && categories.length === 0 && <p className="text-sm">Start with New category, for example Laptops.</p>}
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full min-w-[720px] text-sm">
+                  <thead>
+                    <tr className="border-b text-left text-muted-foreground">
+                      <th className="py-2 pr-3 font-medium">Asset</th>
+                      <th className="py-2 pr-3 font-medium">Category</th>
+                      <th className="py-2 pr-3 font-medium">Status</th>
+                      <th className="py-2 pr-3 font-medium">With</th>
+                      <th className="py-2 pr-3 text-right font-medium">Value</th>
+                      <th className="py-2 pr-3 font-medium">Warranty</th>
+                      {canManage && <th className="py-2" />}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {assets.map((a) => (
+                      <tr key={a.id} className="border-b last:border-0">
+                        <td className="py-3 pr-3">
+                          <p className="font-medium">{a.name}</p>
+                          <p className="text-xs text-muted-foreground">{a.assetTag}{a.serialNumber ? ` · ${a.serialNumber}` : ''}</p>
+                        </td>
+                        <td className="py-3 pr-3">{a.category?.name || '–'}</td>
+                        <td className="py-3 pr-3">{statusBadge(a.status)}</td>
+                        <td className="py-3 pr-3">
+                          {a.assignedTo ? (
+                            <>
+                              <p>{a.assignedTo.firstName} {a.assignedTo.lastName}</p>
+                              {a.assignedTo.department?.name && <p className="text-xs text-muted-foreground">{a.assignedTo.department.name}</p>}
+                            </>
+                          ) : '–'}
+                        </td>
+                        <td className="py-3 pr-3 text-right">{a.currentValue != null ? formatCurrency(a.currentValue) : '–'}</td>
+                        <td className="py-3 pr-3">{a.warrantyExpiry ? formatDate(a.warrantyExpiry) : '–'}</td>
+                        {canManage && (
+                          <td className="py-3">
+                            <div className="flex justify-end gap-1">
+                              {a.status === 'AVAILABLE' && (
+                                <Button size="sm" variant="outline" onClick={() => setAssigning(a)}>
+                                  <UserPlus className="mr-1 h-4 w-4" /> Hand over
+                                </Button>
+                              )}
+                              {(a.status === 'ASSIGNED' || a.status === 'IN_USE') && (
+                                <Button size="sm" variant="outline" onClick={() => unassign.mutate(a.id)} disabled={unassign.isPending}>
+                                  <UserMinus className="mr-1 h-4 w-4" /> Take back
+                                </Button>
+                              )}
+                              {a.status !== 'RETIRED' && a.status !== 'ASSIGNED' && a.status !== 'IN_USE' && (
+                                <Button size="sm" variant="ghost" onClick={() => setRetiring(a)} aria-label="Retire asset">
+                                  <Archive className="h-4 w-4" />
+                                </Button>
+                              )}
+                            </div>
+                          </td>
+                        )}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+            {meta && meta.totalPages > 1 && (
+              <div className="mt-4 flex items-center justify-between text-sm text-muted-foreground">
+                <span>Page {meta.page} of {meta.totalPages} · {meta.total} assets</span>
+                <div className="flex gap-2">
+                  <Button size="sm" variant="outline" disabled={!meta.hasPrev} onClick={() => setPage((p) => p - 1)}>Previous</Button>
+                  <Button size="sm" variant="outline" disabled={!meta.hasNext} onClick={() => setPage((p) => p + 1)}>Next</Button>
+                </div>
+              </div>
+            )}
+          </CardContent>
+        </Card>
+
+        <MyAssets />
+      </div>
+
+      <Dialog open={addOpen} onOpenChange={setAddOpen}>
+        <DialogContent className="max-w-lg">
+          <DialogHeader>
+            <DialogTitle>Add asset</DialogTitle>
+            <DialogDescription>Record a piece of company equipment.</DialogDescription>
+          </DialogHeader>
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <div className="space-y-2 sm:col-span-2">
+              <Label htmlFor="as-name">Name</Label>
+              <Input id="as-name" placeholder="Dell Latitude 5440" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} />
             </div>
-            <div className="grid gap-2">
-              <Label>Notes</Label>
-              <Input placeholder="Optional notes" />
+            <div className="space-y-2">
+              <Label htmlFor="as-tag">Asset tag</Label>
+              <Input id="as-tag" placeholder="LAP-0142" value={form.assetTag} onChange={(e) => setForm({ ...form, assetTag: e.target.value })} />
+            </div>
+            <div className="space-y-2">
+              <Label>Category</Label>
+              <Select value={form.categoryId} onValueChange={(v) => setForm({ ...form, categoryId: v })}>
+                <SelectTrigger><SelectValue placeholder="Pick one" /></SelectTrigger>
+                <SelectContent>{categories.map((c) => <SelectItem key={catId(c)} value={catId(c)}>{c.name}</SelectItem>)}</SelectContent>
+              </Select>
+            </div>
+            <div className="space-y-2">
+              <Label htmlFor="as-serial">Serial number</Label>
+              <Input id="as-serial" value={form.serialNumber} onChange={(e) => setForm({ ...form, serialNumber: e.target.value })} />
+            </div>
+            <div className="space-y-2">
+              <Label htmlFor="as-make">Make</Label>
+              <Input id="as-make" value={form.manufacturer} onChange={(e) => setForm({ ...form, manufacturer: e.target.value })} />
+            </div>
+            <div className="space-y-2">
+              <Label htmlFor="as-price">Price paid (₹)</Label>
+              <Input id="as-price" type="number" min="0" value={form.purchasePrice} onChange={(e) => setForm({ ...form, purchasePrice: e.target.value })} />
+            </div>
+            <div className="space-y-2">
+              <Label htmlFor="as-bought">Bought on</Label>
+              <Input id="as-bought" type="date" value={form.purchaseDate} onChange={(e) => setForm({ ...form, purchaseDate: e.target.value })} />
+            </div>
+            <div className="space-y-2 sm:col-span-2">
+              <Label htmlFor="as-warranty">Warranty ends</Label>
+              <Input id="as-warranty" type="date" value={form.warrantyExpiry} onChange={(e) => setForm({ ...form, warrantyExpiry: e.target.value })} />
             </div>
           </div>
           <DialogFooter>
-            <Button variant="outline" onClick={() => setIsAssignOpen(false)}>
-              Cancel
+            <Button variant="outline" onClick={() => setAddOpen(false)}>Cancel</Button>
+            <Button disabled={!form.name.trim() || !form.assetTag.trim() || !form.categoryId || addAsset.isPending} onClick={() => addAsset.mutate()}>
+              {addAsset.isPending && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+              Add
             </Button>
-            <Button>Assign Asset</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={categoryOpen} onOpenChange={setCategoryOpen}>
+        <DialogContent className="max-w-sm">
+          <DialogHeader>
+            <DialogTitle>New category</DialogTitle>
+            <DialogDescription>For example Laptops, code LAP.</DialogDescription>
+          </DialogHeader>
+          <div className="space-y-4">
+            <div className="space-y-2">
+              <Label htmlFor="c-name">Name</Label>
+              <Input id="c-name" value={category.name} onChange={(e) => setCategory({ ...category, name: e.target.value })} />
+            </div>
+            <div className="space-y-2">
+              <Label htmlFor="c-code">Short code</Label>
+              <Input id="c-code" value={category.code} onChange={(e) => setCategory({ ...category, code: e.target.value.toUpperCase() })} />
+            </div>
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setCategoryOpen(false)}>Cancel</Button>
+            <Button disabled={!category.name.trim() || !category.code.trim() || addCategory.isPending} onClick={() => addCategory.mutate()}>Add</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={!!assigning} onOpenChange={(o) => !o && setAssigning(null)}>
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle>Hand over {assigning?.name}</DialogTitle>
+            <DialogDescription>Pick who receives it.</DialogDescription>
+          </DialogHeader>
+          <div className="space-y-3">
+            <Input placeholder="Search by name or employee number" value={employeeSearch} onChange={(e) => setEmployeeSearch(e.target.value)} />
+            <div className="max-h-64 divide-y overflow-y-auto rounded-md border">
+              {employeesQ.isLoading ? (
+                <div className="flex justify-center py-6"><Loader2 className="h-5 w-5 animate-spin text-muted-foreground" /></div>
+              ) : (employeesQ.data || []).length === 0 ? (
+                <p className="py-6 text-center text-sm text-muted-foreground">No one found.</p>
+              ) : (
+                (employeesQ.data as any[]).map((e) => (
+                  <button
+                    key={e.id}
+                    type="button"
+                    className={`flex w-full items-center justify-between px-3 py-2 text-left text-sm hover:bg-muted/50 ${employeeId === e.id ? 'bg-muted' : ''}`}
+                    onClick={() => setEmployeeId(e.id)}
+                  >
+                    <span>{e.firstName} {e.lastName}</span>
+                    <span className="text-xs text-muted-foreground">{e.employeeNumber}</span>
+                  </button>
+                ))
+              )}
+            </div>
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setAssigning(null)}>Cancel</Button>
+            <Button disabled={!employeeId || assign.isPending} onClick={() => assign.mutate()}>
+              {assign.isPending && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+              Hand over
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={!!retiring} onOpenChange={(o) => !o && setRetiring(null)}>
+        <DialogContent className="max-w-sm">
+          <DialogHeader>
+            <DialogTitle>Retire {retiring?.name}</DialogTitle>
+            <DialogDescription>It stays in the records but can no longer be handed out.</DialogDescription>
+          </DialogHeader>
+          <div className="space-y-2">
+            <Label htmlFor="r-reason">Reason</Label>
+            <Input id="r-reason" placeholder="Beyond repair" value={retireReason} onChange={(e) => setRetireReason(e.target.value)} />
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setRetiring(null)}>Cancel</Button>
+            <Button variant="destructive" disabled={!retireReason.trim() || retire.isPending} onClick={() => retire.mutate()}>Retire</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>

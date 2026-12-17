@@ -265,13 +265,16 @@ export const documentsApi = {
   update: (id: string, data: Record<string, unknown>) =>
     api.put(`/documents/${id}`, data),
   delete: (id: string) => api.delete(`/documents/${id}`),
-  getMy: () => api.get('/documents/my'),
+  getMy: (params?: Record<string, unknown>) => api.get('/documents/my', { params }),
   getExpiring: (days?: number) =>
     api.get('/documents/reports/expiring', { params: { days } }),
+  getStats: () => api.get('/documents/reports/stats'),
+  downloadFile: (id: string) => api.get(`/documents/${id}/file`, { responseType: 'blob' }),
 };
 
 // Assets API
 export const assetsApi = {
+  getMy: () => api.get('/assets/my'),
   getCategories: () => api.get('/assets/categories'),
   createCategory: (data: Record<string, unknown>) =>
     api.post('/assets/categories', data),
@@ -289,6 +292,7 @@ export const assetsApi = {
     api.post(`/assets/${id}/maintenance`, data),
   retire: (id: string, data?: Record<string, unknown>) =>
     api.post(`/assets/${id}/retire`, data),
+  getStats: () => api.get('/assets/reports/stats'),
 };
 
 // Import API
@@ -358,6 +362,7 @@ export const announcementsApi = {
     api.get('/announcements/calendar/holidays', { params }),
   createHoliday: (data: Record<string, unknown>) =>
     api.post('/announcements/calendar/holidays', data),
+  deleteHoliday: (id: string) => api.delete(`/announcements/calendar/holidays/${id}`),
 };
 
 // Workflows API
@@ -381,6 +386,7 @@ export const workflowsApi = {
 export const auditApi = {
   getLogs: (params?: Record<string, unknown>) =>
     api.get('/audit', { params }),
+  getSummary: (days?: number) => api.get('/audit/reports/summary', { params: { days } }),
   getSecurityReport: (params?: Record<string, unknown>) =>
     api.get('/audit/reports/security', { params }),
   getNotifications: (params?: Record<string, unknown>) =>

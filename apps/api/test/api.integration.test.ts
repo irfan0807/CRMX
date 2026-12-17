@@ -397,3 +397,36 @@ describe('company settings and own profile', () => {
     expect(me.body.employee).toMatchObject({ mobilePhone: '9876543210', currentAddress: { city: 'Pune' } });
   });
 });
+
+describe('dashboard figures and documents', () => {
+  it('counts the company\'s own people on the dashboard', async () => {
+    const res = await asA('get', '/api/v1/analytics/dashboard');
+    expect(res.status).toBe(200);
+    const active = await db.Employee.countDocuments({ tenantId: A.tenantId, status: 'ACTIVE', deletedAt: null });
+    expect(active).toBeGreaterThan(0);
+    expect(res.body.employees.active).toBe(active);
+  });
+
+  it('downloads only this company\'s files and hides another company\'s', async () => {
+    const fs = await import('fs');
+    const path = await import('path');
+    const dir = path.resolve(process.env.UPLOAD_DIR || 'uploads');
+    fs.mkdirSync(dir, { recursive: true });
+    const file = path.join(dir, `jest-${Date.now()}.txt`);
+    fs.writeFileSync(file, 'offer letter');
+    const base = { fileName: 'offer.txt', fileType: 'text/plain', filePath: file, fileUrl: '/uploads/x' };
+    const mine = await db.DocumentModel.create({ ...base, tenantId: A.tenantId, employeeId: A.employeeId, name: 'Offer letter' });
+    const theirs = await db.DocumentModel.create({ ...base, tenantId: B.tenantId, employeeId: A.employeeId, name: 'Not yours' });
+
+    const ok = await asA('get', `/api/v1/documents/${mine._id}/file`);
+    expect(ok.status).toBe(200);
+    expect(ok.text || ok.body.toString()).toContain('offer letter');
+    expect((await asA('get', `/api/v1/documents/${theirs._id}/file`)).status).toBe(404);
+
+    const my = await asA('get', '/api/v1/documents/my');
+    const names = JSON.stringify(my.body);
+    expect(names).toContain('Offer letter');
+    expect(names).not.toContain('Not yours');
+    fs.rmSync(file, { force: true });
+  });
+});

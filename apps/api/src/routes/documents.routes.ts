@@ -1,13 +1,14 @@
 import { Router } from 'express';
 import { body, query } from 'express-validator';
 import multer from 'multer';
+import fs from 'fs';
 import path from 'path';
 import { v4 as uuidv4 } from 'uuid';
 import { Types } from 'mongoose';
 import { DocumentModel, Employee, AuditLog } from '@super-crm/database';
 import { paginate } from '../config/database';
 import { validate } from '../middleware/validate';
-import { authenticate, requirePermissions, AuthRequest } from '../middleware/auth';
+import { authenticate, requirePermissions, hasPermission, AuthRequest } from '../middleware/auth';
 import { NotFoundError, BadRequestError } from '../middleware/errorHandler';
 import { config } from '../config';
 
@@ -22,7 +23,9 @@ function escapeRegex(value: string): string {
 // Configure multer for file uploads
 const storage = multer.diskStorage({
   destination: (req, file, cb) => {
-    cb(null, config.uploadDir);
+    const dir = path.resolve(config.uploadDir);
+    fs.mkdirSync(dir, { recursive: true });
+    cb(null, dir);
   },
   filename: (req, file, cb) => {
     const uniqueName = `${uuidv4()}${path.extname(file.originalname)}`;
@@ -77,6 +80,7 @@ router.get(
 
     const where: Record<string, any> = {
       tenantId: req.user!.tenantId,
+      status: 'ACTIVE',
     };
 
     if (category) where.category = category;
@@ -119,7 +123,9 @@ router.get('/my', async (req: AuthRequest, res) => {
   const { category } = req.query;
 
   const where: Record<string, any> = {
+    tenantId: req.user!.tenantId,
     employeeId: req.user!.employeeId,
+    status: 'ACTIVE',
   };
 
   if (category) where.category = category;
@@ -138,6 +144,34 @@ router.get('/my', async (req: AuthRequest, res) => {
  *     security:
  *       - bearerAuth: []
  */
+// Download the stored file. Owner, or documents:read; confidential files need documents:manage.
+router.get('/:id/file', async (req: AuthRequest, res) => {
+  const document = await DocumentModel.findOne({
+    _id: req.params.id,
+    tenantId: req.user!.tenantId,
+    status: 'ACTIVE',
+  });
+  if (!document) {
+    throw new NotFoundError('Document not found');
+  }
+
+  const isOwner = !!req.user!.employeeId && String(document.employeeId) === req.user!.employeeId;
+  const allowed = isOwner || hasPermission(req, document.isConfidential ? 'documents:manage' : 'documents:read');
+  if (!allowed) {
+    throw new NotFoundError('Document not found');
+  }
+
+  const root = path.resolve(config.uploadDir);
+  const filePath = path.resolve(document.filePath);
+  if (!filePath.startsWith(root + path.sep)) {
+    throw new NotFoundError('File not found');
+  }
+
+  res.download(filePath, document.fileName, (err) => {
+    if (err && !res.headersSent) res.status(404).json({ message: 'File not found' });
+  });
+});
+
 router.get('/:id', async (req: AuthRequest, res) => {
   const document = await DocumentModel.findOne({
     _id: req.params.id,
@@ -152,9 +186,9 @@ router.get('/:id', async (req: AuthRequest, res) => {
 
   // Check access
   const isOwner = String(document.employeeId) === req.user!.employeeId;
-  const hasPermission = req.user!.role.permissions.includes('documents:read');
+  const canSee = hasPermission(req, 'documents:read');
 
-  if (!isOwner && !hasPermission) {
+  if (!isOwner && !canSee) {
     throw new BadRequestError('Not authorized to view this document');
   }
 
@@ -217,7 +251,7 @@ router.post(
       }
 
       // Check permission if uploading for another employee
-      if (employeeId !== req.user!.employeeId && !req.user!.role.permissions.includes('documents:manage')) {
+      if (employeeId !== req.user!.employeeId && !hasPermission(req, 'documents:manage')) {
         throw new BadRequestError('Not authorized to upload for this employee');
       }
     }
@@ -298,9 +332,9 @@ router.put(
 
     // Check access
     const isOwner = String(document.employeeId) === req.user!.employeeId;
-    const hasPermission = req.user!.role.permissions.includes('documents:manage');
+    const canSee = hasPermission(req, 'documents:manage');
 
-    if (!isOwner && !hasPermission) {
+    if (!isOwner && !canSee) {
       throw new BadRequestError('Not authorized to update this document');
     }
 
@@ -345,9 +379,9 @@ router.delete('/:id', async (req: AuthRequest, res) => {
 
   // Check access
   const isOwner = String(document.employeeId) === req.user!.employeeId;
-  const hasPermission = req.user!.role.permissions.includes('documents:manage');
+  const canSee = hasPermission(req, 'documents:manage');
 
-  if (!isOwner && !hasPermission) {
+  if (!isOwner && !canSee) {
     throw new BadRequestError('Not authorized to delete this document');
   }
 

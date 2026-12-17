@@ -2,28 +2,12 @@
 
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import {
-  Shield,
-  Search,
-  Filter,
-  Download,
-  Eye,
-  User,
-  Calendar,
-  Clock,
-  AlertTriangle,
-  CheckCircle2,
-  Info,
-  Database,
-  Settings,
-  FileText,
-  Users,
-  IndianRupee,
-  Key,
-} from 'lucide-react';
+import { ShieldCheck, Search, Download, Loader2, ShieldAlert, KeyRound, Globe, Activity } from 'lucide-react';
+import { toast } from 'sonner';
 import { Header } from '@/components/layout/header';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import { Label } from '@/components/ui/label';
 import { Badge } from '@/components/ui/badge';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
@@ -35,519 +19,297 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { auditApi } from '@/lib/api';
-import { formatDate, formatRelativeTime } from '@/lib/utils';
+import { downloadFile, formatDateTime } from '@/lib/utils';
+import { useAuthStore } from '@/store/auth.store';
 
-const sampleAuditLogs = [
-  {
-    id: '1',
-    action: 'USER_LOGIN',
-    category: 'AUTH',
-    description: 'User logged in successfully',
-    user: 'John Smith',
-    ipAddress: '192.168.1.100',
-    userAgent: 'Chrome/120.0.0.0',
-    timestamp: '2024-01-10T10:30:00',
-    status: 'SUCCESS',
-    details: { method: 'password' },
-  },
-  {
-    id: '2',
-    action: 'EMPLOYEE_CREATED',
-    category: 'EMPLOYEE',
-    description: 'New employee record created',
-    user: 'HR Admin',
-    ipAddress: '192.168.1.50',
-    userAgent: 'Firefox/121.0',
-    timestamp: '2024-01-10T09:45:00',
-    status: 'SUCCESS',
-    details: { employeeId: 'EMP-2024-001', name: 'Jane Doe' },
-  },
-  {
-    id: '3',
-    action: 'PAYROLL_APPROVED',
-    category: 'PAYROLL',
-    description: 'Payroll batch approved for processing',
-    user: 'Finance Manager',
-    ipAddress: '192.168.1.75',
-    userAgent: 'Chrome/120.0.0.0',
-    timestamp: '2024-01-10T09:00:00',
-    status: 'SUCCESS',
-    details: { batchId: 'PAY-2024-JAN', amount: 125000 },
-  },
-  {
-    id: '4',
-    action: 'LOGIN_FAILED',
-    category: 'AUTH',
-    description: 'Failed login attempt',
-    user: 'unknown',
-    ipAddress: '203.45.67.89',
-    userAgent: 'curl/7.68.0',
-    timestamp: '2024-01-10T08:30:00',
-    status: 'FAILED',
-    details: { reason: 'Invalid credentials', attempts: 3 },
-  },
-  {
-    id: '5',
-    action: 'SETTINGS_UPDATED',
-    category: 'SYSTEM',
-    description: 'System settings modified',
-    user: 'Super Admin',
-    ipAddress: '192.168.1.1',
-    userAgent: 'Chrome/120.0.0.0',
-    timestamp: '2024-01-09T16:00:00',
-    status: 'SUCCESS',
-    details: { settings: ['email_notifications', 'timezone'] },
-  },
-  {
-    id: '6',
-    action: 'DATA_EXPORT',
-    category: 'DATA',
-    description: 'Employee data exported',
-    user: 'HR Manager',
-    ipAddress: '192.168.1.50',
-    userAgent: 'Chrome/120.0.0.0',
-    timestamp: '2024-01-09T14:30:00',
-    status: 'SUCCESS',
-    details: { format: 'CSV', records: 156 },
-  },
-  {
-    id: '7',
-    action: 'ROLE_ASSIGNED',
-    category: 'USER',
-    description: 'Role assigned to user',
-    user: 'Super Admin',
-    ipAddress: '192.168.1.1',
-    userAgent: 'Chrome/120.0.0.0',
-    timestamp: '2024-01-09T11:00:00',
-    status: 'SUCCESS',
-    details: { userId: 'usr-123', role: 'HR Manager' },
-  },
-  {
-    id: '8',
-    action: 'DOCUMENT_DELETED',
-    category: 'DOCUMENT',
-    description: 'Document permanently deleted',
-    user: 'HR Admin',
-    ipAddress: '192.168.1.50',
-    userAgent: 'Chrome/120.0.0.0',
-    timestamp: '2024-01-08T15:45:00',
-    status: 'WARNING',
-    details: { documentId: 'DOC-2023-456', name: 'Old Policy.pdf' },
-  },
-];
-
-const categoryIcons: Record<string, any> = {
-  AUTH: Key,
-  EMPLOYEE: Users,
-  PAYROLL: IndianRupee,
-  SYSTEM: Settings,
-  DATA: Database,
-  USER: User,
-  DOCUMENT: FileText,
+type Log = {
+  id: string;
+  action: string;
+  entityType: string;
+  entityId?: string;
+  description?: string;
+  ipAddress?: string;
+  createdAt: string;
+  user?: { firstName: string; lastName: string; email?: string } | null;
+};
+type Summary = {
+  total: number;
+  byAction: { action: string; _count: number }[];
+  byEntityType: { entityType: string; _count: number }[];
+  topUsers: { user?: { firstName: string; lastName: string; email: string }; count: number }[];
+};
+type Security = {
+  recentSecurityLogs: Log[];
+  summary: { failedLogins: number; passwordChanges: number; uniqueIPs: number };
 };
 
+const ACTIONS = ['CREATE', 'UPDATE', 'DELETE', 'LOGIN', 'LOGIN_FAILED', 'LOGOUT', 'PASSWORD_CHANGE', 'PASSWORD_RESET', 'IMPORT', 'EXPORT', 'APPROVE', 'REJECT'];
+const words = (v: string) => (v ? v.charAt(0) + v.slice(1).toLowerCase().replace(/_/g, ' ') : '');
+
+function actionBadge(action: string) {
+  const variant =
+    action === 'DELETE' || action === 'LOGIN_FAILED' || action === 'REJECT'
+      ? 'error'
+      : action === 'CREATE' || action === 'APPROVE' || action === 'LOGIN'
+        ? 'success'
+        : action.startsWith('PASSWORD')
+          ? 'warning'
+          : 'info';
+  return <Badge variant={variant as any}>{words(action)}</Badge>;
+}
+
+function LogTable({ logs }: { logs: Log[] }) {
+  return (
+    <div className="overflow-x-auto">
+      <table className="w-full min-w-[720px] text-sm">
+        <thead>
+          <tr className="border-b text-left text-muted-foreground">
+            <th className="py-2 pr-3 font-medium">When</th>
+            <th className="py-2 pr-3 font-medium">Who</th>
+            <th className="py-2 pr-3 font-medium">What</th>
+            <th className="py-2 pr-3 font-medium">On</th>
+            <th className="py-2 pr-3 font-medium">Details</th>
+            <th className="py-2 font-medium">From</th>
+          </tr>
+        </thead>
+        <tbody>
+          {logs.map((l) => (
+            <tr key={l.id} className="border-b align-top last:border-0">
+              <td className="whitespace-nowrap py-2 pr-3">{formatDateTime(l.createdAt)}</td>
+              <td className="py-2 pr-3">{l.user ? `${l.user.firstName} ${l.user.lastName}` : 'System'}</td>
+              <td className="py-2 pr-3">{actionBadge(l.action)}</td>
+              <td className="py-2 pr-3">{words(l.entityType)}</td>
+              <td className="max-w-xs py-2 pr-3 text-muted-foreground">{l.description || '–'}</td>
+              <td className="py-2 text-xs text-muted-foreground">{l.ipAddress || '–'}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
 export default function AuditPage() {
+  const { hasPermission } = useAuthStore();
+  const canRead = hasPermission('audit:read');
+
   const [search, setSearch] = useState('');
-  const [categoryFilter, setCategoryFilter] = useState('all');
-  const [statusFilter, setStatusFilter] = useState('all');
-  const [dateRange, setDateRange] = useState('7days');
+  const [action, setAction] = useState('ALL');
+  const [from, setFrom] = useState('');
+  const [to, setTo] = useState('');
+  const [page, setPage] = useState(1);
+  const [exporting, setExporting] = useState(false);
 
-  // Fetch audit logs
-  const { data, isLoading } = useQuery({
-    queryKey: ['audit-logs', categoryFilter, statusFilter, dateRange],
-    queryFn: () => auditApi.getLogs({ limit: 100 }),
+  const range = {
+    startDate: from ? new Date(`${from}T00:00:00`).toISOString() : undefined,
+    endDate: to ? new Date(`${to}T23:59:59`).toISOString() : undefined,
+  };
+
+  const logsQ = useQuery({
+    queryKey: ['audit', 'logs', search, action, from, to, page],
+    queryFn: () =>
+      auditApi
+        .getLogs({ page, limit: 50, search: search || undefined, action: action === 'ALL' ? undefined : action, ...range })
+        .then((r) => r.data),
+    enabled: canRead,
+  });
+  const summaryQ = useQuery({
+    queryKey: ['audit', 'summary'],
+    queryFn: () => auditApi.getSummary(30).then((r) => r.data as Summary),
+    enabled: canRead,
+  });
+  const securityQ = useQuery({
+    queryKey: ['audit', 'security'],
+    queryFn: () => auditApi.getSecurityReport({ days: 7 }).then((r) => r.data as Security),
+    enabled: canRead,
   });
 
-  type AuditRow = (typeof sampleAuditLogs)[number];
-  const serverLogs: any[] | undefined = data?.data?.data;
-  const logs: AuditRow[] = serverLogs
-    ? serverLogs.map((log) => ({
-        id: log.id || log._id,
-        action: log.action,
-        category: String(log.entityType || 'SYSTEM').toUpperCase(),
-        description: log.description || `${log.action} ${log.entityType || ''}`.trim(),
-        user: log.user ? `${log.user.firstName ?? ''} ${log.user.lastName ?? ''}`.trim() || log.user.email : 'System',
-        ipAddress: log.ipAddress || '',
-        userAgent: log.userAgent || '',
-        timestamp: log.createdAt,
-        status: log.metadata?.status || 'SUCCESS',
-        details: log.metadata || {},
-      }))
-    : [];
-
-  const filteredLogs = logs.filter((log) => {
-    const matchesCategory = categoryFilter === 'all' || log.category === categoryFilter;
-    const matchesStatus = statusFilter === 'all' || log.status === statusFilter;
-    const matchesSearch =
-      log.action.toLowerCase().includes(search.toLowerCase()) ||
-      log.description.toLowerCase().includes(search.toLowerCase()) ||
-      log.user.toLowerCase().includes(search.toLowerCase());
-    return matchesCategory && matchesStatus && matchesSearch;
-  });
-
-  const getStatusBadge = (status: string) => {
-    switch (status) {
-      case 'SUCCESS':
-        return (
-          <Badge variant="success" className="gap-1">
-            <CheckCircle2 className="h-3 w-3" />
-            Success
-          </Badge>
-        );
-      case 'FAILED':
-        return (
-          <Badge variant="error" className="gap-1">
-            <AlertTriangle className="h-3 w-3" />
-            Failed
-          </Badge>
-        );
-      case 'WARNING':
-        return (
-          <Badge variant="warning" className="gap-1">
-            <Info className="h-3 w-3" />
-            Warning
-          </Badge>
-        );
-      default:
-        return <Badge variant="secondary">{status}</Badge>;
+  const exportCsv = async () => {
+    setExporting(true);
+    try {
+      const res = await auditApi.exportLogs({ format: 'csv', ...range });
+      downloadFile(res.data, `audit-log-${new Date().toISOString().slice(0, 10)}.csv`);
+    } catch {
+      toast.error('The export could not be made');
+    } finally {
+      setExporting(false);
     }
   };
 
-  const getCategoryIcon = (category: string) => {
-    const Icon = categoryIcons[category] || Shield;
-    return <Icon className="h-4 w-4" />;
-  };
+  if (!canRead) {
+    return (
+      <div className="flex flex-col">
+        <Header title="Audit log" subtitle="Who did what, and when" />
+        <div className="p-4 md:p-6">
+          <Card>
+            <CardContent className="py-12 text-center text-muted-foreground">Only administrators can see the audit log.</CardContent>
+          </Card>
+        </div>
+      </div>
+    );
+  }
 
-  // Calculate stats
-  const stats = {
-    total: logs.length,
-    success: logs.filter((l) => l.status === 'SUCCESS').length,
-    failed: logs.filter((l) => l.status === 'FAILED').length,
-    warning: logs.filter((l) => l.status === 'WARNING').length,
-  };
+  const logs: Log[] = logsQ.data?.data || [];
+  const meta = logsQ.data?.meta;
+  const summary = summaryQ.data;
+  const security = securityQ.data;
+
+  const tiles = [
+    { label: 'Actions in 30 days', value: summary?.total, icon: Activity },
+    { label: 'Failed sign-ins, 7 days', value: security?.summary.failedLogins, icon: ShieldAlert },
+    { label: 'Password changes, 7 days', value: security?.summary.passwordChanges, icon: KeyRound },
+    { label: 'Sign-in addresses, 7 days', value: security?.summary.uniqueIPs, icon: Globe },
+  ];
 
   return (
     <div className="flex flex-col">
-      <Header
-        title="Audit Logs"
-        subtitle="Monitor system activity and security events"
-      />
+      <Header title="Audit log" subtitle="Who did what, and when" />
 
-      <div className="flex-1 space-y-6 p-6">
-        {/* Stats Cards */}
-        <div className="grid gap-4 md:grid-cols-4">
-          <Card>
-            <CardHeader className="pb-2">
-              <CardDescription>Total Events</CardDescription>
-              <CardTitle className="text-3xl">{stats.total}</CardTitle>
-            </CardHeader>
-            <CardContent>
-              <p className="text-xs text-muted-foreground">Last 7 days</p>
-            </CardContent>
-          </Card>
-          <Card>
-            <CardHeader className="pb-2">
-              <CardDescription>Successful</CardDescription>
-              <CardTitle className="text-3xl text-green-600">{stats.success}</CardTitle>
-            </CardHeader>
-            <CardContent>
-              <p className="text-xs text-green-600">
-                {((stats.success / stats.total) * 100).toFixed(1)}% success rate
-              </p>
-            </CardContent>
-          </Card>
-          <Card>
-            <CardHeader className="pb-2">
-              <CardDescription>Failed</CardDescription>
-              <CardTitle className="text-3xl text-red-600">{stats.failed}</CardTitle>
-            </CardHeader>
-            <CardContent>
-              <p className="text-xs text-red-600">Requires attention</p>
-            </CardContent>
-          </Card>
-          <Card>
-            <CardHeader className="pb-2">
-              <CardDescription>Warnings</CardDescription>
-              <CardTitle className="text-3xl text-yellow-600">{stats.warning}</CardTitle>
-            </CardHeader>
-            <CardContent>
-              <p className="text-xs text-yellow-600">Review recommended</p>
-            </CardContent>
-          </Card>
+      <div className="space-y-6 p-4 md:p-6">
+        <div className="grid grid-cols-2 gap-4 md:grid-cols-4">
+          {tiles.map((t) => (
+            <Card key={t.label}>
+              <CardHeader className="pb-2">
+                <CardDescription className="flex items-center gap-2"><t.icon className="h-4 w-4" /> {t.label}</CardDescription>
+                <CardTitle className="text-3xl">{t.value ?? '–'}</CardTitle>
+              </CardHeader>
+            </Card>
+          ))}
         </div>
 
         <Tabs defaultValue="all">
           <TabsList>
-            <TabsTrigger value="all">All Events</TabsTrigger>
-            <TabsTrigger value="security">Security</TabsTrigger>
-            <TabsTrigger value="data">Data Changes</TabsTrigger>
-            <TabsTrigger value="system">System</TabsTrigger>
+            <TabsTrigger value="all">All activity</TabsTrigger>
+            <TabsTrigger value="security">Sign-ins and passwords</TabsTrigger>
+            <TabsTrigger value="people">Most active</TabsTrigger>
           </TabsList>
 
-          <TabsContent value="all" className="mt-6">
+          <TabsContent value="all" className="mt-4">
             <Card>
-              <CardHeader className="border-b">
-                <div className="flex items-center justify-between">
-                  <div>
-                    <CardTitle>Activity Log</CardTitle>
-                    <CardDescription>
-                      Complete audit trail of system activities
-                    </CardDescription>
+              <CardHeader className="space-y-3">
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5">
+                  <div className="relative lg:col-span-2">
+                    <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+                    <Input
+                      className="pl-9"
+                      placeholder="Search details or record type"
+                      value={search}
+                      onChange={(e) => {
+                        setSearch(e.target.value);
+                        setPage(1);
+                      }}
+                    />
                   </div>
-                  <Button variant="outline">
-                    <Download className="h-4 w-4 mr-2" />
-                    Export Logs
+                  <Select
+                    value={action}
+                    onValueChange={(v) => {
+                      setAction(v);
+                      setPage(1);
+                    }}
+                  >
+                    <SelectTrigger><SelectValue /></SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="ALL">Every action</SelectItem>
+                      {ACTIONS.map((a) => <SelectItem key={a} value={a}>{words(a)}</SelectItem>)}
+                    </SelectContent>
+                  </Select>
+                  <div className="flex items-center gap-2">
+                    <Label htmlFor="from" className="shrink-0 text-xs text-muted-foreground">From</Label>
+                    <Input id="from" type="date" value={from} onChange={(e) => { setFrom(e.target.value); setPage(1); }} />
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <Label htmlFor="to" className="shrink-0 text-xs text-muted-foreground">To</Label>
+                    <Input id="to" type="date" value={to} onChange={(e) => { setTo(e.target.value); setPage(1); }} />
+                  </div>
+                </div>
+                <div className="flex justify-end">
+                  <Button variant="outline" onClick={exportCsv} disabled={exporting}>
+                    {exporting ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Download className="mr-2 h-4 w-4" />}
+                    Export CSV
                   </Button>
                 </div>
               </CardHeader>
-              <CardContent className="p-0">
-                {/* Filters */}
-                <div className="flex flex-wrap items-center gap-4 p-4 border-b">
-                  <div className="relative flex-1 max-w-sm">
-                    <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
-                    <Input
-                      placeholder="Search logs..."
-                      className="pl-9"
-                      value={search}
-                      onChange={(e) => setSearch(e.target.value)}
-                    />
+              <CardContent>
+                {logsQ.isLoading ? (
+                  <div className="flex justify-center py-10"><Loader2 className="h-6 w-6 animate-spin text-muted-foreground" /></div>
+                ) : logs.length === 0 ? (
+                  <div className="flex flex-col items-center gap-2 py-10 text-center text-muted-foreground">
+                    <ShieldCheck className="h-8 w-8" />
+                    <p>Nothing recorded for these filters.</p>
                   </div>
-                  <Select value={categoryFilter} onValueChange={setCategoryFilter}>
-                    <SelectTrigger className="w-[150px]">
-                      <SelectValue placeholder="Category" />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="all">All Categories</SelectItem>
-                      <SelectItem value="AUTH">Authentication</SelectItem>
-                      <SelectItem value="EMPLOYEE">Employee</SelectItem>
-                      <SelectItem value="PAYROLL">Payroll</SelectItem>
-                      <SelectItem value="SYSTEM">System</SelectItem>
-                      <SelectItem value="DATA">Data</SelectItem>
-                      <SelectItem value="USER">User</SelectItem>
-                      <SelectItem value="DOCUMENT">Document</SelectItem>
-                    </SelectContent>
-                  </Select>
-                  <Select value={statusFilter} onValueChange={setStatusFilter}>
-                    <SelectTrigger className="w-[150px]">
-                      <SelectValue placeholder="Status" />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="all">All Status</SelectItem>
-                      <SelectItem value="SUCCESS">Success</SelectItem>
-                      <SelectItem value="FAILED">Failed</SelectItem>
-                      <SelectItem value="WARNING">Warning</SelectItem>
-                    </SelectContent>
-                  </Select>
-                  <Select value={dateRange} onValueChange={setDateRange}>
-                    <SelectTrigger className="w-[150px]">
-                      <SelectValue placeholder="Date Range" />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="today">Today</SelectItem>
-                      <SelectItem value="7days">Last 7 Days</SelectItem>
-                      <SelectItem value="30days">Last 30 Days</SelectItem>
-                      <SelectItem value="90days">Last 90 Days</SelectItem>
-                    </SelectContent>
-                  </Select>
-                </div>
-
-                {/* Logs Table */}
-                <table className="data-table">
-                  <thead className="table-header">
-                    <tr>
-                      <th>Event</th>
-                      <th>Category</th>
-                      <th>User</th>
-                      <th>IP Address</th>
-                      <th>Status</th>
-                      <th>Time</th>
-                      <th className="w-[50px]">Details</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {filteredLogs.map((log) => (
-                      <tr key={log.id}>
-                        <td>
-                          <div>
-                            <p className="font-medium">{log.action.replace(/_/g, ' ')}</p>
-                            <p className="text-xs text-muted-foreground">{log.description}</p>
-                          </div>
-                        </td>
-                        <td>
-                          <div className="flex items-center gap-2">
-                            {getCategoryIcon(log.category)}
-                            <span>{log.category}</span>
-                          </div>
-                        </td>
-                        <td>
-                          <div className="flex items-center gap-2">
-                            <div className="w-6 h-6 bg-primary/10 rounded-full flex items-center justify-center text-xs">
-                              {log.user[0].toUpperCase()}
-                            </div>
-                            <span>{log.user}</span>
-                          </div>
-                        </td>
-                        <td>
-                          <code className="text-xs bg-muted px-2 py-1 rounded">
-                            {log.ipAddress}
-                          </code>
-                        </td>
-                        <td>{getStatusBadge(log.status)}</td>
-                        <td>
-                          <div className="flex items-center gap-1 text-muted-foreground">
-                            <Clock className="h-3 w-3" />
-                            <span className="text-sm">{formatRelativeTime(log.timestamp)}</span>
-                          </div>
-                        </td>
-                        <td>
-                          <Button variant="ghost" size="sm">
-                            <Eye className="h-4 w-4" />
-                          </Button>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
+                ) : (
+                  <LogTable logs={logs} />
+                )}
+                {meta && meta.totalPages > 1 && (
+                  <div className="mt-4 flex items-center justify-between text-sm text-muted-foreground">
+                    <span>Page {meta.page} of {meta.totalPages} · {meta.total} entries</span>
+                    <div className="flex gap-2">
+                      <Button size="sm" variant="outline" disabled={!meta.hasPrev} onClick={() => setPage((p) => p - 1)}>Previous</Button>
+                      <Button size="sm" variant="outline" disabled={!meta.hasNext} onClick={() => setPage((p) => p + 1)}>Next</Button>
+                    </div>
+                  </div>
+                )}
               </CardContent>
             </Card>
           </TabsContent>
 
-          <TabsContent value="security" className="mt-6">
+          <TabsContent value="security" className="mt-4">
             <Card>
               <CardHeader>
-                <CardTitle className="flex items-center gap-2">
-                  <Shield className="h-5 w-5" />
-                  Security Events
-                </CardTitle>
-                <CardDescription>
-                  Authentication and authorization activities
-                </CardDescription>
+                <CardTitle>Sign-ins and password changes</CardTitle>
+                <CardDescription>The last 7 days, newest first</CardDescription>
               </CardHeader>
               <CardContent>
-                <div className="space-y-4">
-                  {logs
-                    .filter((log) => log.category === 'AUTH')
-                    .map((log) => (
-                      <div
-                        key={log.id}
-                        className={`flex items-center justify-between p-4 rounded-lg ${
-                          log.status === 'FAILED' ? 'bg-red-50 dark:bg-red-950' : 'bg-muted/50'
-                        }`}
-                      >
-                        <div className="flex items-center gap-4">
-                          <div className={`w-10 h-10 rounded-full flex items-center justify-center ${
-                            log.status === 'FAILED' ? 'bg-red-100 dark:bg-red-900' : 'bg-green-100 dark:bg-green-900'
-                          }`}>
-                            <Key className={`h-5 w-5 ${
-                              log.status === 'FAILED' ? 'text-red-600' : 'text-green-600'
-                            }`} />
-                          </div>
-                          <div>
-                            <p className="font-medium">{log.action.replace(/_/g, ' ')}</p>
-                            <p className="text-sm text-muted-foreground">
-                              {log.user} • {log.ipAddress}
-                            </p>
-                          </div>
-                        </div>
-                        <div className="text-right">
-                          {getStatusBadge(log.status)}
-                          <p className="text-xs text-muted-foreground mt-1">
-                            {formatRelativeTime(log.timestamp)}
-                          </p>
-                        </div>
-                      </div>
-                    ))}
-                </div>
+                {securityQ.isLoading ? (
+                  <div className="flex justify-center py-10"><Loader2 className="h-6 w-6 animate-spin text-muted-foreground" /></div>
+                ) : (security?.recentSecurityLogs || []).length === 0 ? (
+                  <p className="py-10 text-center text-muted-foreground">No sign-in activity in the last 7 days.</p>
+                ) : (
+                  <LogTable logs={security!.recentSecurityLogs} />
+                )}
               </CardContent>
             </Card>
           </TabsContent>
 
-          <TabsContent value="data" className="mt-6">
-            <Card>
-              <CardHeader>
-                <CardTitle className="flex items-center gap-2">
-                  <Database className="h-5 w-5" />
-                  Data Changes
-                </CardTitle>
-                <CardDescription>
-                  Record modifications and exports
-                </CardDescription>
-              </CardHeader>
-              <CardContent>
-                <div className="space-y-4">
-                  {logs
-                    .filter((log) => ['EMPLOYEE', 'PAYROLL', 'DATA', 'DOCUMENT'].includes(log.category))
-                    .map((log) => (
-                      <div
-                        key={log.id}
-                        className="flex items-center justify-between p-4 bg-muted/50 rounded-lg"
-                      >
-                        <div className="flex items-center gap-4">
-                          <div className="w-10 h-10 bg-primary/10 rounded-full flex items-center justify-center">
-                            {getCategoryIcon(log.category)}
-                          </div>
-                          <div>
-                            <p className="font-medium">{log.action.replace(/_/g, ' ')}</p>
-                            <p className="text-sm text-muted-foreground">
-                              By {log.user}
-                            </p>
-                          </div>
-                        </div>
-                        <div className="text-right">
-                          {getStatusBadge(log.status)}
-                          <p className="text-xs text-muted-foreground mt-1">
-                            {formatRelativeTime(log.timestamp)}
-                          </p>
-                        </div>
+          <TabsContent value="people" className="mt-4">
+            <div className="grid gap-4 md:grid-cols-2">
+              <Card>
+                <CardHeader>
+                  <CardTitle>Most active people</CardTitle>
+                  <CardDescription>Last 30 days</CardDescription>
+                </CardHeader>
+                <CardContent className="divide-y">
+                  {(summary?.topUsers || []).length === 0 ? (
+                    <p className="py-6 text-center text-muted-foreground">No activity yet.</p>
+                  ) : (
+                    summary!.topUsers.map((u, i) => (
+                      <div key={i} className="flex items-center justify-between py-2 text-sm">
+                        <span>{u.user ? `${u.user.firstName} ${u.user.lastName}` : 'Removed user'}</span>
+                        <span className="text-muted-foreground">{u.count}</span>
                       </div>
-                    ))}
-                </div>
-              </CardContent>
-            </Card>
-          </TabsContent>
-
-          <TabsContent value="system" className="mt-6">
-            <Card>
-              <CardHeader>
-                <CardTitle className="flex items-center gap-2">
-                  <Settings className="h-5 w-5" />
-                  System Events
-                </CardTitle>
-                <CardDescription>
-                  System configuration and settings changes
-                </CardDescription>
-              </CardHeader>
-              <CardContent>
-                <div className="space-y-4">
-                  {logs
-                    .filter((log) => ['SYSTEM', 'USER'].includes(log.category))
-                    .map((log) => (
-                      <div
-                        key={log.id}
-                        className="flex items-center justify-between p-4 bg-muted/50 rounded-lg"
-                      >
-                        <div className="flex items-center gap-4">
-                          <div className="w-10 h-10 bg-primary/10 rounded-full flex items-center justify-center">
-                            {getCategoryIcon(log.category)}
-                          </div>
-                          <div>
-                            <p className="font-medium">{log.action.replace(/_/g, ' ')}</p>
-                            <p className="text-sm text-muted-foreground">
-                              By {log.user}
-                            </p>
-                          </div>
-                        </div>
-                        <div className="text-right">
-                          {getStatusBadge(log.status)}
-                          <p className="text-xs text-muted-foreground mt-1">
-                            {formatRelativeTime(log.timestamp)}
-                          </p>
-                        </div>
+                    ))
+                  )}
+                </CardContent>
+              </Card>
+              <Card>
+                <CardHeader>
+                  <CardTitle>What changed most</CardTitle>
+                  <CardDescription>Last 30 days</CardDescription>
+                </CardHeader>
+                <CardContent className="divide-y">
+                  {(summary?.byEntityType || []).length === 0 ? (
+                    <p className="py-6 text-center text-muted-foreground">No activity yet.</p>
+                  ) : (
+                    summary!.byEntityType.map((e) => (
+                      <div key={e.entityType} className="flex items-center justify-between py-2 text-sm">
+                        <span>{words(e.entityType)}</span>
+                        <span className="text-muted-foreground">{e._count}</span>
                       </div>
-                    ))}
-                </div>
-              </CardContent>
-            </Card>
+                    ))
+                  )}
+                </CardContent>
+              </Card>
+            </div>
           </TabsContent>
         </Tabs>
       </div>

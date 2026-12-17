@@ -320,7 +320,13 @@ router.get('/reports/export', requirePermissions('audit:read'), async (req: Auth
       log.description || '',
     ]);
 
-    const csv = [headers.join(','), ...rows.map((r) => r.map((c) => `"${c}"`).join(','))].join('\n');
+    // Quote every cell, double inner quotes, and stop spreadsheet formulas (=, +, -, @) from running.
+    const cell = (value: unknown) => {
+      let text = String(value ?? '');
+      if (/^[=+\-@\t\r]/.test(text)) text = `'${text}`;
+      return `"${text.replace(/"/g, '""')}"`;
+    };
+    const csv = [headers.join(','), ...rows.map((r) => r.map(cell).join(','))].join('\n');
 
     res.setHeader('Content-Disposition', 'attachment; filename="audit_logs.csv"');
     res.setHeader('Content-Type', 'text/csv');

@@ -154,6 +154,7 @@ router.get('/my', async (req: AuthRequest, res) => {
   }
 
   const assets = await Asset.find({
+    tenantId: req.user!.tenantId,
     assignedToId: req.user!.employeeId,
     status: { $in: ['ASSIGNED', 'IN_USE'] },
   })
