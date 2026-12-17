@@ -1,7 +1,8 @@
 import { test, expect, request as pwRequest } from '@playwright/test';
 import { watch, loginViaUi, API } from './helpers';
+import { ADMIN } from './helpers';
 
-async function apiLogin(email: string, password = 'Admin@123') {
+async function apiLogin(email: string, password = ADMIN.password) {
   const ctx = await pwRequest.newContext({ baseURL: `${API}/api/v1/` });
   const r = await ctx.post('auth/login', { data: { email, password } });
   expect(r.ok(), `login ${email}`).toBeTruthy();

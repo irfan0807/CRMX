@@ -11,6 +11,14 @@ function requireEnv(name: string): string {
   return value;
 }
 
+if (process.env.NODE_ENV === 'production') {
+  for (const name of ['JWT_SECRET', 'ENCRYPTION_KEY']) {
+    if ((process.env[name] || '').length < 32) {
+      throw new Error(`${name} must be at least 32 characters in production`);
+    }
+  }
+}
+
 export const config = {
   // Server
   port: parseInt(process.env.PORT || '4000', 10),

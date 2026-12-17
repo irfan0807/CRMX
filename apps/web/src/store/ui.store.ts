@@ -32,7 +32,8 @@ interface UIState {
 
 export const useUIStore = create<UIState>((set) => ({
   // Initial state
-  sidebarOpen: true,
+  // On phones the sidebar is a drawer that starts closed.
+  sidebarOpen: false,
   sidebarCollapsed: false,
   activeModal: null,
   modalData: null,

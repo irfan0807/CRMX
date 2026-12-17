@@ -1,6 +1,6 @@
 'use client';
 
-import React from 'react';
+import React, { useEffect } from 'react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { cn } from '@/lib/utils';
@@ -74,7 +74,21 @@ const adminNavItems: NavItem[] = [
 
 export function Sidebar() {
   const pathname = usePathname();
-  const { sidebarCollapsed, setSidebarCollapsed } = useUIStore();
+  const { sidebarCollapsed: collapsedSetting, setSidebarCollapsed, sidebarOpen, setSidebarOpen } = useUIStore();
+  // Collapsing only applies on wider screens; the phone drawer always shows labels.
+  const [isWide, setIsWide] = React.useState(true);
+  useEffect(() => {
+    const mq = window.matchMedia('(min-width: 768px)');
+    const update = () => setIsWide(mq.matches);
+    update();
+    mq.addEventListener('change', update);
+    return () => mq.removeEventListener('change', update);
+  }, []);
+  const sidebarCollapsed = isWide && collapsedSetting;
+  // Close the phone drawer after moving to another page.
+  useEffect(() => {
+    setSidebarOpen(false);
+  }, [pathname, setSidebarOpen]);
   const { user, hasPermission, logout } = useAuthStore();
 
   const filterNavItems = (items: NavItem[]) => {
@@ -85,10 +99,19 @@ export function Sidebar() {
   const visibleAdminNav = filterNavItems(adminNavItems);
 
   return (
+    <>
+    {sidebarOpen && (
+      <div
+        className="fixed inset-0 z-30 bg-black/40 md:hidden"
+        aria-hidden="true"
+        onClick={() => setSidebarOpen(false)}
+      />
+    )}
     <aside
       className={cn(
         'fixed left-0 top-0 z-40 h-screen border-r bg-card transition-all duration-300',
-        sidebarCollapsed ? 'w-[70px]' : 'w-64'
+        sidebarCollapsed ? 'w-[70px]' : 'w-64',
+        sidebarOpen ? 'translate-x-0' : '-translate-x-full md:translate-x-0'
       )}
     >
       <div className="flex h-full flex-col">
@@ -105,8 +128,9 @@ export function Sidebar() {
           <Button
             variant="ghost"
             size="icon-sm"
-            onClick={() => setSidebarCollapsed(!sidebarCollapsed)}
-            className={cn(sidebarCollapsed && 'mx-auto')}
+            onClick={() => setSidebarCollapsed(!collapsedSetting)}
+            className={cn('hidden md:inline-flex', sidebarCollapsed && 'mx-auto')}
+            aria-label={sidebarCollapsed ? 'Expand menu' : 'Collapse menu'}
           >
             {sidebarCollapsed ? (
               <ChevronRight className="h-4 w-4" />
@@ -231,5 +255,6 @@ export function Sidebar() {
         </div>
       </div>
     </aside>
+    </>
   );
 }

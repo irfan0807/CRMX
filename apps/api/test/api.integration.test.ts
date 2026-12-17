@@ -431,6 +431,17 @@ describe('dashboard figures and documents', () => {
   });
 });
 
+describe('notifications', () => {
+  it('lists a person\'s own notifications and their unread count', async () => {
+    await db.Notification.create({ tenantId: A.tenantId, userId: A.userId, type: 'INFO', title: 'Hello', message: 'Welcome' });
+    const list = await asA('get', '/api/v1/audit/notifications');
+    expect(list.status).toBe(200);
+    expect(list.body.data.map((n: any) => n.title)).toContain('Hello');
+    const count = await asA('get', '/api/v1/audit/notifications/unread-count');
+    expect(count.body.count).toBeGreaterThan(0);
+  });
+});
+
 describe('forgot and reset password', () => {
   it('emails a link, sets the new password and signs out old sessions', async () => {
     const c = await seedTenant('c');

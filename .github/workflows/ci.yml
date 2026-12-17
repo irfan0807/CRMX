@@ -70,3 +70,94 @@ jobs:
         run: pytest -q
         env:
           MONGODB_URI_TEST: mongodb://127.0.0.1:27017/crmx_ai_test
+
+  # Clicks through every screen at a phone size and a laptop size and keeps the pictures.
+  screens:
+    runs-on: ubuntu-latest
+    services:
+      mongodb:
+        image: mongo:7
+        ports:
+          - 27017:27017
+    env:
+      MONGODB_URI: mongodb://127.0.0.1:27017/crmx_e2e
+      NEXT_PUBLIC_API_URL: http://localhost:4000
+      NEXT_TELEMETRY_DISABLED: 1
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 8.14.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: pnpm
+      - name: Make throwaway secrets for this run
+        run: |
+          echo "JWT_SECRET=$(openssl rand -hex 32)" >> "$GITHUB_ENV"
+          echo "ENCRYPTION_KEY=$(openssl rand -hex 32)" >> "$GITHUB_ENV"
+          pw="$(openssl rand -hex 10)Aa1!"
+          echo "::add-mask::$pw"
+          echo "SEED_ADMIN_PASSWORD=$pw" >> "$GITHUB_ENV"
+          echo "E2E_ADMIN_PASSWORD=$pw" >> "$GITHUB_ENV"
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter "@super-crm/api..." --filter "@super-crm/web..." run build
+      - name: Seed the demo company
+        run: pnpm --filter @super-crm/database seed
+      - name: Start the API and the web app
+        run: |
+          (cd apps/api && PORT=4000 CORS_ORIGINS=http://localhost:3001 node dist/index.js > /tmp/api.log 2>&1 &)
+          (cd apps/web && pnpm start > /tmp/web.log 2>&1 &)
+          for i in $(seq 1 60); do curl -sf http://localhost:4000/health && curl -sf -o /dev/null http://localhost:3001/login && break; sleep 2; done
+      - name: Install the test browser
+        working-directory: e2e
+        run: npm ci && npx playwright install --with-deps chromium
+      - name: Click through every screen (phone and laptop)
+        working-directory: e2e
+        run: npx playwright test tests/04-screens.spec.ts tests/01-auth.spec.ts
+      - name: Keep the screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: screens
+          path: e2e/screenshots
+      - name: Server logs on failure
+        if: failure()
+        run: tail -n 80 /tmp/api.log /tmp/web.log
+
+  # Builds the production images and starts the whole stack the way a customer server would.
+  deploy-check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Write a throwaway deploy/.env
+        working-directory: deploy
+        run: |
+          cp .env.production.example .env
+          sed -i "s|^DOMAIN=.*|DOMAIN=localhost|" .env
+          sed -i "s|^ACME_EMAIL=.*|ACME_EMAIL=ci@example.com|" .env
+          sed -i "s|^MONGO_PASSWORD=.*|MONGO_PASSWORD=$(openssl rand -hex 16)|" .env
+          sed -i "s|^JWT_SECRET=.*|JWT_SECRET=$(openssl rand -hex 32)|" .env
+          sed -i "s|^ENCRYPTION_KEY=.*|ENCRYPTION_KEY=$(openssl rand -hex 32)|" .env
+          sed -i "s|^AI_SERVICE_KEY=.*|AI_SERVICE_KEY=$(openssl rand -hex 32)|" .env
+      - name: Build and start
+        working-directory: deploy
+        run: docker compose -f docker-compose.prod.yml up -d --build
+      - name: The site answers over HTTPS
+        run: |
+          for i in $(seq 1 60); do curl -skf https://localhost/health && break; sleep 3; done
+          curl -skf https://localhost/health
+          curl -skf -o /dev/null https://localhost/login
+          test "$(curl -sk -o /dev/null -w '%{http_code}' https://localhost/api/docs/)" = "404"
+      - name: Create the platform owner and sign in
+        working-directory: deploy
+        run: |
+          pw="$(openssl rand -hex 10)Aa1!x"
+          echo "::add-mask::$pw"
+          docker compose -f docker-compose.prod.yml exec -T -e CRMX_PLATFORM_EMAIL=owner@example.com -e CRMX_PLATFORM_PASSWORD="$pw" api node dist/scripts/create-platform-owner.js
+          code=$(curl -sk -o /dev/null -w '%{http_code}' -H 'Content-Type: application/json' -d "{\"email\":\"owner@example.com\",\"password\":\"$pw\"}" https://localhost/api/v1/auth/login)
+          test "$code" = "200"
+      - name: Logs on failure
+        if: failure()
+        working-directory: deploy
+        run: docker compose -f docker-compose.prod.yml logs --tail 80

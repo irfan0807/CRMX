@@ -1,6 +1,7 @@
 import axios, { AxiosError, AxiosInstance, AxiosRequestConfig, InternalAxiosRequestConfig } from 'axios';
 
-const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:4000';
+// Empty means the API is served from the same address as the web app (behind the proxy).
+const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:4000';
 
 // Create axios instance
 export const api: AxiosInstance = axios.create({
@@ -393,6 +394,7 @@ export const auditApi = {
     api.get('/audit/notifications', { params }),
   markNotificationRead: (id: string) =>
     api.post(`/audit/notifications/${id}/read`),
+  getUnreadCount: () => api.get('/audit/notifications/unread-count'),
   markAllNotificationsRead: () =>
     api.post('/audit/notifications/read-all'),
   exportLogs: (params?: Record<string, unknown>) =>

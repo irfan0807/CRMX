@@ -1,6 +1,9 @@
 {
   "name": "@super-crm/payslip-generator",
   "version": "1.0.0",
+  "files": [
+    "dist"
+  ],
   "description": "PDF Payslip Generator for Super CRM",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",

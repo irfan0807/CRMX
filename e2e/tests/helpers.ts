@@ -1,6 +1,7 @@
 import { Page, expect } from '@playwright/test';
 export const API = process.env.API_URL || 'http://localhost:4000';
-export const ADMIN = { email: 'admin@demo.crmx.com', password: 'Admin@123' };
+// The demo seed's admin. CI sets E2E_ADMIN_PASSWORD to the same value it seeds with.
+export const ADMIN = { email: process.env.E2E_ADMIN_EMAIL || 'admin@demo.crmx.com', password: process.env.E2E_ADMIN_PASSWORD || '' };
 
 export type Problem = { kind: string; detail: string };
 

@@ -15,6 +15,10 @@ import {
 } from './models';
 
 async function main() {
+  // The demo seed makes a well-known admin password; it must never run on a customer server.
+  if (process.env.NODE_ENV === 'production') {
+    throw new Error('Refusing to seed demo data with NODE_ENV=production. Use the API create-platform-owner script.');
+  }
   console.log('🌱 Starting database seed...\n');
 
   await connectDB();
@@ -259,7 +263,9 @@ async function main() {
   console.log('✅ Asset categories created');
 
   // Hash password
-  const passwordHash = await bcrypt.hash('Admin@123', 12);
+  // Local demo only. CI passes its own random SEED_ADMIN_PASSWORD.
+  const adminPassword = process.env.SEED_ADMIN_PASSWORD || 'Admin@123';
+  const passwordHash = await bcrypt.hash(adminPassword, 12);
 
   // Create admin employee
   let adminEmployee = await Employee.findOne({ tenantId: tenant._id, email: 'admin@demo.crmx.com' });
@@ -294,7 +300,7 @@ async function main() {
   }
   console.log('✅ Admin user created');
   console.log('   📧 Email: admin@demo.crmx.com');
-  console.log('   🔑 Password: Admin@123');
+  console.log(process.env.SEED_ADMIN_PASSWORD ? '   🔑 Password: from SEED_ADMIN_PASSWORD' : '   🔑 Password: Admin@123');
 
   // Create sample employees
   const sampleEmployees = [

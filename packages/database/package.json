@@ -1,6 +1,9 @@
 {
   "name": "@super-crm/database",
   "version": "1.0.0",
+  "files": [
+    "dist"
+  ],
   "private": true,
   "main": "dist/index.js",
   "types": "dist/index.d.ts",

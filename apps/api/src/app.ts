@@ -114,12 +114,14 @@ app.get('/health', (req, res) => {
   res.json({ status: 'ok', timestamp: new Date().toISOString() });
 });
 
-// API Documentation
-app.use('/api/docs', swaggerUi.serve, swaggerUi.setup(swaggerSpec, {
-  explorer: true,
-  customCss: '.swagger-ui .topbar { display: none }',
-  customSiteTitle: 'Super CRM API Documentation',
-}));
+// API Documentation. Off in production unless API_DOCS=on, so customers' sites don't publish it.
+if (config.nodeEnv !== 'production' || process.env.API_DOCS === 'on') {
+  app.use('/api/docs', swaggerUi.serve, swaggerUi.setup(swaggerSpec, {
+    explorer: true,
+    customCss: '.swagger-ui .topbar { display: none }',
+    customSiteTitle: 'Super CRM API Documentation',
+  }));
+}
 
 // API Routes
 app.use('/api/v1/auth', authRoutes);

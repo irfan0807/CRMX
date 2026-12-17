@@ -67,24 +67,91 @@ router.get(
 
 /**
  * @swagger
- * /audit/{id}:
+ * /audit/notifications:
  *   get:
  *     tags: [Audit]
- *     summary: Get audit log by ID
+ *     summary: Get user notifications
  *     security:
  *       - bearerAuth: []
  */
-router.get('/:id', requirePermissions('audit:read'), async (req: AuthRequest, res) => {
-  const auditLog = await AuditLog.findOne({
-    _id: req.params.id,
-    tenantId: req.user!.tenantId,
-  }).populate(USER_SUMMARY);
+router.get('/notifications', async (req: AuthRequest, res) => {
+  const page = parseInt(req.query.page as string) || 1;
+  const limit = parseInt(req.query.limit as string) || 20;
+  const { unreadOnly } = req.query;
 
-  if (!auditLog) {
-    throw new NotFoundError('Audit log not found');
+  const where: Record<string, any> = {
+    userId: req.user!.id,
+  };
+
+  if (unreadOnly === 'true') {
+    where.read = false;
   }
 
-  res.json(auditLog);
+  const result = await paginate(Notification, where, page, limit, {
+    sort: { createdAt: -1 },
+  });
+
+  res.json(result);
+});
+
+/**
+ * @swagger
+ * /audit/notifications/{id}/read:
+ *   post:
+ *     tags: [Audit]
+ *     summary: Mark notification as read
+ *     security:
+ *       - bearerAuth: []
+ */
+router.post('/notifications/:id/read', async (req: AuthRequest, res) => {
+  const notification = await Notification.findOne({
+    _id: req.params.id,
+    userId: req.user!.id,
+  });
+
+  if (!notification) {
+    throw new NotFoundError('Notification not found');
+  }
+
+  await Notification.updateOne({ _id: req.params.id }, { read: true, readAt: new Date() });
+
+  res.json({ message: 'Notification marked as read' });
+});
+
+/**
+ * @swagger
+ * /audit/notifications/read-all:
+ *   post:
+ *     tags: [Audit]
+ *     summary: Mark all notifications as read
+ *     security:
+ *       - bearerAuth: []
+ */
+router.post('/notifications/read-all', async (req: AuthRequest, res) => {
+  await Notification.updateMany(
+    { userId: req.user!.id, read: false },
+    { read: true, readAt: new Date() },
+  );
+
+  res.json({ message: 'All notifications marked as read' });
+});
+
+/**
+ * @swagger
+ * /audit/notifications/unread-count:
+ *   get:
+ *     tags: [Audit]
+ *     summary: Get unread notification count
+ *     security:
+ *       - bearerAuth: []
+ */
+router.get('/notifications/unread-count', async (req: AuthRequest, res) => {
+  const count = await Notification.countDocuments({
+    userId: req.user!.id,
+    read: false,
+  });
+
+  res.json({ count });
 });
 
 /**
@@ -338,91 +405,24 @@ router.get('/reports/export', requirePermissions('audit:read'), async (req: Auth
 
 /**
  * @swagger
- * /audit/notifications:
+ * /audit/{id}:
  *   get:
  *     tags: [Audit]
- *     summary: Get user notifications
+ *     summary: Get audit log by ID
  *     security:
  *       - bearerAuth: []
  */
-router.get('/notifications', async (req: AuthRequest, res) => {
-  const page = parseInt(req.query.page as string) || 1;
-  const limit = parseInt(req.query.limit as string) || 20;
-  const { unreadOnly } = req.query;
-
-  const where: Record<string, any> = {
-    userId: req.user!.id,
-  };
-
-  if (unreadOnly === 'true') {
-    where.read = false;
-  }
-
-  const result = await paginate(Notification, where, page, limit, {
-    sort: { createdAt: -1 },
-  });
-
-  res.json(result);
-});
-
-/**
- * @swagger
- * /audit/notifications/{id}/read:
- *   post:
- *     tags: [Audit]
- *     summary: Mark notification as read
- *     security:
- *       - bearerAuth: []
- */
-router.post('/notifications/:id/read', async (req: AuthRequest, res) => {
-  const notification = await Notification.findOne({
+router.get('/:id', requirePermissions('audit:read'), async (req: AuthRequest, res) => {
+  const auditLog = await AuditLog.findOne({
     _id: req.params.id,
-    userId: req.user!.id,
-  });
+    tenantId: req.user!.tenantId,
+  }).populate(USER_SUMMARY);
 
-  if (!notification) {
-    throw new NotFoundError('Notification not found');
+  if (!auditLog) {
+    throw new NotFoundError('Audit log not found');
   }
 
-  await Notification.updateOne({ _id: req.params.id }, { read: true, readAt: new Date() });
-
-  res.json({ message: 'Notification marked as read' });
-});
-
-/**
- * @swagger
- * /audit/notifications/read-all:
- *   post:
- *     tags: [Audit]
- *     summary: Mark all notifications as read
- *     security:
- *       - bearerAuth: []
- */
-router.post('/notifications/read-all', async (req: AuthRequest, res) => {
-  await Notification.updateMany(
-    { userId: req.user!.id, read: false },
-    { read: true, readAt: new Date() },
-  );
-
-  res.json({ message: 'All notifications marked as read' });
-});
-
-/**
- * @swagger
- * /audit/notifications/unread-count:
- *   get:
- *     tags: [Audit]
- *     summary: Get unread notification count
- *     security:
- *       - bearerAuth: []
- */
-router.get('/notifications/unread-count', async (req: AuthRequest, res) => {
-  const count = await Notification.countDocuments({
-    userId: req.user!.id,
-    read: false,
-  });
-
-  res.json({ count });
+  res.json(auditLog);
 });
 
 export default router;
