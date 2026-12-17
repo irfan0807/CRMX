@@ -24,6 +24,22 @@ async function check(page: Page, size: string, path: string) {
   await page.waitForTimeout(1200);
   const body = await page.locator('main').innerText().catch(() => '');
   const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+  if (overflow > 1) {
+    const wide = await page.evaluate(() => {
+      const w = window.innerWidth + 1;
+      const out: string[] = [];
+      for (const el of Array.from(document.querySelectorAll('body *'))) {
+        const r = el.getBoundingClientRect();
+        const pr = el.parentElement?.getBoundingClientRect();
+        if (r.width > 0 && r.right > w && (!pr || pr.right <= w)) {
+          out.push(`${el.tagName.toLowerCase()}.${String((el as HTMLElement).className).slice(0, 90)} right=${Math.round(r.right)} "${(el.textContent || '').trim().slice(0, 30)}"`);
+        }
+        if (out.length >= 6) break;
+      }
+      return out;
+    });
+    console.log(`WIDE ${size} /${path}\n  ${wide.join('\n  ')}`);
+  }
   await page.screenshot({ path: `screenshots/${size}/${path}.png`, fullPage: true });
   const serious = problems.filter((p) => p.kind.startsWith('HTTP') || p.kind === 'network' || p.kind === 'pageerror');
   console.log(`SCREEN ${size} /${path} chars=${body.length} overflow=${overflow} problems=${JSON.stringify(serious)}`);

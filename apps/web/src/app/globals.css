@@ -217,3 +217,10 @@
     page-break-before: always;
   }
 }
+
+/* Let grid and flex children shrink on narrow screens instead of pushing the page wider */
+@layer base {
+  .grid > * {
+    min-width: 0;
+  }
+}

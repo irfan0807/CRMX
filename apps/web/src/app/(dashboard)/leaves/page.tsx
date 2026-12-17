@@ -373,7 +373,7 @@ export default function LeavesPage() {
 
         {/* Tabs */}
         <Tabs value={activeTab} onValueChange={setActiveTab}>
-          <div className="flex items-center justify-between">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <TabsList>
               <TabsTrigger value="requests">Leave Requests</TabsTrigger>
               <TabsTrigger value="calendar">Calendar</TabsTrigger>
@@ -395,7 +395,7 @@ export default function LeavesPage() {
           <TabsContent value="requests" className="mt-4">
             <Card>
               <CardContent className="p-0">
-                <table className="data-table">
+                <div className="overflow-x-auto"><table className="data-table">
                   <thead className="table-header">
                     <tr>
                       <th>Employee</th>
@@ -482,7 +482,7 @@ export default function LeavesPage() {
                       ))
                     )}
                   </tbody>
-                </table>
+                </table></div>
               </CardContent>
             </Card>
           </TabsContent>

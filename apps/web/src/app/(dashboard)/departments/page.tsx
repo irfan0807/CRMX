@@ -286,7 +286,7 @@ export default function DepartmentsPage() {
         {/* Main Content */}
         <Card>
           <CardHeader className="border-b">
-            <div className="flex items-center justify-between">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
                 <CardTitle>Department Structure</CardTitle>
                 <CardDescription>
@@ -398,7 +398,7 @@ export default function DepartmentsPage() {
             </div>
 
             {/* Table */}
-            <table className="data-table">
+            <div className="overflow-x-auto"><table className="data-table">
               <thead className="table-header">
                 <tr>
                   <th>Department</th>
@@ -428,7 +428,7 @@ export default function DepartmentsPage() {
                   (filteredDepartments as Department[]).map((dept) => renderDepartmentRow(dept))
                 )}
               </tbody>
-            </table>
+            </table></div>
           </CardContent>
         </Card>
 

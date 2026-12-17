@@ -169,7 +169,7 @@ export default function PerformancePage() {
           <TabsContent value="reviews" className="mt-6 space-y-6">
             <Card>
               <CardHeader className="border-b">
-                <div className="flex items-center justify-between">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
                     <CardTitle>Performance Reviews</CardTitle>
                     <CardDescription>
@@ -237,7 +237,7 @@ export default function PerformancePage() {
                 </div>
               </CardHeader>
               <CardContent className="p-0">
-                <table className="data-table">
+                <div className="overflow-x-auto"><table className="data-table">
                   <thead className="table-header">
                     <tr>
                       <th>Employee</th>
@@ -298,7 +298,7 @@ export default function PerformancePage() {
                       </tr>
                     ))}
                   </tbody>
-                </table>
+                </table></div>
               </CardContent>
             </Card>
           </TabsContent>
