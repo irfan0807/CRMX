@@ -80,7 +80,10 @@ export const config = {
   // Rate limiting: requests per IP per 15 minutes
   rateLimit: {
     max: parseInt(process.env.RATE_LIMIT_MAX || '1000', 10),
+    // failed sign-ins per account per address
     authMax: parseInt(process.env.AUTH_RATE_LIMIT_MAX || '20', 10),
+    // failed sign-ins per address across all accounts
+    authFailuresPerIp: parseInt(process.env.AUTH_FAILED_PER_IP_MAX || '200', 10),
   },
 
   security: {

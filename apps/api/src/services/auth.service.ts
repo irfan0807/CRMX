@@ -1,4 +1,4 @@
-import bcrypt from 'bcryptjs';
+import { hashPassword, verifyPassword } from './password';
 import jwt from 'jsonwebtoken';
 import { randomUUID } from 'crypto';
 import { User, Session, AuditLog } from '@super-crm/database';
@@ -15,11 +15,11 @@ const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
 
 export class AuthService {
   static async hashPassword(password: string): Promise<string> {
-    return bcrypt.hash(password, config.security.bcryptRounds);
+    return hashPassword(password, config.security.bcryptRounds);
   }
 
   static async comparePassword(password: string, hash: string): Promise<boolean> {
-    return bcrypt.compare(password, hash);
+    return verifyPassword(password, hash);
   }
 
   static generateAccessToken(payload: TokenPayload): string {

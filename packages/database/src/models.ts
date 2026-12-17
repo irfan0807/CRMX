@@ -246,6 +246,10 @@ export interface IEmployee extends MongoDocument {
   bankSwift?: string;
   taxId?: string;
   taxFilingStatus?: string;
+  /** India: income tax regime the employee chose for the year (NEW is the default). */
+  taxRegime?: 'NEW' | 'OLD';
+  /** India, old regime only: yearly declared deductions (80C excluding PF, and others such as 80D). */
+  taxDeclarations?: { section80C?: number; otherDeductions?: number };
   emergencyContact?: Record<string, any>;
   avatar?: string;
   bio?: string;
@@ -394,6 +398,24 @@ export interface IPayslip extends MongoDocument {
   currency?: string;
   paidDays?: number;
   lossOfPayDays?: number;
+  /** Income tax (TDS) taken in this payslip; also listed in deductions. */
+  incomeTax?: number;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+/**
+ * Salary and tax from earlier in the financial year that CRMX did not pay, such as months
+ * paid by a company's old payroll system or a previous employer. Used to work out TDS.
+ */
+export interface ITaxOpening extends MongoDocument {
+  tenantId: mongoose.Types.ObjectId;
+  employeeId: mongoose.Types.ObjectId;
+  financialYear: string; // e.g. 2026-27
+  grossSalary: number;
+  incomeTaxDeducted: number;
+  professionalTax?: number;
+  employeePf?: number;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -749,6 +771,8 @@ const EmployeeSchema = new Schema<IEmployee>({
   bankSwift: String,
   taxId: String,
   taxFilingStatus: String,
+  taxRegime: { type: String, enum: ['NEW', 'OLD'], default: 'NEW' },
+  taxDeclarations: { section80C: Number, otherDeductions: Number },
   emergencyContact: Schema.Types.Mixed,
   avatar: String,
   bio: String,
@@ -900,7 +924,19 @@ const PayslipSchema = new Schema<IPayslip>({
   currency: String,
   paidDays: Number,
   lossOfPayDays: Number,
+  incomeTax: Number,
 }, { timestamps: true });
+
+const TaxOpeningSchema = new Schema<ITaxOpening>({
+  tenantId: { type: Schema.Types.ObjectId, ref: 'Tenant', required: true },
+  employeeId: { type: Schema.Types.ObjectId, ref: 'Employee', required: true },
+  financialYear: { type: String, required: true },
+  grossSalary: { type: Number, default: 0, min: 0 },
+  incomeTaxDeducted: { type: Number, default: 0, min: 0 },
+  professionalTax: { type: Number, default: 0, min: 0 },
+  employeePf: { type: Number, default: 0, min: 0 },
+}, { timestamps: true });
+TaxOpeningSchema.index({ tenantId: 1, employeeId: 1, financialYear: 1 }, { unique: true });
 
 // One payslip per person per pay period.
 PayslipSchema.index(
@@ -1223,4 +1259,5 @@ export const ImportJob: Model<IImportJob> = (mongoose.models.ImportJob as Model<
 export const PerformanceReview: Model<IPerformanceReview> = (mongoose.models.PerformanceReview as Model<IPerformanceReview>) || mongoose.model<IPerformanceReview>('PerformanceReview', PerformanceReviewSchema);
 export const Integration: Model<IIntegration> = (mongoose.models.Integration as Model<IIntegration>) || mongoose.model<IIntegration>('Integration', IntegrationSchema);
 export const SyncLog: Model<ISyncLog> = (mongoose.models.SyncLog as Model<ISyncLog>) || mongoose.model<ISyncLog>('SyncLog', SyncLogSchema);
+export const TaxOpening: Model<ITaxOpening> = (mongoose.models.TaxOpening as Model<ITaxOpening>) || mongoose.model<ITaxOpening>('TaxOpening', TaxOpeningSchema);
 export const Policy: Model<IPolicy> = (mongoose.models.Policy as Model<IPolicy>) || mongoose.model<IPolicy>('Policy', PolicySchema);

@@ -11,9 +11,10 @@ import {
   AttendanceRecord,
   Payslip,
   PerformanceReview,
+  LeaveBalance,
 } from '@super-crm/database';
 import { validate } from '../middleware/validate';
-import { authenticate, requirePermissions, AuthRequest } from '../middleware/auth';
+import { authenticate, requirePermissions, AuthRequest, hasPermission, hasFullAccess } from '../middleware/auth';
 import { BadRequestError } from '../middleware/errorHandler';
 import { config } from '../config';
 import { logger } from '../utils/logger';
@@ -29,13 +30,25 @@ const AI_SERVICE_URL = config.ai?.serviceUrl || 'http://localhost:8000';
  * Ask the AI service a question. It answers from the tenant's own data, plus any
  * context we computed here (sent in the body).
  */
-async function askAi(question: string, tenantId: string, context?: unknown, timeout = 30000) {
+async function askAi(question: string, tenantId: string, context?: unknown, timeout = 30000, scopes?: string[]) {
+  const params: Record<string, string> = { question, tenant_id: tenantId };
+  if (scopes) params.scopes = scopes.join(',');
   const response = await axios.post(
     `${AI_SERVICE_URL}/api/insights/ask`,
     context === undefined ? {} : { context },
-    { params: { question, tenant_id: tenantId }, timeout },
+    { params, timeout },
   );
-  return response.data as { answer: string; category?: string; data_sources?: string[] };
+  return response.data as { answer: string; category?: string; data_sources?: string[]; withheld?: string[] };
+}
+
+/** Company-wide data areas this person may get answers about in the chat. */
+function chatScopes(req: AuthRequest): string[] {
+  const scopes: string[] = [];
+  const analytics = hasPermission(req, 'analytics:read');
+  if (analytics || hasFullAccess(req, 'employees')) scopes.push('employees');
+  if (analytics || hasFullAccess(req, 'attendance')) scopes.push('attendance');
+  if (hasPermission(req, 'payroll:read')) scopes.push('payroll');
+  return scopes;
 }
 
 /** Turn whatever the LLM returned (a list, an object of lists, or text) into a list of strings. */
@@ -372,23 +385,37 @@ router.post(
 
     try {
       let employeeContext: any = null;
+      let myLeaveBalances: any[] = [];
       if (req.user!.employeeId) {
-        employeeContext = await Employee.findById(req.user!.employeeId)
+        employeeContext = await Employee.findOne({ _id: req.user!.employeeId, tenantId: req.user!.tenantId })
           .select('firstName lastName')
           .populate({ path: 'department', select: 'name' })
           .populate({ path: 'designation', select: 'title' })
           .lean();
+        const balances: any[] = await LeaveBalance.find({
+          tenantId: req.user!.tenantId, employeeId: req.user!.employeeId, year: new Date().getFullYear(),
+        }).populate({ path: 'leaveTypeId', select: 'name code' }).lean();
+        myLeaveBalances = balances.map((b) => ({
+          leaveType: b.leaveTypeId?.name,
+          remaining: Number(b.allocated || 0) + Number(b.carryForward || 0) - Number(b.used || 0) - Number(b.pending || 0),
+          used: b.used, pending: b.pending,
+        }));
       }
 
+      // The chat answers about company-wide data only within this person's permissions;
+      // the AI service doesn't read the rest.
+      const scopes = chatScopes(req);
       const ai = await askAi(message, req.user!.tenantId, {
         userName: req.user!.email,
         employee: employeeContext,
-      });
+        myLeaveBalances,
+      }, 30000, scopes);
 
       res.json({
         message: ai.answer,
         conversationId: conversationId || randomUUID(),
         suggestions: [],
+        sources: ai.data_sources ?? [],
       });
     } catch (error) {
       logger.error('AI chat failed:', error);

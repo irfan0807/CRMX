@@ -14,6 +14,7 @@ import {
   PayrollConfig,
   SalaryRecord,
   Payslip,
+  TaxOpening,
   AssetCategory,
   Asset,
   DocumentModel,
@@ -107,6 +108,8 @@ export const db = {
   auditLog: AuditLog,
   ImportJob,
   importJob: ImportJob,
+  TaxOpening,
+  taxOpening: TaxOpening,
 };
 
 // Pagination helper (Mongoose)

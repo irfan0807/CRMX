@@ -3,7 +3,7 @@ import { body } from 'express-validator';
 import { Tenant, Role, User, Employee, Department } from '@super-crm/database';
 import { paginate } from '../config/database';
 import { validate } from '../middleware/validate';
-import bcrypt from 'bcryptjs';
+import { hashPassword, verifyPassword } from '../services/password';
 import { authenticate, requirePermissions, requirePlatformAdmin, isPlatformAdmin, hasPermission, AuthRequest } from '../middleware/auth';
 import { config } from '../config';
 import { NotFoundError, BadRequestError, ForbiddenError } from '../middleware/errorHandler';
@@ -265,7 +265,7 @@ router.post(
 
     const { email, password, firstName, lastName } = req.body;
     const existing = await User.findOne({ email, tenantId: tenant._id });
-    const passwordHash = await bcrypt.hash(password, config.security.bcryptRounds);
+    const passwordHash = await hashPassword(password, config.security.bcryptRounds);
     const user = existing
       ? await User.findByIdAndUpdate(existing._id, { roleId: adminRole._id, status: 'ACTIVE', passwordHash }, { new: true })
       : await User.create({ tenantId: tenant._id, email, passwordHash, firstName, lastName, roleId: adminRole._id, status: 'ACTIVE' });

@@ -18,6 +18,7 @@ import { createRequire } from 'node:module';
 import { Api, Metrics, pool } from './lib/client.mjs';
 import { addDays, eachDay, isWeekend, dow } from './lib/dates.mjs';
 import { monthlySplit } from './lib/salary.mjs';
+import { taxOpening } from './lib/tax.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(HERE, '..');
@@ -129,6 +130,10 @@ async function phaseSetup() {
   observe('setup.users', Object.keys(S.user).length === initial.length, `${Object.keys(S.user).length}/${initial.length} logins`);
 
   await pool(initial, cfg.conc, (e) => createSalary(e, A, e.hireDate > '2026-04-01' ? e.hireDate : '2026-04-01', e.salary));
+  // pay and income tax for April to September from the old payroll, so TDS from October is right
+  const openings = initial.map((e) => ({ e, o: taxOpening(e, data) })).filter((x) => x.o).map(({ e, o }) => ({ employeeId: S.emp[e.key], ...o }));
+  const to = await api.post('/payroll/tax-openings', { token: A, body: { openings } });
+  observe('setup.tax-openings', to.ok && to.data?.saved === openings.length, `${to.data?.saved ?? to.status} of ${openings.length} people's April-September pay and TDS loaded`);
   await login(hrHead); // fresh token now that the admin is linked to an employee
 }
 
@@ -368,7 +373,7 @@ async function runPayroll({ year, month }, A, runOn) {
   const t0 = performance.now();
   await pool(people, cfg.conc, async (e) => {
     const r = await api.post('/payroll/payslips', { token: A, body: { employeeId: S.emp[e.key], payPeriodStart: start, payPeriodEnd: end } });
-    const ps = { key: e.key, year, month, status: r.status, error: r.ok ? null : r.data?.error || r.data?.message, id: r.data?._id, gross: r.data?.grossSalary, net: r.data?.netSalary, deductions: r.data?.deductions, earnings: r.data?.earnings };
+    const ps = { key: e.key, year, month, status: r.status, error: r.ok ? null : r.data?.error || r.data?.message, id: r.data?._id, gross: r.data?.grossSalary, net: r.data?.netSalary, incomeTax: r.data?.incomeTax, deductions: r.data?.deductions, earnings: r.data?.earnings };
     if (r.ok) {
       const ap = await api.post(`/payroll/payslips/${ps.id}/approve`, { token: A });
       const pay = ap.ok ? await api.post(`/payroll/payslips/${ps.id}/pay`, { token: A, body: { paymentReference: `NEFT-${year}${month}-${e.key}` } }) : null;
@@ -453,10 +458,28 @@ async function phaseRateLimitProbe() {
   if (!cfg.limitedApi) return;
   log('Phase 3b: sign-in limit with production settings (one office IP)');
   const lim = new Api(cfg.limitedApi, new Metrics());
-  const people = data.employees.filter((e) => S.emp[e.key] && !e.lastWorkingDay).slice(0, 40);
-  const rs = await pool(people, 10, (e) => lim.post('/auth/login', { body: { email: e.email, password: cfg.password } }));
-  const blocked = rs.filter((r) => r.status === 429).length;
-  observe('rush.office-nat-sign-in-limit', blocked === 0, `${blocked} of 40 colleagues behind one office IP got "Too many requests" at sign-in`);
+  // One office of 200 people behind a single internet address signs in and works for a bit.
+  const people = data.employees.filter((e) => S.emp[e.key] && !e.lastWorkingDay).slice(0, 200);
+  const rs = await pool(people, 20, async (e) => {
+    const l = await lim.post('/auth/login', { body: { email: e.email, password: cfg.password } });
+    const t = l.data?.accessToken;
+    const after = [];
+    if (t) for (let i = 0; i < 3; i++) after.push(...(await Promise.all([lim.get('/auth/me', { token: t }), lim.get('/leaves/balances', { token: t })])));
+    return { login: l.status, after: after.map((r) => r.status) };
+  });
+  const blocked = rs.filter((r) => r.login === 429).length;
+  const browsingBlocked = rs.reduce((n, r) => n + r.after.filter((x) => x === 429).length, 0);
+  const browsing = rs.reduce((n, r) => n + r.after.length, 0);
+  observe('rush.office-nat-sign-in-limit', blocked === 0, `${blocked} of ${people.length} colleagues behind one office IP got "Too many requests" at sign-in`);
+  observe('rush.office-nat-browsing-limit', browsingBlocked === 0, `${browsingBlocked} of ${browsing} requests from the same office were refused as too many`);
+  // Someone guessing one person's password from that office is still stopped.
+  const target = people[people.length - 1];
+  const guesses = [];
+  for (let i = 0; i < 25; i++) guesses.push((await lim.post('/auth/login', { body: { email: target.email, password: `wrong-guess-${i}` } })).status);
+  const stoppedAt = guesses.indexOf(429);
+  observe('rush.password-guessing-stopped', stoppedAt >= 0 && stoppedAt <= 21, `25 wrong passwords for one account: refused as too many from attempt ${stoppedAt + 1}`);
+  const real = await lim.post('/auth/login', { body: { email: people[1].email, password: cfg.password } });
+  observe('rush.colleague-unaffected-by-guessing', real.status === 200, `a colleague at the same office signs in after the guessing -> ${real.status}`);
 }
 
 // =====================================================================
@@ -493,7 +516,10 @@ async function phaseProbes() {
   }
   // employee asks the AI assistant (any signed-in user)
   const chat = await api.post('/ai/chat', { token: E, body: { message: 'What is the total monthly payroll of the company?' } });
-  observe('perm.employee-ai-chat-company-payroll', chat.status >= 400, `Employee POST /ai/chat about company payroll -> ${chat.status} (the AI service loads tenant-wide payroll totals for every question it files under payroll)`);
+  const chatSources = chat.data?.sources || [];
+  observe('perm.employee-ai-chat-company-payroll', chat.status >= 400 || (chat.ok && !chatSources.includes('payroll')), `Employee POST /ai/chat about company payroll -> ${chat.status}, company data read for the answer: ${JSON.stringify(chatSources)}`);
+  const hrChat = await api.post('/ai/chat', { token: A, body: { message: 'What is the total monthly payroll of the company?' } });
+  observe('perm.hr-ai-chat-company-payroll', hrChat.ok && (hrChat.data?.sources || []).includes('payroll'), `HR head POST /ai/chat about company payroll -> ${hrChat.status}, company data read: ${JSON.stringify(hrChat.data?.sources || [])}`);
 
   // manager: whole-company leave queue, bank details outside own team, self-approval
   const mgr = active.find((e) => e.role === 'Manager' && e.level === 4);
@@ -506,6 +532,14 @@ async function phaseProbes() {
   const stranger = active.find((e) => e.deptCode === 'FIN' && e.level <= 3);
   const prof = await api.get(`/employees/${S.emp[stranger.key]}`, { token: M });
   observe('perm.manager-sees-bank-details-outside-team', !(prof.data?.bankAccountNumber || prof.data?.taxId), `Manager GET Finance employee -> ${prof.status}, bank account ${prof.data?.bankAccountNumber ? 'visible' : 'hidden'}, PAN ${prof.data?.taxId ? 'visible' : 'hidden'}`);
+  observe('perm.manager-sees-salary-outside-payroll', !(prof.data?.salaryRecords || []).length, `Manager GET Finance employee -> salary record ${(prof.data?.salaryRecords || []).length ? 'visible' : 'hidden'}`);
+  const listed = await api.get('/employees', { token: M, query: { limit: 100 } });
+  const leaky = (listed.data?.data || []).filter((x) => x.bankAccountNumber || x.taxId).length;
+  observe('perm.manager-employee-list-bank-details', listed.ok && leaky === 0, `Manager GET /employees -> ${listed.status}, ${leaky} of ${(listed.data?.data || []).length} rows show bank account or PAN`);
+  const mine = await api.get(`/employees/${S.emp[mgr.key]}`, { token: M });
+  observe('perm.own-bank-details-visible', mine.ok && Boolean(mine.data?.bankAccountNumber), `Manager GET own profile -> bank account ${mine.data?.bankAccountNumber ? 'visible' : 'hidden'}`);
+  const hrView = await api.get(`/employees/${S.emp[stranger.key]}`, { token: A });
+  observe('perm.hr-sees-bank-details', hrView.ok && Boolean(hrView.data?.bankAccountNumber), `HR head GET Finance employee -> bank account ${hrView.data?.bankAccountNumber ? 'visible' : 'hidden'}`);
   const own = await api.post('/leaves', { token: M, body: { leaveTypeId: S.lt.CL, startDate: '2026-12-31', endDate: '2026-12-31', reason: 'New Year eve' } });
   if (own.ok) {
     const self = await api.post(`/leaves/${own.data._id}/approve`, { token: M, body: { comment: 'self' } });

@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
 import { Api, Metrics } from './lib/client.mjs';
 import { expectedPayslip, onRoll } from './lib/expected.mjs';
+import { expectedTds } from './lib/tax.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const require = createRequire(join(HERE, '..', 'packages', 'database', 'package.json'));
@@ -113,6 +114,16 @@ for (const pm of [{ year: 2026, month: 10 }, { year: 2026, month: 11 }]) {
   expectedCount[`${pm.year}-${pm.month}`] = data.employees.filter((e) => e.hireDate <= `2026-${String(pm.month).padStart(2, '0')}-${pm.month === 10 ? 31 : 30}` && (!e.lastWorkingDay || e.lastWorkingDay >= `2026-${String(pm.month).padStart(2, '0')}-01`)).length;
 }
 const pay = { months: {} };
+const payMonths = [{ year: 2026, month: 10, runOn: '2026-11-02' }, { year: 2026, month: 11, runOn: '2026-12-01' }];
+const tdsCache = new Map();
+function tdsFor(e) {
+  if (!tdsCache.has(e.key)) {
+    const g = {};
+    for (const pm of payMonths) g[`${pm.year}-${String(pm.month).padStart(2, '0')}`] = expectedPayslip(e, pm.year, pm.month, data, lop).gross;
+    tdsCache.set(e.key, expectedTds(e, data, payMonths, g));
+  }
+  return tdsCache.get(e.key);
+}
 for (const [m, want] of Object.entries(expectedCount)) {
   const [y, mo] = m.split('-').map(Number);
   const ms = slips.filter((p) => p.year === y && p.month === mo);
@@ -124,20 +135,27 @@ for (const [m, want] of Object.entries(expectedCount)) {
     const why = e.joinedOn ? 'joined mid-month' : e.lastWorkingDay ? 'left this month' : data.events.some((ev) => ev.type === 'REVISION' && ev.key === x.key) ? 'pay revision' : 'other';
     return why;
   }).reduce((a, w) => ((a[w] = (a[w] || 0) + 1), a), {});
+  let tdsN = 0; let tdsOk = 0; const tdsBad = []; let totalExpTds = 0; let totalCrmxTds = 0;
   let within1 = 0; let totalExpGross = 0; let totalCrmxGross = 0; let totalExpNet = 0; let totalCrmxNet = 0;
   const diffs = []; const examples = [];
   for (const p of okS) {
     const e = byKey.get(p.key);
     const x = expectedPayslip(e, y, mo, data, lop);
-    totalExpGross += x.gross; totalCrmxGross += p.gross; totalExpNet += x.netBeforeTds; totalCrmxNet += p.net;
-    const d = (p.net - x.netBeforeTds) / x.netBeforeTds;
+    const tds = tdsFor(e)[`${y}-${String(mo).padStart(2, '0')}`] || 0;
+    const crmxTds = p.incomeTax ?? (p.deductions || []).filter((dd) => dd.name === 'Income Tax (TDS)').reduce((a, dd) => a + dd.amount, 0);
+    tdsN++; if (Math.abs(crmxTds - tds) <= Math.max(2, tds * 0.005)) tdsOk++; else if (tdsBad.length < 4) tdsBad.push({ emp: p.key, shouldTds: tds, crmxTds });
+    totalExpTds += tds; totalCrmxTds += crmxTds;
+    const expNet = x.netBeforeTds - tds;
+    totalExpGross += x.gross; totalCrmxGross += p.gross; totalExpNet += expNet; totalCrmxNet += p.net;
+    const d = (p.net - expNet) / expNet;
     diffs.push(d);
     if (Math.abs(d) <= 0.01) within1++;
-    if (examples.length < 4 && Math.abs(d) > 0.05) examples.push({ emp: p.key, level: e.level, city: e.city, shouldGross: x.gross, crmxGross: Math.round(p.gross), shouldNet: x.netBeforeTds, crmxNet: Math.round(p.net), crmxDeductions: (p.deductions || []).map((dd) => `${dd.name} ${Math.round(dd.amount)}`).join(', '), crmxEarnings: (p.earnings || []).map((dd) => `${dd.name} ${Math.round(dd.amount)}`).join(', ') });
+    if (examples.length < 4 && Math.abs(d) > 0.05) examples.push({ emp: p.key, level: e.level, city: e.city, shouldGross: x.gross, crmxGross: Math.round(p.gross), shouldNet: expNet, crmxNet: Math.round(p.net), crmxDeductions: (p.deductions || []).map((dd) => `${dd.name} ${Math.round(dd.amount)}`).join(', '), crmxEarnings: (p.earnings || []).map((dd) => `${dd.name} ${Math.round(dd.amount)}`).join(', ') });
   }
   diffs.sort((a, b) => a - b);
-  pay.months[m] = { shouldHavePayslip: want, created: okS.length, failed: ms.length - okS.length, failedWhy, failedWho, within1pct: within1, medianNetDiffPct: Math.round((diffs[Math.floor(diffs.length / 2)] || 0) * 1000) / 10, worstLowPct: Math.round((diffs[0] || 0) * 1000) / 10, worstHighPct: Math.round((diffs[diffs.length - 1] || 0) * 1000) / 10, totalExpGross, totalCrmxGross: Math.round(totalCrmxGross), totalExpNet, totalCrmxNet: Math.round(totalCrmxNet), examples };
+  pay.months[m] = { shouldHavePayslip: want, created: okS.length, failed: ms.length - okS.length, failedWhy, failedWho, within1pct: within1, medianNetDiffPct: Math.round((diffs[Math.floor(diffs.length / 2)] || 0) * 1000) / 10, worstLowPct: Math.round((diffs[0] || 0) * 1000) / 10, worstHighPct: Math.round((diffs[diffs.length - 1] || 0) * 1000) / 10, totalExpGross, totalCrmxGross: Math.round(totalCrmxGross), totalExpNet, totalCrmxNet: Math.round(totalCrmxNet), tdsRight: tdsOk, totalExpTds, totalCrmxTds: Math.round(totalCrmxTds), tdsExamples: tdsBad, examples };
   check(`payroll.${m}.everyone-paid`, okS.length === want, `${okS.length} of ${want} people got a payslip`, failedWho);
+  check(`payroll.${m}.income-tax`, tdsOk === tdsN, `${tdsOk} of ${tdsN} payslips deduct the right income tax (TDS); company total ${Math.round(totalCrmxTds)} vs ${totalExpTds} expected`, tdsBad);
   check(`payroll.${m}.amounts`, within1 === okS.length, `${within1} of ${okS.length} payslips within 1% of the right take-home (median off by ${pay.months[m].medianNetDiffPct}%)`);
 }
 const dupSlips = (S.duplicatePayslips || []).length;

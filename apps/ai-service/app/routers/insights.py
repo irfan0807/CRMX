@@ -149,56 +149,73 @@ async def get_dashboard_insights(
         )
 
 
+COMPANY_DATA = ("employees", "attendance", "payroll")
+RESTRICTED_NOTE = (
+    "The person asking may only see their own information. Company-wide figures for {withheld} "
+    "are not included and must not be guessed or estimated. Answer from the person's own "
+    "information below, or say that HR or the payroll team can help."
+)
+
+
+def allowed_scopes(scopes: Optional[str]) -> Optional[set]:
+    """Company data areas the caller may see. None means no limit (trusted internal callers)."""
+    if scopes is None:
+        return None
+    return {s.strip() for s in scopes.split(",") if s.strip() in COMPANY_DATA}
+
+
 @router.post("/ask")
 async def ask_question(
     question: str,
     tenant_id: str,
+    scopes: Optional[str] = None,
     context: Optional[Dict[str, Any]] = Body(None, embed=True),
     db: AsyncIOMotorDatabase = Depends(get_db),
 ):
     """
     Answer a natural language question about business data.
-    
-    Uses AI to interpret the question and provide contextual answers.
+
+    `scopes` (comma-separated: employees, attendance, payroll) limits which company-wide data
+    is read for this caller; the API sends it for the employee chat. Data outside it is never
+    read or shown to the model.
     """
     try:
-        # Determine question category
         category = categorize_question(question)
-        
-        # Fetch relevant data
-        if category == "employees":
-            data = await query_service.get_employee_stats(db, tenant_id)
-        elif category == "attendance":
-            data = await query_service.get_attendance_stats(db, tenant_id)
-        elif category == "payroll":
-            data = await query_service.get_payroll_stats(db, tenant_id)
+        allowed = allowed_scopes(scopes)
+        wanted = [category] if category in COMPANY_DATA else list(COMPANY_DATA)
+        readable = [c for c in wanted if allowed is None or c in allowed]
+        withheld = [c for c in wanted if c not in readable]
+
+        loaders = {
+            "employees": query_service.get_employee_stats,
+            "attendance": query_service.get_attendance_stats,
+            "payroll": query_service.get_payroll_stats,
+        }
+        stored: Dict[str, Any] = {}
+        for c in readable:
+            stored[c] = await loaders[c](db, tenant_id)
+        if category in COMPANY_DATA and not withheld:
+            data: Any = stored[category]
         else:
-            # Fetch all relevant data
-            data = {
-                "employees": await query_service.get_employee_stats(db, tenant_id),
-                "attendance": await query_service.get_attendance_stats(db, tenant_id),
-                "payroll": await query_service.get_payroll_stats(db, tenant_id),
-            }
-        
-        # Figures the caller already computed (for example the API's HR summary) are
-        # passed alongside the stored data.
+            data = stored
+
+        # Figures the caller already computed (for example the API's HR summary, or the
+        # person's own leave balances) are passed alongside the stored data.
         if context:
             data = {"stored": data, "provided": context}
-        
-        # Generate answer
-        answer = await llm_service.answer_question(
-            question=question,
-            data=data,
-        )
-        
+
+        note = RESTRICTED_NOTE.format(withheld=", ".join(withheld)) if withheld else None
+        answer = await llm_service.answer_question(question=question, data=data, context=note)
+
         return {
             "success": True,
             "question": question,
             "answer": answer,
             "category": category,
-            "data_sources": (list(data["stored"].keys()) if context and isinstance(data["stored"], dict) else list(data.keys()) if isinstance(data, dict) else [category]),
+            "data_sources": readable,
+            "withheld": withheld,
         }
-        
+
     except Exception as e:
         logger.error(f"Question answering error: {e}")
         raise HTTPException(

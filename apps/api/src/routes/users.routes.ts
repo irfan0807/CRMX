@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { body, query } from 'express-validator';
-import bcrypt from 'bcryptjs';
+import { hashPassword, verifyPassword } from '../services/password';
 import { User, Role, Session, AuditLog } from '@super-crm/database';
 import { paginate } from '../config/database';
 import { config } from '../config';
@@ -193,7 +193,7 @@ router.post(
       throw new BadRequestError('Invalid role');
     }
 
-    const passwordHash = await bcrypt.hash(password, config.security.bcryptRounds);
+    const passwordHash = await hashPassword(password, config.security.bcryptRounds);
 
     const user = await User.create({
       tenantId: req.user!.tenantId,
@@ -259,7 +259,7 @@ router.put(
     }
 
     if (req.body.password) {
-      updateData.passwordHash = await bcrypt.hash(req.body.password, config.security.bcryptRounds);
+      updateData.passwordHash = await hashPassword(req.body.password, config.security.bcryptRounds);
       updateData.passwordChangedAt = new Date();
     }
 

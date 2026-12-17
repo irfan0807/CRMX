@@ -4,7 +4,7 @@ import { Types } from 'mongoose';
 import { Employee, Department, DocumentModel, SalaryRecord, LeaveBalance, AuditLog, User, Session } from '@super-crm/database';
 import { paginate } from '../config/database';
 import { validate } from '../middleware/validate';
-import { authenticate, requirePermissions, AuthRequest } from '../middleware/auth';
+import { authenticate, requirePermissions, AuthRequest, hasFullAccess, hasPermission } from '../middleware/auth';
 import { NotFoundError, BadRequestError } from '../middleware/errorHandler';
 
 const router: ReturnType<typeof Router> = Router();
@@ -19,11 +19,27 @@ const UPDATABLE_FIELDS = [
   'managerId', 'employmentType', 'status', 'probationEndDate', 'confirmationDate', 'terminationDate', 'lastWorkingDay',
   'workLocationId', 'locationId', 'remoteWork', 'currentAddress', 'permanentAddress', 'bankName',
   'bankAccountNumber', 'taxId', 'emergencyContact', 'customFields', 'tags', 'avatar', 'bio',
+  'taxRegime', 'taxDeclarations',
 ] as const;
 
 const DATE_FIELDS = ['dateOfBirth', 'hireDate', 'probationEndDate', 'confirmationDate', 'terminationDate', 'lastWorkingDay'] as const;
 
 const SEPARATED = ['TERMINATED', 'RESIGNED', 'RETIRED', 'DECEASED'];
+
+// Bank details, PAN and tax choices are seen only by the person, HR with full employee access,
+// and people with payroll access. Pay is seen only by the person and people with payroll access.
+const PRIVATE_FIELDS = ['bankName', 'bankAccountNumber', 'bankRoutingNumber', 'bankIban', 'bankSwift', 'taxId', 'taxFilingStatus', 'taxRegime', 'taxDeclarations'];
+function forViewer(req: AuthRequest, doc: any) {
+  if (!doc) return doc;
+  const out = typeof doc.toJSON === 'function' ? doc.toJSON() : { ...doc };
+  const self = Boolean(req.user!.employeeId) && String(req.user!.employeeId) === String(out._id ?? out.id);
+  const payroll = hasPermission(req, 'payroll:read');
+  if (!self && !payroll && !hasFullAccess(req, 'employees')) {
+    for (const f of PRIVATE_FIELDS) delete out[f];
+  }
+  if (!self && !payroll) delete out.salaryRecords;
+  return out;
+}
 
 /** Signs out and blocks the sign-in of an employee who has left. */
 async function revokeAccess(tenantId: any, employeeId: any) {
@@ -93,7 +109,7 @@ router.get(
       ],
     });
 
-    res.json(result);
+    res.json({ ...result, data: result.data.map((e: any) => forViewer(req, e)) });
   },
 );
 
@@ -124,7 +140,7 @@ router.get('/:id', requirePermissions('employees:read'), async (req: AuthRequest
     throw new NotFoundError('Employee not found');
   }
 
-  res.json(employee);
+  res.json(forViewer(req, employee));
 });
 
 /**
@@ -316,7 +332,7 @@ router.put(
       newValues: updateData,
     });
 
-    res.json(updated);
+    res.json(forViewer(req, updated));
   },
 );
 

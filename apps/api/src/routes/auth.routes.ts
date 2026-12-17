@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { body } from 'express-validator';
-import bcrypt from 'bcryptjs';
+import { hashPassword, verifyPassword } from '../services/password';
 import jwt from 'jsonwebtoken';
 import { randomUUID } from 'crypto';
 import { nanoid } from 'nanoid';
@@ -63,7 +63,7 @@ router.post(
       throw new UnauthorizedError('Account is not active');
     }
 
-    const isPasswordValid = await bcrypt.compare(password, user.passwordHash);
+    const isPasswordValid = await verifyPassword(password, user.passwordHash);
     if (!isPasswordValid) {
       throw new UnauthorizedError('Invalid credentials');
     }
@@ -202,7 +202,7 @@ router.post(
       });
     }
 
-    const passwordHash = await bcrypt.hash(password, config.security.bcryptRounds);
+    const passwordHash = await hashPassword(password, config.security.bcryptRounds);
 
     const user = await db.User.create({
       tenantId,
@@ -502,7 +502,7 @@ router.post(
       throw new BadRequestError('Invalid or expired reset token');
     }
 
-    const passwordHash = await bcrypt.hash(password, config.security.bcryptRounds);
+    const passwordHash = await hashPassword(password, config.security.bcryptRounds);
 
     await db.User.updateOne(
       { _id: user._id },
@@ -554,12 +554,12 @@ router.post(
       throw new UnauthorizedError('User not found');
     }
 
-    const isValid = await bcrypt.compare(currentPassword, user.passwordHash);
+    const isValid = await verifyPassword(currentPassword, user.passwordHash);
     if (!isValid) {
       throw new BadRequestError('Current password is incorrect');
     }
 
-    const passwordHash = await bcrypt.hash(newPassword, config.security.bcryptRounds);
+    const passwordHash = await hashPassword(newPassword, config.security.bcryptRounds);
 
     await db.User.updateOne(
       { _id: user._id },
