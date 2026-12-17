@@ -14,7 +14,7 @@ import {
   Save,
   RefreshCw,
   Clock,
-  DollarSign,
+  IndianRupee,
   Calendar,
   Users,
   Key,
@@ -124,7 +124,7 @@ export default function SettingsPage() {
               Security
             </TabsTrigger>
             <TabsTrigger value="payroll">
-              <DollarSign className="h-4 w-4 mr-2" />
+              <IndianRupee className="h-4 w-4 mr-2" />
               Payroll
             </TabsTrigger>
           </TabsList>

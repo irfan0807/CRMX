@@ -35,6 +35,9 @@ importers:
       '@super-crm/database':
         specifier: workspace:*
         version: link:../../packages/database
+      '@super-crm/payslip-generator':
+        specifier: workspace:*
+        version: link:../../packages/payslip-generator
       axios:
         specifier: ^1.6.5
         version: 1.13.4

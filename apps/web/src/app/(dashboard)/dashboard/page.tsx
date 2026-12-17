@@ -5,7 +5,7 @@ import {
   Users,
   Clock,
   Calendar,
-  DollarSign,
+  IndianRupee,
   TrendingUp,
   TrendingDown,
   AlertCircle,
@@ -128,7 +128,7 @@ export default function DashboardPage() {
             value={formatCurrency(stats.totalPayroll)}
             change={3.2}
             changeLabel="from last month"
-            icon={DollarSign}
+            icon={IndianRupee}
             trend="up"
           />
         </div>

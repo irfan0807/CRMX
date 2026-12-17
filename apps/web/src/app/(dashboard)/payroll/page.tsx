@@ -3,7 +3,7 @@
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import {
-  DollarSign,
+  IndianRupee,
   Download,
   FileText,
   Play,
@@ -53,7 +53,7 @@ export default function PayrollPage() {
   const summaryYear: number = summaryData?.data?.year ?? new Date().getFullYear();
   const runs = (summaryData?.data?.monthlyData || [])
     .map((m: { _id: number; totalNet: number; count: number }) => ({
-      period: new Date(summaryYear, m._id - 1, 1).toLocaleString('en-US', { month: 'long', year: 'numeric' }),
+      period: new Date(summaryYear, m._id - 1, 1).toLocaleString('en-IN', { month: 'long', year: 'numeric' }),
       runDate: new Date(summaryYear, m._id, 0).toISOString(),
       employees: m.count,
       amount: m.totalNet,
@@ -62,7 +62,7 @@ export default function PayrollPage() {
     .reverse();
   const payslips = (myPayslips?.data?.data || []).map((p: any) => ({
     id: p.id,
-    period: new Date(p.payPeriodStart).toLocaleString('en-US', { month: 'long', year: 'numeric' }),
+    period: new Date(p.payPeriodStart).toLocaleString('en-IN', { month: 'long', year: 'numeric' }),
     gross: p.grossSalary ?? 0,
     deductions: p.totalDeductions ?? 0,
     status: p.status,
@@ -122,7 +122,7 @@ export default function PayrollPage() {
           <Card>
             <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
               <CardTitle className="text-sm font-medium">Total Payroll</CardTitle>
-              <DollarSign className="h-4 w-4 text-muted-foreground" />
+              <IndianRupee className="h-4 w-4 text-muted-foreground" />
             </CardHeader>
             <CardContent>
               <div className="text-2xl font-bold">{formatCurrency(485000)}</div>

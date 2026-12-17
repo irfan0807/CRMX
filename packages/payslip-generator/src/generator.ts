@@ -220,7 +220,8 @@ export class PayslipGenerator {
     const borderColor = '#e2e8f0';
 
     // Helper functions
-    const formatMoney = (amount: number) => `${currencySymbol}${numeral(amount).format('0,0.00')}`;
+    const formatMoney = (amount: number) =>
+      `${currencySymbol}${new Intl.NumberFormat(options.locale || 'en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(amount || 0)}`;
     const formatDate = (date: Date) => format(date, options.dateFormat);
 
     // Header
@@ -271,7 +272,7 @@ export class PayslipGenerator {
     doc.moveTo(315, yPos + 25).lineTo(545, yPos + 25).strokeColor(borderColor).lineWidth(1).stroke();
 
     const payDetails = [
-      ['Period', `${formatDate(payPeriod.startDate)} - ${formatDate(payPeriod.endDate)}`],
+      ['Period', `${format(payPeriod.startDate, 'dd MMM')} - ${format(payPeriod.endDate, 'dd MMM yyyy')}`],
       ['Pay Date', formatDate(payPeriod.payDate)],
       ['Working Days', payPeriod.workingDays.toString()],
       ['Days Present', payPeriod.presentDays.toString()],
@@ -414,7 +415,7 @@ export class PayslipGenerator {
     doc.moveTo(40, footerY).lineTo(555, footerY).strokeColor(borderColor).lineWidth(1).stroke();
     doc.fillColor('#94a3b8').fontSize(8);
     doc.text('This is a computer-generated payslip and does not require a signature.', 40, footerY + 10);
-    doc.text(`Generated on ${format(data.generatedAt, 'MMM dd, yyyy HH:mm')}`, 400, footerY + 10, { align: 'right' });
+    doc.text(`Generated on ${format(data.generatedAt, 'dd MMM yyyy HH:mm')}`, 400, footerY + 10, { align: 'right' });
   }
 
   /**

@@ -133,13 +133,13 @@ export default function AttendancePage() {
                 <CardContent className="space-y-6">
                   <div className="text-center py-6">
                     <p className="text-6xl font-bold tracking-tight">
-                      {new Date().toLocaleTimeString('en-US', {
+                      {new Date().toLocaleTimeString('en-IN', {
                         hour: '2-digit',
                         minute: '2-digit',
                       })}
                     </p>
                     <p className="text-muted-foreground mt-2">
-                      {new Date().toLocaleDateString('en-US', {
+                      {new Date().toLocaleDateString('en-IN', {
                         weekday: 'long',
                         year: 'numeric',
                         month: 'long',

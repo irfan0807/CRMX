@@ -7,6 +7,7 @@ import { validate } from '../middleware/validate';
 import { authenticate, requirePermissions, AuthRequest, hasPermission } from '../middleware/auth';
 import { NotFoundError, BadRequestError, ForbiddenError, ConflictError } from '../middleware/errorHandler';
 import { calculatePayslip } from '../services/payroll-calc';
+import { buildPayslipPdf } from '../services/payslip-pdf';
 
 const router: ReturnType<typeof Router> = Router();
 
@@ -34,7 +35,7 @@ router.get('/config', requirePermissions('payroll:read'), async (req: AuthReques
       tenantId: req.user!.tenantId,
       payFrequency: 'MONTHLY',
       payDay: 25,
-      currency: 'USD',
+      currency: 'INR',
       overtimeMultiplier: 1.5,
       workingDaysPerWeek: 5,
       workingHoursPerDay: 8,
@@ -82,7 +83,7 @@ const PAYROLL_CONFIG_FIELDS = [
   'statutory',
 ];
 const PAYROLL_CONFIG_DEFAULTS: Record<string, any> = {
-  payFrequency: 'MONTHLY', payDay: 25, currency: 'USD', overtimeMultiplier: 1.5, workingDaysPerWeek: 5, workingHoursPerDay: 8,
+  payFrequency: 'MONTHLY', payDay: 25, currency: 'INR', overtimeMultiplier: 1.5, workingDaysPerWeek: 5, workingHoursPerDay: 8,
 };
 /** Defaults for a new config, leaving out whatever the request sets itself. */
 function defaultsMissingFrom(source: any) {
@@ -205,7 +206,7 @@ router.post(
       tenantId: req.user!.tenantId,
       employeeId,
       basicSalary,
-      currency: req.body.currency || payrollConfig?.currency || 'USD',
+      currency: req.body.currency || payrollConfig?.currency || 'INR',
       components: components || [],
       effectiveFrom: new Date(effectiveFrom),
       effectiveTo: effectiveTo ? new Date(effectiveTo) : null,
@@ -565,6 +566,178 @@ router.post(
     res.json(updated);
   },
 );
+
+/**
+ * @swagger
+ * /payroll/runs:
+ *   post:
+ *     tags: [Payroll]
+ *     summary: Run payroll for a month (month=YYYY-MM). Makes a draft payslip for everyone on the roll who has none yet.
+ *     security:
+ *       - bearerAuth: []
+ */
+router.post(
+  '/runs',
+  requirePermissions('payroll:manage'),
+  validate([body('month').matches(/^\d{4}-(0[1-9]|1[0-2])$/)]),
+  async (req: AuthRequest, res) => {
+    const tenantId = req.user!.tenantId;
+    const start = dayjs(`${req.body.month}-01`).startOf('month');
+    const end = start.endOf('month');
+    if (start.isAfter(dayjs().add(1, 'month'))) {
+      throw new BadRequestError('Payroll can be run at most one month ahead');
+    }
+
+    const employees = await db.Employee.find({ tenantId, deletedAt: null, hireDate: { $lte: end.toDate() } }).lean();
+    const existing = await db.Payslip.find({
+      tenantId,
+      payPeriodStart: start.toDate(),
+      payPeriodEnd: { $gte: start.toDate(), $lte: end.toDate() },
+      status: { $ne: 'CANCELLED' },
+    }).select('employeeId').lean();
+    const done = new Set(existing.map((p) => String(p.employeeId)));
+
+    let created = 0;
+    let alreadyDone = 0;
+    let notOnRoll = 0;
+    const failed: { employeeNumber: string; reason: string }[] = [];
+    for (const employee of employees) {
+      if (done.has(String(employee._id))) { alreadyDone += 1; continue; }
+      try {
+        const calc = await calculatePayslip(tenantId, employee, start.toDate(), end.toDate(), []);
+        if (!calc) { notOnRoll += 1; continue; }
+        await db.Payslip.create({
+          tenantId,
+          employeeId: employee._id,
+          payPeriodStart: start.toDate(),
+          payPeriodEnd: end.toDate(),
+          basicSalary: calc.basic,
+          grossSalary: calc.gross,
+          netSalary: calc.net,
+          totalDeductions: calc.totalDeductions,
+          earnings: calc.earnings,
+          deductions: calc.deductions,
+          currency: calc.currency,
+          paidDays: calc.paidDays,
+          lossOfPayDays: calc.lossOfPayDays,
+          incomeTax: calc.incomeTax,
+          status: 'DRAFT',
+        });
+        created += 1;
+      } catch (e: any) {
+        if (e?.code === 11000) { alreadyDone += 1; continue; }
+        failed.push({ employeeNumber: employee.employeeNumber, reason: e?.message || 'Could not calculate' });
+      }
+    }
+
+    res.status(201).json({ month: req.body.month, created, alreadyDone, notOnRoll, failed: failed.slice(0, 50), failedCount: failed.length });
+  },
+);
+
+/**
+ * @swagger
+ * /payroll/payslips/{id}/pdf:
+ *   get:
+ *     tags: [Payroll]
+ *     summary: Download a payslip as a PDF (own payslip, or with payroll:read)
+ *     security:
+ *       - bearerAuth: []
+ */
+router.get('/payslips/:id/pdf', async (req: AuthRequest, res) => {
+  if (!Types.ObjectId.isValid(req.params.id)) throw new NotFoundError('Payslip not found');
+  const payslip = await db.Payslip.findOne({ _id: req.params.id, tenantId: req.user!.tenantId }).lean();
+  if (!payslip) throw new NotFoundError('Payslip not found');
+  if (String(payslip.employeeId) !== String(req.user!.employeeId) && !hasPermission(req, 'payroll:read')) {
+    throw new ForbiddenError('Not authorized to view this payslip');
+  }
+  const [employee, tenant] = await Promise.all([
+    db.Employee.findOne({ _id: payslip.employeeId, tenantId: req.user!.tenantId })
+      .populate([{ path: 'departmentId', select: 'name' }, { path: 'designationId', select: 'title' }])
+      .lean(),
+    db.Tenant.findById(req.user!.tenantId).lean(),
+  ]);
+  if (!employee || !tenant) throw new NotFoundError('Payslip not found');
+  const { buffer, filename } = await buildPayslipPdf(payslip as any, employee as any, tenant as any);
+  res.setHeader('Content-Type', 'application/pdf');
+  res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+  res.setHeader('Cache-Control', 'private, no-store');
+  res.send(buffer);
+});
+
+/**
+ * @swagger
+ * /payroll/month-summary:
+ *   get:
+ *     tags: [Payroll]
+ *     summary: One month's payroll in figures (totals, components, departments), month=YYYY-MM
+ *     security:
+ *       - bearerAuth: []
+ */
+router.get('/month-summary', requirePermissions('payroll:read'), async (req: AuthRequest, res) => {
+  const tenantId = new Types.ObjectId(req.user!.tenantId);
+  const notCancelled = { tenantId, status: { $ne: 'CANCELLED' } };
+
+  // Months that have payslips, newest first
+  const monthRows = await db.Payslip.aggregate([
+    { $match: notCancelled },
+    { $group: { _id: { $dateToString: { format: '%Y-%m', date: '$payPeriodStart' } } } },
+    { $sort: { _id: -1 } },
+    { $limit: 24 },
+  ]);
+  const months: string[] = monthRows.map((m) => m._id);
+  const asked = typeof req.query.month === 'string' && /^\d{4}-\d{2}$/.test(req.query.month) ? req.query.month : undefined;
+  const month = asked || months[0] || dayjs().format('YYYY-MM');
+  const start = dayjs(`${month}-01`).startOf('month').toDate();
+  const end = dayjs(`${month}-01`).endOf('month').toDate();
+
+  const payslips = await db.Payslip.find({ ...notCancelled, payPeriodStart: { $gte: start, $lte: end } })
+    .select('employeeId grossSalary totalDeductions netSalary earnings deductions status')
+    .lean();
+  const employeeIds = payslips.map((p) => p.employeeId);
+  const [employees, departments, activeEmployees, config] = await Promise.all([
+    db.Employee.find({ tenantId, _id: { $in: employeeIds } }).select('departmentId').lean(),
+    db.Department.find({ tenantId }).select('name').lean(),
+    db.Employee.countDocuments({ tenantId, status: { $in: ['ACTIVE', 'PROBATION', 'NOTICE_PERIOD', 'ON_LEAVE'] }, deletedAt: null }),
+    db.PayrollConfig.findOne({ tenantId }).sort({ effectiveFrom: -1 }).lean(),
+  ]);
+  const deptOf = new Map(employees.map((e) => [String(e._id), String(e.departmentId)]));
+  const deptName = new Map(departments.map((d) => [String(d._id), d.name]));
+
+  const add = (m: Map<string, number>, k: string, v: number) => m.set(k, (m.get(k) || 0) + (Number(v) || 0));
+  const earnings = new Map<string, number>();
+  const deductions = new Map<string, number>();
+  const depts = new Map<string, { name: string; employees: number; gross: number; deductions: number; net: number }>();
+  const statusCounts: Record<string, number> = {};
+  let gross = 0, totalDeductions = 0, net = 0;
+  for (const p of payslips) {
+    gross += p.grossSalary || 0;
+    totalDeductions += p.totalDeductions || 0;
+    net += p.netSalary || 0;
+    statusCounts[p.status] = (statusCounts[p.status] || 0) + 1;
+    for (const e of (p.earnings || []) as any[]) add(earnings, e.name || 'Other', e.amount);
+    for (const d of (p.deductions || []) as any[]) add(deductions, d.name || 'Other', d.amount);
+    const dId = deptOf.get(String(p.employeeId)) || 'none';
+    const row = depts.get(dId) || { name: deptName.get(dId) || 'No department', employees: 0, gross: 0, deductions: 0, net: 0 };
+    row.employees += 1; row.gross += p.grossSalary || 0; row.deductions += p.totalDeductions || 0; row.net += p.netSalary || 0;
+    depts.set(dId, row);
+  }
+  const toList = (m: Map<string, number>) => [...m.entries()].map(([name, amount]) => ({ name, amount: Math.round(amount) })).sort((a, b) => b.amount - a.amount);
+
+  res.json({
+    month,
+    months,
+    currency: config?.currency || 'INR',
+    payDay: config?.payDay || null,
+    payFrequency: config?.payFrequency || 'MONTHLY',
+    activeEmployees,
+    payslipCount: payslips.length,
+    statusCounts,
+    totals: { gross: Math.round(gross), deductions: Math.round(totalDeductions), net: Math.round(net), averageNet: payslips.length ? Math.round(net / payslips.length) : 0 },
+    earnings: toList(earnings),
+    deductions: toList(deductions),
+    departments: [...depts.values()].map((d) => ({ ...d, gross: Math.round(d.gross), deductions: Math.round(d.deductions), net: Math.round(d.net) })).sort((a, b) => b.gross - a.gross),
+  });
+});
 
 /**
  * @swagger

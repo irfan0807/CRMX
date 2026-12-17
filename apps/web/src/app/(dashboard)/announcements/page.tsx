@@ -508,7 +508,7 @@ export default function AnnouncementsPage() {
                         </td>
                         <td>{formatDate(holiday.date)}</td>
                         <td className="text-muted-foreground">
-                          {new Date(holiday.date).toLocaleDateString('en-US', { weekday: 'long' })}
+                          {new Date(holiday.date).toLocaleDateString('en-IN', { weekday: 'long' })}
                         </td>
                         <td>
                           <Badge variant={holiday.type === 'COMPANY' ? 'info' : 'success'}>

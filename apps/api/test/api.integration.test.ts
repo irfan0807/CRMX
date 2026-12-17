@@ -292,3 +292,76 @@ describe('migrated routes run against MongoDB', () => {
     expect(res.body.dailyActivity.length).toBeGreaterThan(0);
   });
 });
+
+describe('payroll figures and payslip PDFs', () => {
+  const binary = (res: any, cb: (err: Error | null, body: Buffer) => void) => {
+    const chunks: Buffer[] = [];
+    res.on('data', (c: Buffer) => chunks.push(c));
+    res.on('end', () => cb(null, Buffer.concat(chunks)));
+  };
+  let slipA: string;
+  let slipB: string;
+
+  beforeAll(async () => {
+    const make = (s: Omit<Seeded, 'token'> | Seeded) =>
+      db.Payslip.create({
+        tenantId: s.tenantId,
+        employeeId: s.employeeId,
+        payPeriodStart: new Date('2026-11-01'),
+        payPeriodEnd: new Date('2026-11-30'),
+        basicSalary: 50000,
+        grossSalary: 80000,
+        totalDeductions: 9800,
+        netSalary: 70200,
+        earnings: [{ name: 'Basic', amount: 50000 }, { name: 'HRA', amount: 30000 }],
+        deductions: [{ name: 'Provident Fund (employee)', amount: 1800 }, { name: 'Income tax (TDS)', amount: 8000 }],
+        status: 'PAID',
+        paidAt: new Date('2026-11-30'),
+        currency: 'INR',
+      });
+    slipA = String((await make(A))._id);
+    slipB = String((await make(B))._id);
+  });
+
+  it('downloads the caller company payslip as a PDF', async () => {
+    const res = await asA('get', `/api/v1/payroll/payslips/${slipA}/pdf`).buffer(true).parse(binary);
+    expect(res.status).toBe(200);
+    expect(res.headers['content-type']).toContain('application/pdf');
+    expect(res.headers['content-disposition']).toContain('payslip-E-a-1-2026-11.pdf');
+    expect((res.body as Buffer).subarray(0, 4).toString()).toBe('%PDF');
+  });
+
+  it('does not hand out another company payslip', async () => {
+    const res = await asA('get', `/api/v1/payroll/payslips/${slipB}/pdf`);
+    expect(res.status).toBe(404);
+  });
+
+  it('sums one month from the stored payslips', async () => {
+    const res = await asA('get', '/api/v1/payroll/month-summary?month=2026-11');
+    expect(res.status).toBe(200);
+    expect(res.body.month).toBe('2026-11');
+    expect(res.body.payslipCount).toBe(1);
+    expect(res.body.totals).toMatchObject({ gross: 80000, deductions: 9800, net: 70200 });
+    expect(res.body.deductions).toEqual(expect.arrayContaining([{ name: 'Income tax (TDS)', amount: 8000 }]));
+    expect(res.body.departments[0]).toMatchObject({ name: 'Eng a', employees: 1, net: 70200 });
+    expect(res.body.months).toContain('2026-11');
+  });
+});
+
+describe('payroll run for a month', () => {
+  it('makes one draft payslip per person on the roll and skips them on a second run', async () => {
+    await db.SalaryRecord.create({ tenantId: A.tenantId, employeeId: A.employeeId, basicSalary: 40000, effectiveFrom: new Date('2024-01-15'), status: 'ACTIVE' });
+    const first = await asA('post', '/api/v1/payroll/runs').send({ month: '2026-10' });
+    expect(first.status).toBe(201);
+    expect(first.body).toMatchObject({ created: 1, failedCount: 0 });
+    const again = await asA('post', '/api/v1/payroll/runs').send({ month: '2026-10' });
+    expect(again.body).toMatchObject({ created: 0, alreadyDone: 1 });
+    const other = await db.Payslip.countDocuments({ tenantId: B.tenantId, payPeriodStart: new Date('2026-10-01') });
+    expect(other).toBe(0);
+  });
+
+  it('refuses a malformed month', async () => {
+    const res = await asA('post', '/api/v1/payroll/runs').send({ month: '2026-13' });
+    expect(res.status).toBe(422);
+  });
+});

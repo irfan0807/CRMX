@@ -18,7 +18,7 @@ import {
   Settings,
   FileText,
   Users,
-  DollarSign,
+  IndianRupee,
   Key,
 } from 'lucide-react';
 import { Header } from '@/components/layout/header';
@@ -139,7 +139,7 @@ const sampleAuditLogs = [
 const categoryIcons: Record<string, any> = {
   AUTH: Key,
   EMPLOYEE: Users,
-  PAYROLL: DollarSign,
+  PAYROLL: IndianRupee,
   SYSTEM: Settings,
   DATA: Database,
   USER: User,
