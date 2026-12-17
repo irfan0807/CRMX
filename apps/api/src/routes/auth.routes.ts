@@ -2,7 +2,9 @@ import { Router } from 'express';
 import { body } from 'express-validator';
 import { hashPassword, verifyPassword } from '../services/password';
 import jwt from 'jsonwebtoken';
-import { randomUUID } from 'crypto';
+import { randomUUID, createHash } from 'crypto';
+import { emailService } from '../services/email.service';
+import { logger } from '../utils/logger';
 import { nanoid } from 'nanoid';
 import { db } from '../config/database';
 import { config } from '../config';
@@ -12,6 +14,8 @@ import { AppError, BadRequestError, UnauthorizedError } from '../middleware/erro
 import { tenantAccess, assertTenantAccess } from '../services/tenant-access';
 
 const router: ReturnType<typeof Router> = Router();
+
+const hashResetToken = (token: string) => createHash('sha256').update(token).digest('hex');
 
 let dummy: Promise<string> | null = null;
 /** A real hash to check against when no account matches, so timing doesn't reveal which emails exist. */
@@ -521,23 +525,26 @@ router.post(
   async (req, res) => {
     const { email, tenantId } = req.body;
 
-    const query: Record<string, any> = { email };
+    // The same address can sign in to more than one company, so every active account
+    // with it gets its own link. Only a hash of the token is stored.
+    const query: Record<string, any> = { email, status: 'ACTIVE', deletedAt: null };
     if (tenantId) {
       query.tenantId = tenantId;
     }
 
-    const user = await db.User.findOne(query);
-
-    if (user) {
+    const users = await db.User.find(query).limit(10);
+    for (const user of users) {
       const resetToken = nanoid(32);
       const resetTokenExpiry = new Date(Date.now() + 60 * 60 * 1000);
-
       await db.User.updateOne(
         { _id: user._id },
-        { resetToken, resetTokenExpiry }
+        { resetToken: hashResetToken(resetToken), resetTokenExpiry }
       );
-
-      // TODO: Send email
+      try {
+        await emailService.sendPasswordResetEmail(user.email, user.firstName || '', resetToken);
+      } catch (err) {
+        logger.error('Password reset email failed', { userId: String(user._id) });
+      }
     }
 
     res.json({
@@ -565,8 +572,10 @@ router.post(
     const { token, password } = req.body;
 
     const user = await db.User.findOne({
-      resetToken: token,
+      resetToken: hashResetToken(String(token)),
       resetTokenExpiry: { $gt: new Date() },
+      status: 'ACTIVE',
+      deletedAt: null,
     });
 
     if (!user) {
@@ -579,6 +588,7 @@ router.post(
       { _id: user._id },
       {
         passwordHash,
+        passwordChangedAt: new Date(),
         resetToken: null,
         resetTokenExpiry: null,
       }
@@ -634,8 +644,33 @@ router.post(
 
     await db.User.updateOne(
       { _id: user._id },
-      { passwordHash }
+      { passwordHash, passwordChangedAt: new Date() }
     );
+
+    // Sign out every other device, then give this one fresh tokens.
+    await db.Session.deleteMany({ userId: user._id });
+    const payload = {
+      sub: user._id.toString(),
+      email: user.email,
+      tenantId: String(user.tenantId),
+      role: req.user!.role.name,
+    };
+    const accessToken = jwt.sign(payload, config.jwt.secret, {
+      expiresIn: config.jwt.expiresIn,
+      jwtid: randomUUID(),
+    } as jwt.SignOptions);
+    const refreshToken = jwt.sign(payload, config.jwt.secret, {
+      expiresIn: config.jwt.refreshExpiresIn,
+      jwtid: randomUUID(),
+    } as jwt.SignOptions);
+    await db.Session.create({
+      userId: user._id,
+      token: accessToken,
+      refreshToken,
+      ipAddress: req.ip,
+      userAgent: req.headers['user-agent'],
+      expiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000),
+    });
 
     await db.AuditLog.create({
       tenantId: user.tenantId,
@@ -645,7 +680,7 @@ router.post(
       entityId: user._id.toString(),
     });
 
-    res.json({ message: 'Password changed successfully' });
+    res.json({ message: 'Password changed successfully', accessToken, refreshToken });
   },
 );
 

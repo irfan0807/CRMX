@@ -430,3 +430,50 @@ describe('dashboard figures and documents', () => {
     fs.rmSync(file, { force: true });
   });
 });
+
+describe('forgot and reset password', () => {
+  it('emails a link, sets the new password and signs out old sessions', async () => {
+    const c = await seedTenant('c');
+    const oldToken = await login('c', c.tenantId);
+    const { emailService } = require('../src/services/email.service');
+    let sentToken = '';
+    const spy = jest
+      .spyOn(emailService, 'sendPasswordResetEmail')
+      .mockImplementation(async (...args: any[]) => { sentToken = args[2]; });
+
+    const ask = await request(app).post('/api/v1/auth/forgot-password').send({ email: 'admin.c@example.com' });
+    expect(ask.status).toBe(200);
+    expect(sentToken).toHaveLength(32);
+    const stored = await db.User.findById(c.userId).lean();
+    expect((stored as any).resetToken).not.toBe(sentToken); // only a hash is kept
+
+    const unknown = await request(app).post('/api/v1/auth/forgot-password').send({ email: 'nobody@example.com' });
+    expect(unknown.status).toBe(200);
+    expect(spy).toHaveBeenCalledTimes(1);
+
+    await new Promise((r) => setTimeout(r, 1100)); // tokens carry whole seconds
+    const NEW = 'N3w!passwordX';
+    expect((await request(app).post('/api/v1/auth/reset-password').send({ token: sentToken, password: NEW })).status).toBe(200);
+    expect((await request(app).post('/api/v1/auth/reset-password').send({ token: sentToken, password: NEW })).status).toBe(400);
+
+    const oldUse = await request(app).get('/api/v1/auth/me').set('Authorization', `Bearer ${oldToken}`);
+    expect(oldUse.status).toBe(401);
+    const fresh = await request(app).post('/api/v1/auth/login').send({ email: 'admin.c@example.com', password: NEW, tenantId: c.tenantId });
+    expect(fresh.status).toBe(200);
+    spy.mockRestore();
+  });
+
+  it('gives fresh tokens on a password change and ends the old ones', async () => {
+    const d = await seedTenant('d');
+    const oldToken = await login('d', d.tenantId);
+    await new Promise((r) => setTimeout(r, 1100));
+    const res = await request(app)
+      .post('/api/v1/auth/change-password')
+      .set('Authorization', `Bearer ${oldToken}`)
+      .send({ currentPassword: PASSWORD, newPassword: 'An0ther!pass' });
+    expect(res.status).toBe(200);
+    expect(res.body.accessToken).toBeTruthy();
+    expect((await request(app).get('/api/v1/auth/me').set('Authorization', `Bearer ${oldToken}`)).status).toBe(401);
+    expect((await request(app).get('/api/v1/auth/me').set('Authorization', `Bearer ${res.body.accessToken}`)).status).toBe(200);
+  });
+});

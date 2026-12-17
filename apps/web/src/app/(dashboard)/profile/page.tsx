@@ -95,8 +95,14 @@ export default function ProfilePage() {
 
   const changePassword = useMutation({
     mutationFn: () => authApi.changePassword(passwords.currentPassword, passwords.newPassword),
-    onSuccess: () => {
-      toast.success('Password changed');
+    onSuccess: (res) => {
+      const { accessToken, refreshToken } = (res?.data || {}) as { accessToken?: string; refreshToken?: string };
+      if (accessToken && refreshToken) {
+        localStorage.setItem('accessToken', accessToken);
+        localStorage.setItem('refreshToken', refreshToken);
+        useAuthStore.setState({ accessToken, refreshToken });
+      }
+      toast.success('Password changed. Other devices are signed out.');
       setPasswords({ currentPassword: '', newPassword: '', confirmPassword: '' });
     },
     onError: (err: any) =>

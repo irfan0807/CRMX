@@ -43,6 +43,12 @@ export const authenticate = async (
       throw new UnauthorizedError('User not found or inactive');
     }
 
+    // A password change or reset signs out tokens issued before it.
+    const changedAt = (user as any).passwordChangedAt as Date | undefined;
+    if (changedAt && typeof decoded.iat === 'number' && decoded.iat < Math.floor(changedAt.getTime() / 1000)) {
+      throw new UnauthorizedError('Session ended after a password change');
+    }
+
     const role = user.roleId as any;
     const rawTenant: any = user.tenantId;
     const tenantId = rawTenant?._id ? String(rawTenant._id) : rawTenant?.toString();

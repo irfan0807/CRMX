@@ -29,7 +29,16 @@ class EmailService {
     });
   }
 
+  /** True when real mail settings are present. Without them nothing is sent. */
+  get isConfigured(): boolean {
+    return !!process.env.SMTP_HOST && config.smtp.host !== 'smtp.example.com';
+  }
+
   async sendEmail(options: EmailOptions): Promise<void> {
+    if (!this.isConfigured) {
+      logger.warn('Email not sent: SMTP_HOST is not set', { subject: options.subject });
+      return;
+    }
     try {
       await this.transporter.sendMail({
         from: config.smtp.from,

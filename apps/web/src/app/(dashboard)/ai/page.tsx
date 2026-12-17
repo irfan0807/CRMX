@@ -233,7 +233,7 @@ export default function AIInsightsPage() {
                       >
                         <p className="text-sm">{msg.content}</p>
                         <span className="text-xs opacity-70">
-                          {msg.timestamp.toLocaleTimeString()}
+                          {msg.timestamp.toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit' })}
                         </span>
                       </div>
                     </div>

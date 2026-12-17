@@ -101,6 +101,10 @@ app.use(express.urlencoded({ extended: true, limit: '10mb' }));
 // The sign-in limits read the email from the body, so they run after body parsing.
 app.use('/api/v1/auth/login', loginAddressLimiter, loginAccountLimiter);
 app.use('/api/v1/auth/register', registerLimiter);
+// Password reset requests send email, so they share the strict sign-up limit.
+const resetLimiter = rateLimit({ ...limiterOptions, max: config.rateLimit.authMax });
+app.use('/api/v1/auth/forgot-password', resetLimiter);
+app.use('/api/v1/auth/reset-password', resetLimiter);
 app.use(cookieParser());
 app.use(compression());
 

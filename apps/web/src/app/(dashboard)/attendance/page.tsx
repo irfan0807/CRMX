@@ -157,7 +157,7 @@ export default function AttendancePage() {
                             <span className="font-medium">Clocked In</span>
                           </div>
                           <span className="text-sm text-muted-foreground">
-                            at {clockInTime?.toLocaleTimeString()}
+                            at {clockInTime?.toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit' })}
                           </span>
                         </div>
                       </div>
