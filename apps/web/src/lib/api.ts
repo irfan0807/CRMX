@@ -318,6 +318,8 @@ export const tenantsApi = {
   addAdmin: (id: string, data: { email: string; firstName: string; lastName: string; password: string }) =>
     api.post(`/tenants/${id}/admins`, data),
   removeAdmin: (id: string, userId: string) => api.delete(`/tenants/${id}/admins/${userId}`),
+  getCurrent: () => api.get('/tenants/current'),
+  updateCurrentSettings: (data: Record<string, unknown>) => api.put('/tenants/current/settings', data),
 };
 
 // Analytics API

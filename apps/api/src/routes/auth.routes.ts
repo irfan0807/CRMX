@@ -415,6 +415,12 @@ router.get('/me', authenticate, async (req: AuthRequest, res) => {
       employeeNumber: employee.employeeNumber,
       department: employee.departmentId,
       designation: employee.designationId,
+      status: employee.status,
+      hireDate: employee.hireDate,
+      dateOfBirth: employee.dateOfBirth,
+      mobilePhone: employee.mobilePhone || employee.phone,
+      currentAddress: employee.currentAddress || null,
+      emergencyContact: employee.emergencyContact || null,
     } : null,
   };
 
@@ -436,11 +442,40 @@ router.patch(
     body('lastName').optional().notEmpty().trim(),
     body('phone').optional().trim(),
     body('avatar').optional().trim(),
+    body('address').optional().isObject(),
+    body('emergencyContact').optional().isObject(),
   ]),
   async (req: AuthRequest, res) => {
     const updates: Record<string, string> = {};
     for (const field of ['firstName', 'lastName', 'phone', 'avatar']) {
       if (typeof req.body[field] === 'string') updates[field] = req.body[field];
+    }
+
+    // The person's own contact details on their employee record (never pay, bank or job fields).
+    if (req.user!.employeeId) {
+      const text = (v: unknown, max = 120) => String(v ?? '').trim().slice(0, max);
+      const current = await db.Employee.findOne({ _id: req.user!.employeeId, tenantId: req.user!.tenantId })
+        .select('currentAddress emergencyContact')
+        .lean();
+      const employeeSet: Record<string, unknown> = {};
+      if (typeof req.body.phone === 'string') employeeSet.mobilePhone = text(req.body.phone, 30);
+      if (current && req.body.address && typeof req.body.address === 'object') {
+        const address: Record<string, string> = { ...((current.currentAddress as any) || {}) };
+        for (const f of ['line1', 'line2', 'city', 'state', 'country', 'postalCode']) {
+          if (req.body.address[f] !== undefined) address[f] = text(req.body.address[f]);
+        }
+        employeeSet.currentAddress = address;
+      }
+      if (current && req.body.emergencyContact && typeof req.body.emergencyContact === 'object') {
+        const contact: Record<string, string> = { ...((current.emergencyContact as any) || {}) };
+        for (const f of ['name', 'phone', 'relation']) {
+          if (req.body.emergencyContact[f] !== undefined) contact[f] = text(req.body.emergencyContact[f], f === 'phone' ? 30 : 120);
+        }
+        employeeSet.emergencyContact = contact;
+      }
+      if (current && Object.keys(employeeSet).length) {
+        await db.Employee.updateOne({ _id: req.user!.employeeId, tenantId: req.user!.tenantId }, { $set: employeeSet });
+      }
     }
 
     const user = await db.User.findByIdAndUpdate(req.user!.id, updates, { new: true })

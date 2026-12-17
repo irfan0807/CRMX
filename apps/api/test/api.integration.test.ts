@@ -365,3 +365,35 @@ describe('payroll run for a month', () => {
     expect(res.status).toBe(422);
   });
 });
+
+describe('company settings and own profile', () => {
+  it('saves only allowed settings and keeps the ones not sent', async () => {
+    const first = await asA('put', '/api/v1/tenants/current/settings').send({ gstin: '29ABCDE1234F1Z5', timezone: 'Asia/Kolkata', plan: 'UNLIMITED' });
+    expect(first.status).toBe(200);
+    const second = await asA('put', '/api/v1/tenants/current/settings').send({ address: { city: 'Bengaluru' }, dateFormat: 'DD-MM-YYYY' });
+    expect(second.body.settings).toMatchObject({ gstin: '29ABCDE1234F1Z5', timezone: 'Asia/Kolkata', dateFormat: 'DD-MM-YYYY', address: { city: 'Bengaluru' } });
+    expect(second.body.settings.plan).toBeUndefined();
+    const tenant = await db.Tenant.findById(A.tenantId).lean();
+    expect((tenant as any).subscriptionTier).not.toBe('UNLIMITED');
+  });
+
+  it('refuses an unknown time zone', async () => {
+    const res = await asA('put', '/api/v1/tenants/current/settings').send({ timezone: 'Mars/Olympus' });
+    expect(res.status).toBe(400);
+  });
+
+  it('lets a person update their own contact details only', async () => {
+    const res = await asA('patch', '/api/v1/auth/profile').send({
+      phone: '9876543210',
+      address: { city: 'Pune', state: 'Maharashtra' },
+      emergencyContact: { name: 'Ravi', phone: '9000000000', relation: 'Brother' },
+      bankAccountNumber: '1234',
+    });
+    expect(res.status).toBe(200);
+    const employee = await db.Employee.findById(A.employeeId).lean();
+    expect(employee).toMatchObject({ mobilePhone: '9876543210', currentAddress: { city: 'Pune', state: 'Maharashtra' }, emergencyContact: { name: 'Ravi' } });
+    expect((employee as any).bankAccountNumber).toBeUndefined();
+    const me = await asA('get', '/api/v1/auth/me');
+    expect(me.body.employee).toMatchObject({ mobilePhone: '9876543210', currentAddress: { city: 'Pune' } });
+  });
+});

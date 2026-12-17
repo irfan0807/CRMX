@@ -1,784 +1,427 @@
 'use client';
 
-import { useState } from 'react';
-import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import {
-  Settings,
-  Building2,
-  Globe,
-  Bell,
-  Shield,
-  Palette,
-  Mail,
-  Database,
-  Save,
-  RefreshCw,
-  Clock,
-  IndianRupee,
-  Calendar,
-  Users,
-  Key,
-  Lock,
-  Smartphone,
-  Check,
-} from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { Building2, Globe, Shield, IndianRupee, Save, Loader2 } from 'lucide-react';
 import { toast } from 'sonner';
 import { Header } from '@/components/layout/header';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
-import { Badge } from '@/components/ui/badge';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
+import { payrollApi, tenantsApi } from '@/lib/api';
+import { useAuthStore } from '@/store/auth.store';
+
+const TIME_ZONES = ['Asia/Kolkata', 'Asia/Dubai', 'Asia/Singapore', 'Europe/London', 'America/New_York', 'UTC'];
+const INDIAN_STATES = [
+  'Andhra Pradesh', 'Assam', 'Bihar', 'Chhattisgarh', 'Delhi', 'Goa', 'Gujarat', 'Haryana', 'Himachal Pradesh',
+  'Jharkhand', 'Karnataka', 'Kerala', 'Madhya Pradesh', 'Maharashtra', 'Odisha', 'Punjab', 'Rajasthan',
+  'Tamil Nadu', 'Telangana', 'Uttar Pradesh', 'Uttarakhand', 'West Bengal',
+];
+
+type Company = {
+  name: string;
+  legalName: string;
+  registrationNumber: string;
+  gstin: string;
+  pan: string;
+  industry: string;
+  website: string;
+  phone: string;
+  email: string;
+  address: { line1: string; line2: string; city: string; state: string; country: string; postalCode: string };
+};
+type Regional = { timezone: string; dateFormat: string; timeFormat: string; fiscalYearStart: string };
+type Payroll = {
+  payFrequency: string;
+  payDay: number;
+  workingDaysPerWeek: number;
+  workingHoursPerDay: number;
+  overtimeEnabled: boolean;
+  overtimeMultiplier: number;
+  country: string;
+  statutory: Record<string, any>;
+};
+
+const emptyCompany: Company = {
+  name: '', legalName: '', registrationNumber: '', gstin: '', pan: '', industry: '', website: '', phone: '', email: '',
+  address: { line1: '', line2: '', city: '', state: '', country: 'India', postalCode: '' },
+};
+
+function Field({ label, children }: { label: string; children: React.ReactNode }) {
+  return (
+    <div className="space-y-2">
+      <Label>{label}</Label>
+      {children}
+    </div>
+  );
+}
+
+function Toggle({ label, hint, checked, onChange, disabled }: { label: string; hint?: string; checked: boolean; onChange: (v: boolean) => void; disabled?: boolean }) {
+  return (
+    <label className="flex items-start justify-between gap-4 py-2 cursor-pointer">
+      <span>
+        <span className="block text-sm font-medium">{label}</span>
+        {hint && <span className="block text-xs text-muted-foreground">{hint}</span>}
+      </span>
+      <input
+        type="checkbox"
+        className="mt-1 h-4 w-4 accent-primary"
+        checked={checked}
+        disabled={disabled}
+        onChange={(e) => onChange(e.target.checked)}
+      />
+    </label>
+  );
+}
 
 export default function SettingsPage() {
   const queryClient = useQueryClient();
-  const [isSaving, setIsSaving] = useState(false);
+  const { hasPermission } = useAuthStore();
+  const canEditCompany = hasPermission('settings:update');
+  const canReadPayroll = hasPermission('payroll:read');
+  const canEditPayroll = hasPermission('payroll:manage');
 
-  // Company Settings State
-  const [companySettings, setCompanySettings] = useState({
-    name: 'ACME Corporation',
-    legalName: 'ACME Corporation Ltd.',
-    registrationNumber: 'REG-2024-12345',
-    taxId: 'TAX-98765432',
-    industry: 'technology',
-    website: 'https://acme.example.com',
-    phone: '+1 (555) 123-4567',
-    email: 'contact@acme.example.com',
-    address: '123 Business Street',
-    city: 'San Francisco',
-    state: 'California',
-    country: 'United States',
-    postalCode: '94105',
+  const { data: tenantData, isLoading } = useQuery({ queryKey: ['tenant-current'], queryFn: () => tenantsApi.getCurrent() });
+  const { data: payrollData } = useQuery({ queryKey: ['payroll-config'], queryFn: () => payrollApi.getConfig(), enabled: canReadPayroll });
+
+  const [company, setCompany] = useState<Company>(emptyCompany);
+  const [regional, setRegional] = useState<Regional>({ timezone: 'Asia/Kolkata', dateFormat: 'DD-MM-YYYY', timeFormat: '12h', fiscalYearStart: '04' });
+  const [payroll, setPayroll] = useState<Payroll | null>(null);
+
+  useEffect(() => {
+    const t = tenantData?.data;
+    if (!t) return;
+    const s = t.settings || {};
+    setCompany({
+      name: t.name || '',
+      legalName: s.legalName || '',
+      registrationNumber: s.registrationNumber || '',
+      gstin: s.gstin || '',
+      pan: s.pan || '',
+      industry: s.industry || '',
+      website: s.website || '',
+      phone: s.phone || '',
+      email: s.email || '',
+      address: { ...emptyCompany.address, ...(s.address || {}) },
+    });
+    setRegional({
+      timezone: s.timezone || 'Asia/Kolkata',
+      dateFormat: s.dateFormat || 'DD-MM-YYYY',
+      timeFormat: s.timeFormat || '12h',
+      fiscalYearStart: s.fiscalYearStart || '04',
+    });
+  }, [tenantData]);
+
+  useEffect(() => {
+    const c = payrollData?.data;
+    if (!c) return;
+    setPayroll({
+      payFrequency: c.payFrequency || 'MONTHLY',
+      payDay: c.payDay || 25,
+      workingDaysPerWeek: c.workingDaysPerWeek || 5,
+      workingHoursPerDay: c.workingHoursPerDay || 8,
+      overtimeEnabled: !!c.overtimeEnabled,
+      overtimeMultiplier: c.overtimeMultiplier || 1.5,
+      country: c.country || 'IN',
+      statutory: c.statutory || {},
+    });
+  }, [payrollData]);
+
+  const saveCompany = useMutation({
+    mutationFn: () => tenantsApi.updateCurrentSettings({ ...company, ...regional }),
+    onSuccess: () => {
+      toast.success('Company settings saved');
+      queryClient.invalidateQueries({ queryKey: ['tenant-current'] });
+    },
+    onError: (err: any) => toast.error(err?.response?.data?.message || 'Settings could not be saved'),
   });
 
-  // System Settings State
-  const [systemSettings, setSystemSettings] = useState({
-    timezone: 'America/Los_Angeles',
-    dateFormat: 'MM/DD/YYYY',
-    timeFormat: '12h',
-    currency: 'USD',
-    language: 'en',
-    fiscalYearStart: '01',
+  const savePayroll = useMutation({
+    mutationFn: () => payrollApi.updateConfig({ ...payroll!, currency: 'INR' }),
+    onSuccess: () => {
+      toast.success('Payroll settings saved');
+      queryClient.invalidateQueries({ queryKey: ['payroll-config'] });
+    },
+    onError: (err: any) => toast.error(err?.response?.data?.message || 'Payroll settings could not be saved'),
   });
 
-  // Notification Settings State
-  const [notificationSettings, setNotificationSettings] = useState({
-    emailNotifications: true,
-    pushNotifications: true,
-    leaveRequests: true,
-    payrollAlerts: true,
-    systemAlerts: true,
-    weeklyDigest: true,
-  });
+  const setAddr = (k: keyof Company['address'], v: string) => setCompany((c) => ({ ...c, address: { ...c.address, [k]: v } }));
+  const setStat = (k: string, v: unknown) => setPayroll((p) => (p ? { ...p, statutory: { ...p.statutory, [k]: v } } : p));
+  const statutoryOn = payroll?.statutory?.enabled !== false;
 
-  // Security Settings State
-  const [securitySettings, setSecuritySettings] = useState({
-    twoFactorRequired: false,
-    passwordExpiry: '90',
-    minPasswordLength: '8',
-    sessionTimeout: '30',
-    ipWhitelist: '',
-    loginAttempts: '5',
-  });
+  const SaveBar = ({ onSave, pending, disabled }: { onSave: () => void; pending: boolean; disabled?: boolean }) => (
+    <div className="flex justify-end">
+      <Button onClick={onSave} disabled={pending || disabled}>
+        {pending ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : <Save className="h-4 w-4 mr-2" />}
+        Save changes
+      </Button>
+    </div>
+  );
 
-  const handleSave = async () => {
-    setIsSaving(true);
-    // Simulate API call
-    await new Promise((resolve) => setTimeout(resolve, 1000));
-    setIsSaving(false);
-    toast.success('Settings saved successfully');
-  };
+  if (isLoading) {
+    return (
+      <div className="flex justify-center py-24">
+        <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
+      </div>
+    );
+  }
 
   return (
     <div className="flex flex-col">
-      <Header
-        title="Settings"
-        subtitle="Configure system preferences and company details"
-      />
+      <Header title="Settings" subtitle="Company details, regional preferences and payroll" />
 
-      <div className="flex-1 p-6">
+      <div className="flex-1 p-4 md:p-6">
         <Tabs defaultValue="company" className="space-y-6">
-          <TabsList>
+          <TabsList className="w-full md:w-auto overflow-x-auto justify-start">
             <TabsTrigger value="company">
               <Building2 className="h-4 w-4 mr-2" />
               Company
             </TabsTrigger>
-            <TabsTrigger value="system">
+            <TabsTrigger value="regional">
               <Globe className="h-4 w-4 mr-2" />
-              System
+              Regional
             </TabsTrigger>
-            <TabsTrigger value="notifications">
-              <Bell className="h-4 w-4 mr-2" />
-              Notifications
-            </TabsTrigger>
+            {canReadPayroll && (
+              <TabsTrigger value="payroll">
+                <IndianRupee className="h-4 w-4 mr-2" />
+                Payroll
+              </TabsTrigger>
+            )}
             <TabsTrigger value="security">
               <Shield className="h-4 w-4 mr-2" />
               Security
             </TabsTrigger>
-            <TabsTrigger value="payroll">
-              <IndianRupee className="h-4 w-4 mr-2" />
-              Payroll
-            </TabsTrigger>
           </TabsList>
 
-          <TabsContent value="company">
-            <div className="grid gap-6">
+          <TabsContent value="company" className="space-y-6">
+            <fieldset disabled={!canEditCompany} className="space-y-6">
               <Card>
                 <CardHeader>
-                  <CardTitle>Company Information</CardTitle>
-                  <CardDescription>
-                    Basic information about your organization
-                  </CardDescription>
+                  <CardTitle>Company information</CardTitle>
+                  <CardDescription>Shown on payslips and letters</CardDescription>
                 </CardHeader>
-                <CardContent className="space-y-4">
-                  <div className="grid grid-cols-2 gap-4">
-                    <div className="grid gap-2">
-                      <Label>Company Name</Label>
-                      <Input
-                        value={companySettings.name}
-                        onChange={(e) =>
-                          setCompanySettings({ ...companySettings, name: e.target.value })
-                        }
-                      />
-                    </div>
-                    <div className="grid gap-2">
-                      <Label>Legal Name</Label>
-                      <Input
-                        value={companySettings.legalName}
-                        onChange={(e) =>
-                          setCompanySettings({ ...companySettings, legalName: e.target.value })
-                        }
-                      />
-                    </div>
-                  </div>
-                  <div className="grid grid-cols-2 gap-4">
-                    <div className="grid gap-2">
-                      <Label>Registration Number</Label>
-                      <Input
-                        value={companySettings.registrationNumber}
-                        onChange={(e) =>
-                          setCompanySettings({ ...companySettings, registrationNumber: e.target.value })
-                        }
-                      />
-                    </div>
-                    <div className="grid gap-2">
-                      <Label>Tax ID</Label>
-                      <Input
-                        value={companySettings.taxId}
-                        onChange={(e) =>
-                          setCompanySettings({ ...companySettings, taxId: e.target.value })
-                        }
-                      />
-                    </div>
-                  </div>
-                  <div className="grid grid-cols-2 gap-4">
-                    <div className="grid gap-2">
-                      <Label>Industry</Label>
-                      <Select
-                        value={companySettings.industry}
-                        onValueChange={(value) =>
-                          setCompanySettings({ ...companySettings, industry: value })
-                        }
-                      >
-                        <SelectTrigger>
-                          <SelectValue />
-                        </SelectTrigger>
-                        <SelectContent>
-                          <SelectItem value="technology">Technology</SelectItem>
-                          <SelectItem value="finance">Finance</SelectItem>
-                          <SelectItem value="healthcare">Healthcare</SelectItem>
-                          <SelectItem value="manufacturing">Manufacturing</SelectItem>
-                          <SelectItem value="retail">Retail</SelectItem>
-                          <SelectItem value="other">Other</SelectItem>
-                        </SelectContent>
-                      </Select>
-                    </div>
-                    <div className="grid gap-2">
-                      <Label>Website</Label>
-                      <Input
-                        value={companySettings.website}
-                        onChange={(e) =>
-                          setCompanySettings({ ...companySettings, website: e.target.value })
-                        }
-                      />
-                    </div>
-                  </div>
+                <CardContent className="grid gap-4 md:grid-cols-2">
+                  <Field label="Company name">
+                    <Input value={company.name} onChange={(e) => setCompany({ ...company, name: e.target.value })} />
+                  </Field>
+                  <Field label="Legal name">
+                    <Input value={company.legalName} onChange={(e) => setCompany({ ...company, legalName: e.target.value })} />
+                  </Field>
+                  <Field label="CIN / registration number">
+                    <Input value={company.registrationNumber} onChange={(e) => setCompany({ ...company, registrationNumber: e.target.value })} />
+                  </Field>
+                  <Field label="GSTIN">
+                    <Input value={company.gstin} maxLength={15} onChange={(e) => setCompany({ ...company, gstin: e.target.value.toUpperCase() })} />
+                  </Field>
+                  <Field label="Company PAN">
+                    <Input value={company.pan} maxLength={10} onChange={(e) => setCompany({ ...company, pan: e.target.value.toUpperCase() })} />
+                  </Field>
+                  <Field label="Industry">
+                    <Input value={company.industry} onChange={(e) => setCompany({ ...company, industry: e.target.value })} />
+                  </Field>
+                  <Field label="Website">
+                    <Input value={company.website} placeholder="https://" onChange={(e) => setCompany({ ...company, website: e.target.value })} />
+                  </Field>
                 </CardContent>
               </Card>
 
               <Card>
                 <CardHeader>
-                  <CardTitle>Contact Information</CardTitle>
-                  <CardDescription>
-                    Company contact details and address
-                  </CardDescription>
+                  <CardTitle>Contact and address</CardTitle>
                 </CardHeader>
-                <CardContent className="space-y-4">
-                  <div className="grid grid-cols-2 gap-4">
-                    <div className="grid gap-2">
-                      <Label>Phone</Label>
-                      <Input
-                        value={companySettings.phone}
-                        onChange={(e) =>
-                          setCompanySettings({ ...companySettings, phone: e.target.value })
-                        }
-                      />
-                    </div>
-                    <div className="grid gap-2">
-                      <Label>Email</Label>
-                      <Input
-                        type="email"
-                        value={companySettings.email}
-                        onChange={(e) =>
-                          setCompanySettings({ ...companySettings, email: e.target.value })
-                        }
-                      />
-                    </div>
-                  </div>
-                  <div className="grid gap-2">
-                    <Label>Address</Label>
-                    <Input
-                      value={companySettings.address}
-                      onChange={(e) =>
-                        setCompanySettings({ ...companySettings, address: e.target.value })
-                      }
-                    />
-                  </div>
-                  <div className="grid grid-cols-2 gap-4">
-                    <div className="grid gap-2">
-                      <Label>City</Label>
-                      <Input
-                        value={companySettings.city}
-                        onChange={(e) =>
-                          setCompanySettings({ ...companySettings, city: e.target.value })
-                        }
-                      />
-                    </div>
-                    <div className="grid gap-2">
-                      <Label>State/Province</Label>
-                      <Input
-                        value={companySettings.state}
-                        onChange={(e) =>
-                          setCompanySettings({ ...companySettings, state: e.target.value })
-                        }
-                      />
-                    </div>
-                  </div>
-                  <div className="grid grid-cols-2 gap-4">
-                    <div className="grid gap-2">
-                      <Label>Country</Label>
-                      <Input
-                        value={companySettings.country}
-                        onChange={(e) =>
-                          setCompanySettings({ ...companySettings, country: e.target.value })
-                        }
-                      />
-                    </div>
-                    <div className="grid gap-2">
-                      <Label>Postal Code</Label>
-                      <Input
-                        value={companySettings.postalCode}
-                        onChange={(e) =>
-                          setCompanySettings({ ...companySettings, postalCode: e.target.value })
-                        }
-                      />
-                    </div>
-                  </div>
+                <CardContent className="grid gap-4 md:grid-cols-2">
+                  <Field label="Phone">
+                    <Input value={company.phone} onChange={(e) => setCompany({ ...company, phone: e.target.value })} />
+                  </Field>
+                  <Field label="Email">
+                    <Input type="email" value={company.email} onChange={(e) => setCompany({ ...company, email: e.target.value })} />
+                  </Field>
+                  <Field label="Address line 1">
+                    <Input value={company.address.line1} onChange={(e) => setAddr('line1', e.target.value)} />
+                  </Field>
+                  <Field label="Address line 2">
+                    <Input value={company.address.line2} onChange={(e) => setAddr('line2', e.target.value)} />
+                  </Field>
+                  <Field label="City">
+                    <Input value={company.address.city} onChange={(e) => setAddr('city', e.target.value)} />
+                  </Field>
+                  <Field label="State">
+                    <Select value={company.address.state || undefined} onValueChange={(v) => setAddr('state', v)}>
+                      <SelectTrigger>
+                        <SelectValue placeholder="Choose state" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {INDIAN_STATES.map((s) => (
+                          <SelectItem key={s} value={s}>
+                            {s}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </Field>
+                  <Field label="PIN code">
+                    <Input value={company.address.postalCode} maxLength={6} inputMode="numeric" onChange={(e) => setAddr('postalCode', e.target.value)} />
+                  </Field>
+                  <Field label="Country">
+                    <Input value={company.address.country} onChange={(e) => setAddr('country', e.target.value)} />
+                  </Field>
                 </CardContent>
               </Card>
-            </div>
+            </fieldset>
+            {canEditCompany ? (
+              <SaveBar onSave={() => saveCompany.mutate()} pending={saveCompany.isPending} disabled={company.name.trim().length < 2} />
+            ) : (
+              <p className="text-sm text-muted-foreground">Only an administrator can change company details.</p>
+            )}
           </TabsContent>
 
-          <TabsContent value="system">
+          <TabsContent value="regional" className="space-y-6">
             <Card>
               <CardHeader>
-                <CardTitle>Regional Settings</CardTitle>
-                <CardDescription>
-                  Configure timezone, date format, and localization
-                </CardDescription>
+                <CardTitle>Regional settings</CardTitle>
+                <CardDescription>Attendance times and dates use these. Money is always shown in rupees.</CardDescription>
               </CardHeader>
-              <CardContent className="space-y-4">
-                <div className="grid grid-cols-2 gap-4">
-                  <div className="grid gap-2">
-                    <Label>Timezone</Label>
-                    <Select
-                      value={systemSettings.timezone}
-                      onValueChange={(value) =>
-                        setSystemSettings({ ...systemSettings, timezone: value })
-                      }
-                    >
-                      <SelectTrigger>
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="America/New_York">Eastern Time (ET)</SelectItem>
-                        <SelectItem value="America/Chicago">Central Time (CT)</SelectItem>
-                        <SelectItem value="America/Denver">Mountain Time (MT)</SelectItem>
-                        <SelectItem value="America/Los_Angeles">Pacific Time (PT)</SelectItem>
-                        <SelectItem value="Europe/London">London (GMT)</SelectItem>
-                        <SelectItem value="Europe/Paris">Paris (CET)</SelectItem>
-                        <SelectItem value="Asia/Tokyo">Tokyo (JST)</SelectItem>
-                      </SelectContent>
-                    </Select>
-                  </div>
-                  <div className="grid gap-2">
-                    <Label>Language</Label>
-                    <Select
-                      value={systemSettings.language}
-                      onValueChange={(value) =>
-                        setSystemSettings({ ...systemSettings, language: value })
-                      }
-                    >
-                      <SelectTrigger>
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="en">English</SelectItem>
-                        <SelectItem value="es">Spanish</SelectItem>
-                        <SelectItem value="fr">French</SelectItem>
-                        <SelectItem value="de">German</SelectItem>
-                        <SelectItem value="ja">Japanese</SelectItem>
-                      </SelectContent>
-                    </Select>
-                  </div>
-                </div>
-                <div className="grid grid-cols-2 gap-4">
-                  <div className="grid gap-2">
-                    <Label>Date Format</Label>
-                    <Select
-                      value={systemSettings.dateFormat}
-                      onValueChange={(value) =>
-                        setSystemSettings({ ...systemSettings, dateFormat: value })
-                      }
-                    >
-                      <SelectTrigger>
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="MM/DD/YYYY">MM/DD/YYYY</SelectItem>
-                        <SelectItem value="DD/MM/YYYY">DD/MM/YYYY</SelectItem>
-                        <SelectItem value="YYYY-MM-DD">YYYY-MM-DD</SelectItem>
-                      </SelectContent>
-                    </Select>
-                  </div>
-                  <div className="grid gap-2">
-                    <Label>Time Format</Label>
-                    <Select
-                      value={systemSettings.timeFormat}
-                      onValueChange={(value) =>
-                        setSystemSettings({ ...systemSettings, timeFormat: value })
-                      }
-                    >
-                      <SelectTrigger>
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="12h">12 Hour (AM/PM)</SelectItem>
-                        <SelectItem value="24h">24 Hour</SelectItem>
-                      </SelectContent>
-                    </Select>
-                  </div>
-                </div>
-                <div className="grid grid-cols-2 gap-4">
-                  <div className="grid gap-2">
-                    <Label>Currency</Label>
-                    <Select
-                      value={systemSettings.currency}
-                      onValueChange={(value) =>
-                        setSystemSettings({ ...systemSettings, currency: value })
-                      }
-                    >
-                      <SelectTrigger>
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="USD">USD ($)</SelectItem>
-                        <SelectItem value="EUR">EUR (€)</SelectItem>
-                        <SelectItem value="GBP">GBP (£)</SelectItem>
-                        <SelectItem value="JPY">JPY (¥)</SelectItem>
-                        <SelectItem value="INR">INR (₹)</SelectItem>
-                      </SelectContent>
-                    </Select>
-                  </div>
-                  <div className="grid gap-2">
-                    <Label>Fiscal Year Start</Label>
-                    <Select
-                      value={systemSettings.fiscalYearStart}
-                      onValueChange={(value) =>
-                        setSystemSettings({ ...systemSettings, fiscalYearStart: value })
-                      }
-                    >
-                      <SelectTrigger>
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="01">January</SelectItem>
-                        <SelectItem value="04">April</SelectItem>
-                        <SelectItem value="07">July</SelectItem>
-                        <SelectItem value="10">October</SelectItem>
-                      </SelectContent>
-                    </Select>
-                  </div>
-                </div>
-              </CardContent>
-            </Card>
-          </TabsContent>
-
-          <TabsContent value="notifications">
-            <Card>
-              <CardHeader>
-                <CardTitle>Notification Preferences</CardTitle>
-                <CardDescription>
-                  Configure how you receive notifications
-                </CardDescription>
-              </CardHeader>
-              <CardContent className="space-y-6">
-                <div className="space-y-4">
-                  <div className="flex items-center justify-between">
-                    <div className="space-y-0.5">
-                      <Label>Email Notifications</Label>
-                      <p className="text-sm text-muted-foreground">
-                        Receive notifications via email
-                      </p>
-                    </div>
-                    <Button
-                      variant={notificationSettings.emailNotifications ? 'default' : 'outline'}
-                      size="sm"
-                      onClick={() =>
-                        setNotificationSettings({
-                          ...notificationSettings,
-                          emailNotifications: !notificationSettings.emailNotifications,
-                        })
-                      }
-                    >
-                      {notificationSettings.emailNotifications ? (
-                        <>
-                          <Check className="h-4 w-4 mr-2" /> Enabled
-                        </>
-                      ) : (
-                        'Disabled'
-                      )}
-                    </Button>
-                  </div>
-
-                  <div className="flex items-center justify-between">
-                    <div className="space-y-0.5">
-                      <Label>Push Notifications</Label>
-                      <p className="text-sm text-muted-foreground">
-                        Receive push notifications in browser
-                      </p>
-                    </div>
-                    <Button
-                      variant={notificationSettings.pushNotifications ? 'default' : 'outline'}
-                      size="sm"
-                      onClick={() =>
-                        setNotificationSettings({
-                          ...notificationSettings,
-                          pushNotifications: !notificationSettings.pushNotifications,
-                        })
-                      }
-                    >
-                      {notificationSettings.pushNotifications ? (
-                        <>
-                          <Check className="h-4 w-4 mr-2" /> Enabled
-                        </>
-                      ) : (
-                        'Disabled'
-                      )}
-                    </Button>
-                  </div>
-
-                  <div className="flex items-center justify-between">
-                    <div className="space-y-0.5">
-                      <Label>Leave Requests</Label>
-                      <p className="text-sm text-muted-foreground">
-                        Notifications for leave request approvals
-                      </p>
-                    </div>
-                    <Button
-                      variant={notificationSettings.leaveRequests ? 'default' : 'outline'}
-                      size="sm"
-                      onClick={() =>
-                        setNotificationSettings({
-                          ...notificationSettings,
-                          leaveRequests: !notificationSettings.leaveRequests,
-                        })
-                      }
-                    >
-                      {notificationSettings.leaveRequests ? (
-                        <>
-                          <Check className="h-4 w-4 mr-2" /> Enabled
-                        </>
-                      ) : (
-                        'Disabled'
-                      )}
-                    </Button>
-                  </div>
-
-                  <div className="flex items-center justify-between">
-                    <div className="space-y-0.5">
-                      <Label>Payroll Alerts</Label>
-                      <p className="text-sm text-muted-foreground">
-                        Notifications for payroll processing
-                      </p>
-                    </div>
-                    <Button
-                      variant={notificationSettings.payrollAlerts ? 'default' : 'outline'}
-                      size="sm"
-                      onClick={() =>
-                        setNotificationSettings({
-                          ...notificationSettings,
-                          payrollAlerts: !notificationSettings.payrollAlerts,
-                        })
-                      }
-                    >
-                      {notificationSettings.payrollAlerts ? (
-                        <>
-                          <Check className="h-4 w-4 mr-2" /> Enabled
-                        </>
-                      ) : (
-                        'Disabled'
-                      )}
-                    </Button>
-                  </div>
-
-                  <div className="flex items-center justify-between">
-                    <div className="space-y-0.5">
-                      <Label>Weekly Digest</Label>
-                      <p className="text-sm text-muted-foreground">
-                        Receive weekly summary email
-                      </p>
-                    </div>
-                    <Button
-                      variant={notificationSettings.weeklyDigest ? 'default' : 'outline'}
-                      size="sm"
-                      onClick={() =>
-                        setNotificationSettings({
-                          ...notificationSettings,
-                          weeklyDigest: !notificationSettings.weeklyDigest,
-                        })
-                      }
-                    >
-                      {notificationSettings.weeklyDigest ? (
-                        <>
-                          <Check className="h-4 w-4 mr-2" /> Enabled
-                        </>
-                      ) : (
-                        'Disabled'
-                      )}
-                    </Button>
-                  </div>
-                </div>
-              </CardContent>
-            </Card>
-          </TabsContent>
-
-          <TabsContent value="security">
-            <Card>
-              <CardHeader>
-                <CardTitle>Security Settings</CardTitle>
-                <CardDescription>
-                  Configure security policies and access controls
-                </CardDescription>
-              </CardHeader>
-              <CardContent className="space-y-4">
-                <div className="grid grid-cols-2 gap-4">
-                  <div className="grid gap-2">
-                    <Label>Password Expiry (days)</Label>
-                    <Select
-                      value={securitySettings.passwordExpiry}
-                      onValueChange={(value) =>
-                        setSecuritySettings({ ...securitySettings, passwordExpiry: value })
-                      }
-                    >
-                      <SelectTrigger>
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="30">30 days</SelectItem>
-                        <SelectItem value="60">60 days</SelectItem>
-                        <SelectItem value="90">90 days</SelectItem>
-                        <SelectItem value="never">Never</SelectItem>
-                      </SelectContent>
-                    </Select>
-                  </div>
-                  <div className="grid gap-2">
-                    <Label>Minimum Password Length</Label>
-                    <Select
-                      value={securitySettings.minPasswordLength}
-                      onValueChange={(value) =>
-                        setSecuritySettings({ ...securitySettings, minPasswordLength: value })
-                      }
-                    >
-                      <SelectTrigger>
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="6">6 characters</SelectItem>
-                        <SelectItem value="8">8 characters</SelectItem>
-                        <SelectItem value="10">10 characters</SelectItem>
-                        <SelectItem value="12">12 characters</SelectItem>
-                      </SelectContent>
-                    </Select>
-                  </div>
-                </div>
-                <div className="grid grid-cols-2 gap-4">
-                  <div className="grid gap-2">
-                    <Label>Session Timeout (minutes)</Label>
-                    <Select
-                      value={securitySettings.sessionTimeout}
-                      onValueChange={(value) =>
-                        setSecuritySettings({ ...securitySettings, sessionTimeout: value })
-                      }
-                    >
-                      <SelectTrigger>
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="15">15 minutes</SelectItem>
-                        <SelectItem value="30">30 minutes</SelectItem>
-                        <SelectItem value="60">1 hour</SelectItem>
-                        <SelectItem value="120">2 hours</SelectItem>
-                      </SelectContent>
-                    </Select>
-                  </div>
-                  <div className="grid gap-2">
-                    <Label>Max Login Attempts</Label>
-                    <Select
-                      value={securitySettings.loginAttempts}
-                      onValueChange={(value) =>
-                        setSecuritySettings({ ...securitySettings, loginAttempts: value })
-                      }
-                    >
-                      <SelectTrigger>
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="3">3 attempts</SelectItem>
-                        <SelectItem value="5">5 attempts</SelectItem>
-                        <SelectItem value="10">10 attempts</SelectItem>
-                      </SelectContent>
-                    </Select>
-                  </div>
-                </div>
-                <div className="flex items-center justify-between p-4 bg-muted/50 rounded-lg">
-                  <div className="space-y-0.5">
-                    <Label>Two-Factor Authentication</Label>
-                    <p className="text-sm text-muted-foreground">
-                      Require 2FA for all users
-                    </p>
-                  </div>
-                  <Button
-                    variant={securitySettings.twoFactorRequired ? 'default' : 'outline'}
-                    size="sm"
-                    onClick={() =>
-                      setSecuritySettings({
-                        ...securitySettings,
-                        twoFactorRequired: !securitySettings.twoFactorRequired,
-                      })
-                    }
-                  >
-                    {securitySettings.twoFactorRequired ? (
-                      <>
-                        <Lock className="h-4 w-4 mr-2" /> Required
-                      </>
-                    ) : (
-                      'Optional'
-                    )}
-                  </Button>
-                </div>
-              </CardContent>
-            </Card>
-          </TabsContent>
-
-          <TabsContent value="payroll">
-            <Card>
-              <CardHeader>
-                <CardTitle>Payroll Configuration</CardTitle>
-                <CardDescription>
-                  Configure payroll processing settings
-                </CardDescription>
-              </CardHeader>
-              <CardContent className="space-y-4">
-                <div className="grid grid-cols-2 gap-4">
-                  <div className="grid gap-2">
-                    <Label>Pay Frequency</Label>
-                    <Select defaultValue="monthly">
-                      <SelectTrigger>
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="weekly">Weekly</SelectItem>
-                        <SelectItem value="biweekly">Bi-weekly</SelectItem>
-                        <SelectItem value="semimonthly">Semi-monthly</SelectItem>
-                        <SelectItem value="monthly">Monthly</SelectItem>
-                      </SelectContent>
-                    </Select>
-                  </div>
-                  <div className="grid gap-2">
-                    <Label>Pay Day</Label>
-                    <Select defaultValue="last">
-                      <SelectTrigger>
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="1">1st of month</SelectItem>
-                        <SelectItem value="15">15th of month</SelectItem>
-                        <SelectItem value="last">Last day of month</SelectItem>
-                      </SelectContent>
-                    </Select>
-                  </div>
-                </div>
-                <div className="grid grid-cols-2 gap-4">
-                  <div className="grid gap-2">
-                    <Label>Default Work Hours/Day</Label>
-                    <Input type="number" defaultValue="8" />
-                  </div>
-                  <div className="grid gap-2">
-                    <Label>Overtime Rate Multiplier</Label>
-                    <Input type="number" step="0.1" defaultValue="1.5" />
-                  </div>
-                </div>
-                <div className="grid gap-2">
-                  <Label>Tax Calculation Method</Label>
-                  <Select defaultValue="progressive">
+              <CardContent className="grid gap-4 md:grid-cols-2">
+                <Field label="Time zone">
+                  <Select value={regional.timezone} onValueChange={(v) => setRegional({ ...regional, timezone: v })} disabled={!canEditCompany}>
                     <SelectTrigger>
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
-                      <SelectItem value="flat">Flat Rate</SelectItem>
-                      <SelectItem value="progressive">Progressive</SelectItem>
+                      {TIME_ZONES.map((z) => (
+                        <SelectItem key={z} value={z}>
+                          {z === 'Asia/Kolkata' ? 'India (Asia/Kolkata)' : z}
+                        </SelectItem>
+                      ))}
                     </SelectContent>
                   </Select>
+                </Field>
+                <Field label="Date format">
+                  <Select value={regional.dateFormat} onValueChange={(v) => setRegional({ ...regional, dateFormat: v })} disabled={!canEditCompany}>
+                    <SelectTrigger>
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="DD-MM-YYYY">DD-MM-YYYY</SelectItem>
+                      <SelectItem value="DD/MM/YYYY">DD/MM/YYYY</SelectItem>
+                      <SelectItem value="YYYY-MM-DD">YYYY-MM-DD</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </Field>
+                <Field label="Time format">
+                  <Select value={regional.timeFormat} onValueChange={(v) => setRegional({ ...regional, timeFormat: v })} disabled={!canEditCompany}>
+                    <SelectTrigger>
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="12h">12-hour</SelectItem>
+                      <SelectItem value="24h">24-hour</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </Field>
+                <Field label="Financial year starts">
+                  <Select value={regional.fiscalYearStart} onValueChange={(v) => setRegional({ ...regional, fiscalYearStart: v })} disabled={!canEditCompany}>
+                    <SelectTrigger>
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="04">April (India)</SelectItem>
+                      <SelectItem value="01">January</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </Field>
+              </CardContent>
+            </Card>
+            {canEditCompany && <SaveBar onSave={() => saveCompany.mutate()} pending={saveCompany.isPending} />}
+          </TabsContent>
+
+          {canReadPayroll && (
+            <TabsContent value="payroll" className="space-y-6">
+              {!payroll ? (
+                <div className="flex justify-center py-12">
+                  <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
                 </div>
+              ) : (
+                <fieldset disabled={!canEditPayroll} className="space-y-6">
+                  <Card>
+                    <CardHeader>
+                      <CardTitle>Pay schedule</CardTitle>
+                    </CardHeader>
+                    <CardContent className="grid gap-4 md:grid-cols-2">
+                      <Field label="Pay frequency">
+                        <Select value={payroll.payFrequency} onValueChange={(v) => setPayroll({ ...payroll, payFrequency: v })} disabled={!canEditPayroll}>
+                          <SelectTrigger>
+                            <SelectValue />
+                          </SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="MONTHLY">Monthly</SelectItem>
+                            <SelectItem value="SEMI_MONTHLY">Twice a month</SelectItem>
+                            <SelectItem value="BIWEEKLY">Every two weeks</SelectItem>
+                            <SelectItem value="WEEKLY">Weekly</SelectItem>
+                          </SelectContent>
+                        </Select>
+                      </Field>
+                      <Field label="Pay day (day of month)">
+                        <Input type="number" min={1} max={31} value={payroll.payDay} onChange={(e) => setPayroll({ ...payroll, payDay: Math.min(31, Math.max(1, Number(e.target.value) || 1)) })} />
+                      </Field>
+                      <Field label="Working days a week">
+                        <Input type="number" min={1} max={7} value={payroll.workingDaysPerWeek} onChange={(e) => setPayroll({ ...payroll, workingDaysPerWeek: Number(e.target.value) || 5 })} />
+                      </Field>
+                      <Field label="Working hours a day">
+                        <Input type="number" min={1} max={24} value={payroll.workingHoursPerDay} onChange={(e) => setPayroll({ ...payroll, workingHoursPerDay: Number(e.target.value) || 8 })} />
+                      </Field>
+                      <div className="md:col-span-2">
+                        <Toggle label="Pay overtime" checked={payroll.overtimeEnabled} onChange={(v) => setPayroll({ ...payroll, overtimeEnabled: v })} disabled={!canEditPayroll} />
+                      </div>
+                      {payroll.overtimeEnabled && (
+                        <Field label="Overtime rate (times hourly pay)">
+                          <Input type="number" step="0.25" min={1} max={4} value={payroll.overtimeMultiplier} onChange={(e) => setPayroll({ ...payroll, overtimeMultiplier: Number(e.target.value) || 1.5 })} />
+                        </Field>
+                      )}
+                    </CardContent>
+                  </Card>
+
+                  <Card>
+                    <CardHeader>
+                      <CardTitle>Statutory deductions</CardTitle>
+                      <CardDescription>Applied when the payroll country is India</CardDescription>
+                    </CardHeader>
+                    <CardContent className="divide-y">
+                      <Toggle
+                        label="Payroll country is India"
+                        checked={payroll.country === 'IN'}
+                        onChange={(v) => setPayroll({ ...payroll, country: v ? 'IN' : '' })}
+                        disabled={!canEditPayroll}
+                      />
+                      <Toggle label="Deduct PF and ESI" hint="PF at 12% of basic up to the wage ceiling; ESI for lower salaries" checked={statutoryOn} onChange={(v) => setStat('enabled', v)} disabled={!canEditPayroll || payroll.country !== 'IN'} />
+                      <Toggle label="Deduct professional tax" hint="By the state slab" checked={statutoryOn && payroll.statutory.professionalTax !== false} onChange={(v) => setStat('professionalTax', v)} disabled={!canEditPayroll || !statutoryOn || payroll.country !== 'IN'} />
+                      <Toggle label="Deduct income tax (TDS)" hint="Worked out for each employee's chosen regime, new or old" checked={statutoryOn && payroll.statutory.tds !== false} onChange={(v) => setStat('tds', v)} disabled={!canEditPayroll || !statutoryOn || payroll.country !== 'IN'} />
+                    </CardContent>
+                  </Card>
+                </fieldset>
+              )}
+              {canEditPayroll && payroll && <SaveBar onSave={() => savePayroll.mutate()} pending={savePayroll.isPending} />}
+            </TabsContent>
+          )}
+
+          <TabsContent value="security">
+            <Card>
+              <CardHeader>
+                <CardTitle>How sign-in is protected</CardTitle>
+                <CardDescription>These apply to everyone in the company</CardDescription>
+              </CardHeader>
+              <CardContent className="space-y-3 text-sm">
+                <p>Passwords need at least 8 characters, with upper and lower case letters, a number and a symbol. They are stored only as a one-way hash.</p>
+                <p>Repeated wrong passwords from one place are slowed down to stop guessing.</p>
+                <p>People who leave the company lose access the moment their record is closed.</p>
+                <p>Each company's data is kept apart from every other company on CRMX.</p>
+                <p className="text-muted-foreground">Each person can change their own password from their profile.</p>
               </CardContent>
             </Card>
           </TabsContent>
-
-          {/* Save Button */}
-          <div className="flex justify-end">
-            <Button onClick={handleSave} disabled={isSaving}>
-              {isSaving ? (
-                <>
-                  <RefreshCw className="h-4 w-4 mr-2 animate-spin" />
-                  Saving...
-                </>
-              ) : (
-                <>
-                  <Save className="h-4 w-4 mr-2" />
-                  Save Changes
-                </>
-              )}
-            </Button>
-          </div>
         </Tabs>
       </div>
     </div>

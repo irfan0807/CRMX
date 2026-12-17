@@ -357,17 +357,50 @@ router.delete('/:id/admins/:userId', requirePlatformAdmin, async (req: AuthReque
   res.json({ id: user._id, email: user.email, status: 'INACTIVE' });
 });
 
+// Company details and regional preferences a company admin may change. Anything else in the body is ignored,
+// and only the keys sent are changed, so one tab's save never wipes another tab's settings.
+const TEXT_SETTINGS = ['legalName', 'registrationNumber', 'gstin', 'pan', 'industry', 'website', 'phone', 'email'] as const;
+const ADDRESS_FIELDS = ['line1', 'line2', 'city', 'state', 'country', 'postalCode'] as const;
+const CHOICE_SETTINGS: Record<string, string[]> = {
+  dateFormat: ['DD-MM-YYYY', 'DD/MM/YYYY', 'YYYY-MM-DD', 'MM/DD/YYYY'],
+  timeFormat: ['12h', '24h'],
+  language: ['en', 'hi'],
+  theme: ['light', 'dark', 'system'],
+  fiscalYearStart: ['01', '04'],
+};
+const isTimeZone = (z: unknown) => {
+  if (typeof z !== 'string' || !z) return false;
+  try { new Intl.DateTimeFormat('en', { timeZone: z }); return true; } catch { return false; }
+};
+const clean = (v: unknown, max = 200) => String(v ?? '').trim().slice(0, max);
+
 router.put(
   '/current/settings',
   requirePermissions('settings:update'),
+  validate([body('name').optional().isString().trim().isLength({ min: 2, max: 120 })]),
   async (req: AuthRequest, res) => {
-    const updated = await Tenant.findByIdAndUpdate(
-      req.user!.tenantId,
-      { settings: req.body },
-      { new: true },
-    );
+    const set: Record<string, unknown> = {};
+    const b = req.body || {};
+    for (const k of TEXT_SETTINGS) if (b[k] !== undefined) set[`settings.${k}`] = clean(b[k]);
+    for (const [k, allowed] of Object.entries(CHOICE_SETTINGS)) {
+      if (b[k] === undefined) continue;
+      if (!allowed.includes(String(b[k]))) throw new BadRequestError(`${k} must be one of ${allowed.join(', ')}`);
+      set[`settings.${k}`] = String(b[k]);
+    }
+    if (b.timezone !== undefined) {
+      if (!isTimeZone(b.timezone)) throw new BadRequestError('Unknown time zone');
+      set['settings.timezone'] = b.timezone;
+    }
+    if (b.address !== undefined && typeof b.address === 'object' && b.address) {
+      for (const f of ADDRESS_FIELDS) if (b.address[f] !== undefined) set[`settings.address.${f}`] = clean(b.address[f]);
+    }
+    if (b.name !== undefined) set.name = clean(b.name, 120);
 
-    res.json(updated?.settings);
+    const updated = Object.keys(set).length
+      ? await Tenant.findByIdAndUpdate(req.user!.tenantId, { $set: set }, { new: true })
+      : await Tenant.findById(req.user!.tenantId);
+
+    res.json({ name: updated?.name, settings: updated?.settings });
   },
 );
 

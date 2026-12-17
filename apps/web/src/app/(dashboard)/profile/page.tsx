@@ -1,24 +1,8 @@
 'use client';
 
-import { useState } from 'react';
-import { useMutation, useQueryClient } from '@tanstack/react-query';
-import {
-  User,
-  Mail,
-  Phone,
-  Building2,
-  Calendar,
-  MapPin,
-  Edit,
-  Camera,
-  Shield,
-  Key,
-  Bell,
-  Save,
-  RefreshCw,
-  Check,
-  AlertTriangle,
-} from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { Mail, Phone, Building2, Calendar, MapPin, Edit, Key, Save, Loader2 } from 'lucide-react';
 import { toast } from 'sonner';
 import { Header } from '@/components/layout/header';
 import { Button } from '@/components/ui/button';
@@ -27,494 +11,327 @@ import { Label } from '@/components/ui/label';
 import { Badge } from '@/components/ui/badge';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-  DialogTrigger,
-} from '@/components/ui/dialog';
+import { authApi, leavesApi } from '@/lib/api';
 import { useAuthStore } from '@/store/auth.store';
 import { formatDate } from '@/lib/utils';
 
+const PASSWORD_RULE = /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[^A-Za-z0-9]).{8,}$/;
+
+type Form = {
+  firstName: string;
+  lastName: string;
+  phone: string;
+  address: { line1: string; line2: string; city: string; state: string; country: string; postalCode: string };
+  emergencyContact: { name: string; phone: string; relation: string };
+};
+
+const emptyForm: Form = {
+  firstName: '',
+  lastName: '',
+  phone: '',
+  address: { line1: '', line2: '', city: '', state: '', country: 'India', postalCode: '' },
+  emergencyContact: { name: '', phone: '', relation: '' },
+};
+
+function Field({ label, children }: { label: string; children: React.ReactNode }) {
+  return (
+    <div className="space-y-2">
+      <Label>{label}</Label>
+      {children}
+    </div>
+  );
+}
+
 export default function ProfilePage() {
   const queryClient = useQueryClient();
-  const { user, updateProfile } = useAuthStore();
+  const { user, setUser } = useAuthStore();
   const [isEditing, setIsEditing] = useState(false);
-  const [isSaving, setIsSaving] = useState(false);
-  const [isPasswordDialogOpen, setIsPasswordDialogOpen] = useState(false);
+  const [form, setForm] = useState<Form>(emptyForm);
+  const [passwords, setPasswords] = useState({ currentPassword: '', newPassword: '', confirmPassword: '' });
 
-  // Profile form state
-  const [profileData, setProfileData] = useState({
-    firstName: user?.firstName || 'John',
-    lastName: user?.lastName || 'Smith',
-    email: user?.email || 'john.smith@company.com',
-    phone: '+1 (555) 123-4567',
-    dateOfBirth: '1990-05-15',
-    address: '123 Main Street, Apt 4B',
-    city: 'San Francisco',
-    state: 'California',
-    country: 'United States',
-    emergencyContact: 'Jane Smith',
-    emergencyPhone: '+1 (555) 987-6543',
+  const { data: meData, isLoading } = useQuery({ queryKey: ['me'], queryFn: () => authApi.getProfile() });
+  const me = meData?.data;
+  const employee = me?.employee;
+
+  const { data: balanceData } = useQuery({
+    queryKey: ['leave-balances-mine'],
+    queryFn: () => leavesApi.getBalances(),
+    enabled: !!employee,
+  });
+  const balances: any[] = Array.isArray(balanceData?.data) ? balanceData!.data : [];
+  const leaveLeft = balances.reduce(
+    (sum, b) => sum + Number(b.allocated || 0) + Number(b.carryForward || 0) - Number(b.used || 0) - Number(b.pending || 0),
+    0,
+  );
+
+  const resetForm = () => {
+    if (!me) return;
+    setForm({
+      firstName: me.firstName || '',
+      lastName: me.lastName || '',
+      phone: me.phone || employee?.mobilePhone || '',
+      address: { ...emptyForm.address, ...(employee?.currentAddress || {}) },
+      emergencyContact: { ...emptyForm.emergencyContact, ...(employee?.emergencyContact || {}) },
+    });
+  };
+  useEffect(resetForm, [meData]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const saveProfile = useMutation({
+    mutationFn: () =>
+      authApi.updateProfile({
+        firstName: form.firstName.trim(),
+        lastName: form.lastName.trim(),
+        phone: form.phone.trim(),
+        ...(employee ? { address: form.address, emergencyContact: form.emergencyContact } : {}),
+      }),
+    onSuccess: () => {
+      toast.success('Your details are saved');
+      setIsEditing(false);
+      if (user) setUser({ ...user, firstName: form.firstName.trim(), lastName: form.lastName.trim() });
+      queryClient.invalidateQueries({ queryKey: ['me'] });
+    },
+    onError: (err: any) => toast.error(err?.response?.data?.message || 'Your details could not be saved'),
   });
 
-  // Password form state
-  const [passwordData, setPasswordData] = useState({
-    currentPassword: '',
-    newPassword: '',
-    confirmPassword: '',
+  const changePassword = useMutation({
+    mutationFn: () => authApi.changePassword(passwords.currentPassword, passwords.newPassword),
+    onSuccess: () => {
+      toast.success('Password changed');
+      setPasswords({ currentPassword: '', newPassword: '', confirmPassword: '' });
+    },
+    onError: (err: any) =>
+      toast.error(err?.response?.status === 401 || err?.response?.status === 400 ? 'Your current password is not right' : err?.response?.data?.message || 'The password could not be changed'),
   });
 
-  const handleSaveProfile = async () => {
-    setIsSaving(true);
-    // Simulate API call
-    await new Promise((resolve) => setTimeout(resolve, 1000));
-    setIsSaving(false);
-    setIsEditing(false);
-    toast.success('Profile updated successfully');
+  const submitPassword = () => {
+    if (passwords.newPassword !== passwords.confirmPassword) return toast.error('The new passwords do not match');
+    if (!PASSWORD_RULE.test(passwords.newPassword)) {
+      return toast.error('Use at least 8 characters with upper and lower case letters, a number and a symbol');
+    }
+    changePassword.mutate();
   };
 
-  const handleChangePassword = async () => {
-    if (passwordData.newPassword !== passwordData.confirmPassword) {
-      toast.error('Passwords do not match');
-      return;
-    }
-    if (passwordData.newPassword.length < 8) {
-      toast.error('Password must be at least 8 characters');
-      return;
-    }
-    // Simulate API call
-    await new Promise((resolve) => setTimeout(resolve, 1000));
-    setIsPasswordDialogOpen(false);
-    setPasswordData({ currentPassword: '', newPassword: '', confirmPassword: '' });
-    toast.success('Password changed successfully');
-  };
+  const setAddr = (k: keyof Form['address'], v: string) => setForm((f) => ({ ...f, address: { ...f.address, [k]: v } }));
+  const setContact = (k: keyof Form['emergencyContact'], v: string) =>
+    setForm((f) => ({ ...f, emergencyContact: { ...f.emergencyContact, [k]: v } }));
+
+  if (isLoading || !me) {
+    return (
+      <div className="flex justify-center py-24">
+        <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
+      </div>
+    );
+  }
+
+  const initials = `${(me.firstName || '?')[0]}${(me.lastName || '')[0] || ''}`.toUpperCase();
+  const place = [employee?.currentAddress?.city, employee?.currentAddress?.state].filter(Boolean).join(', ');
 
   return (
     <div className="flex flex-col">
-      <Header
-        title="My Profile"
-        subtitle="View and manage your personal information"
-      />
+      <Header title="My profile" subtitle="Your details and password" />
 
-      <div className="flex-1 p-6">
+      <div className="flex-1 p-4 md:p-6">
         <div className="grid gap-6 lg:grid-cols-3">
-          {/* Profile Card */}
           <div className="lg:col-span-1">
             <Card>
               <CardContent className="pt-6">
                 <div className="text-center">
-                  <div className="relative inline-block">
-                    <div className="w-32 h-32 bg-gradient-to-br from-primary to-primary/60 rounded-full flex items-center justify-center mx-auto mb-4 text-white text-4xl font-bold">
-                      {profileData.firstName[0]}
-                      {profileData.lastName[0]}
-                    </div>
-                    <button className="absolute bottom-4 right-0 p-2 bg-background border rounded-full hover:bg-muted">
-                      <Camera className="h-4 w-4" />
-                    </button>
+                  <div className="w-24 h-24 md:w-32 md:h-32 bg-gradient-to-br from-primary to-primary/60 rounded-full flex items-center justify-center mx-auto mb-4 text-white text-3xl md:text-4xl font-bold">
+                    {initials}
                   </div>
                   <h2 className="text-xl font-semibold">
-                    {profileData.firstName} {profileData.lastName}
+                    {me.firstName} {me.lastName}
                   </h2>
-                  <p className="text-muted-foreground">Senior Software Engineer</p>
-                  <Badge variant="success" className="mt-2">
-                    Active
-                  </Badge>
+                  <p className="text-muted-foreground">{employee?.designation?.title || me.role?.name}</p>
+                  {employee?.status && (
+                    <Badge variant={employee.status === 'ACTIVE' ? 'success' : 'secondary'} className="mt-2">
+                      {employee.status.charAt(0) + employee.status.slice(1).toLowerCase().replace(/_/g, ' ')}
+                    </Badge>
+                  )}
                 </div>
 
-                <div className="mt-6 space-y-4">
-                  <div className="flex items-center gap-3 text-sm">
-                    <Mail className="h-4 w-4 text-muted-foreground" />
-                    <span>{profileData.email}</span>
+                <div className="mt-6 space-y-4 text-sm">
+                  <div className="flex items-center gap-3 break-all">
+                    <Mail className="h-4 w-4 shrink-0 text-muted-foreground" />
+                    <span>{me.email}</span>
                   </div>
-                  <div className="flex items-center gap-3 text-sm">
-                    <Phone className="h-4 w-4 text-muted-foreground" />
-                    <span>{profileData.phone}</span>
-                  </div>
-                  <div className="flex items-center gap-3 text-sm">
-                    <Building2 className="h-4 w-4 text-muted-foreground" />
-                    <span>Engineering Department</span>
-                  </div>
-                  <div className="flex items-center gap-3 text-sm">
-                    <Calendar className="h-4 w-4 text-muted-foreground" />
-                    <span>Joined Jan 15, 2022</span>
-                  </div>
-                  <div className="flex items-center gap-3 text-sm">
-                    <MapPin className="h-4 w-4 text-muted-foreground" />
-                    <span>{profileData.city}, {profileData.state}</span>
-                  </div>
+                  {(me.phone || employee?.mobilePhone) && (
+                    <div className="flex items-center gap-3">
+                      <Phone className="h-4 w-4 text-muted-foreground" />
+                      <span>{me.phone || employee?.mobilePhone}</span>
+                    </div>
+                  )}
+                  {employee?.department?.name && (
+                    <div className="flex items-center gap-3">
+                      <Building2 className="h-4 w-4 text-muted-foreground" />
+                      <span>{employee.department.name}</span>
+                    </div>
+                  )}
+                  {employee?.hireDate && (
+                    <div className="flex items-center gap-3">
+                      <Calendar className="h-4 w-4 text-muted-foreground" />
+                      <span>Joined {formatDate(employee.hireDate)}</span>
+                    </div>
+                  )}
+                  {place && (
+                    <div className="flex items-center gap-3">
+                      <MapPin className="h-4 w-4 text-muted-foreground" />
+                      <span>{place}</span>
+                    </div>
+                  )}
                 </div>
 
-                <div className="mt-6 pt-6 border-t">
-                  <h4 className="text-sm font-medium mb-3">Quick Stats</h4>
-                  <div className="grid grid-cols-2 gap-4">
+                {employee && (
+                  <div className="mt-6 pt-6 border-t">
                     <div className="text-center p-3 bg-muted/50 rounded-lg">
-                      <p className="text-2xl font-bold">12</p>
-                      <p className="text-xs text-muted-foreground">Leave Days</p>
-                    </div>
-                    <div className="text-center p-3 bg-muted/50 rounded-lg">
-                      <p className="text-2xl font-bold">98%</p>
-                      <p className="text-xs text-muted-foreground">Attendance</p>
+                      <p className="text-2xl font-bold">{Math.max(0, Math.round(leaveLeft * 10) / 10)}</p>
+                      <p className="text-xs text-muted-foreground">Leave days left this year</p>
                     </div>
                   </div>
-                </div>
+                )}
               </CardContent>
             </Card>
           </div>
 
-          {/* Profile Details */}
           <div className="lg:col-span-2">
             <Tabs defaultValue="personal">
               <TabsList>
-                <TabsTrigger value="personal">Personal Info</TabsTrigger>
-                <TabsTrigger value="security">Security</TabsTrigger>
-                <TabsTrigger value="notifications">Notifications</TabsTrigger>
+                <TabsTrigger value="personal">My details</TabsTrigger>
+                <TabsTrigger value="security">Password</TabsTrigger>
               </TabsList>
 
               <TabsContent value="personal" className="mt-6 space-y-6">
                 <Card>
                   <CardHeader>
-                    <div className="flex items-center justify-between">
+                    <div className="flex items-center justify-between gap-4">
                       <div>
-                        <CardTitle>Personal Information</CardTitle>
-                        <CardDescription>
-                          Your personal details and contact information
-                        </CardDescription>
+                        <CardTitle>Personal information</CardTitle>
+                        <CardDescription>Your email, job and pay details are kept by HR</CardDescription>
                       </div>
-                      {!isEditing ? (
+                      {isEditing ? (
+                        <div className="flex gap-2">
+                          <Button
+                            variant="outline"
+                            onClick={() => {
+                              resetForm();
+                              setIsEditing(false);
+                            }}
+                          >
+                            Cancel
+                          </Button>
+                          <Button onClick={() => saveProfile.mutate()} disabled={saveProfile.isPending || !form.firstName.trim() || !form.lastName.trim()}>
+                            {saveProfile.isPending ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : <Save className="h-4 w-4 mr-2" />}
+                            Save
+                          </Button>
+                        </div>
+                      ) : (
                         <Button variant="outline" onClick={() => setIsEditing(true)}>
                           <Edit className="h-4 w-4 mr-2" />
                           Edit
                         </Button>
-                      ) : (
-                        <div className="flex gap-2">
-                          <Button variant="outline" onClick={() => setIsEditing(false)}>
-                            Cancel
-                          </Button>
-                          <Button onClick={handleSaveProfile} disabled={isSaving}>
-                            {isSaving ? (
-                              <>
-                                <RefreshCw className="h-4 w-4 mr-2 animate-spin" />
-                                Saving...
-                              </>
-                            ) : (
-                              <>
-                                <Save className="h-4 w-4 mr-2" />
-                                Save
-                              </>
-                            )}
-                          </Button>
-                        </div>
                       )}
                     </div>
                   </CardHeader>
-                  <CardContent className="space-y-4">
-                    <div className="grid grid-cols-2 gap-4">
-                      <div className="grid gap-2">
-                        <Label>First Name</Label>
-                        <Input
-                          value={profileData.firstName}
-                          onChange={(e) =>
-                            setProfileData({ ...profileData, firstName: e.target.value })
-                          }
-                          disabled={!isEditing}
-                        />
-                      </div>
-                      <div className="grid gap-2">
-                        <Label>Last Name</Label>
-                        <Input
-                          value={profileData.lastName}
-                          onChange={(e) =>
-                            setProfileData({ ...profileData, lastName: e.target.value })
-                          }
-                          disabled={!isEditing}
-                        />
-                      </div>
-                    </div>
-                    <div className="grid grid-cols-2 gap-4">
-                      <div className="grid gap-2">
-                        <Label>Email</Label>
-                        <Input
-                          type="email"
-                          value={profileData.email}
-                          disabled
-                        />
-                        <p className="text-xs text-muted-foreground">
-                          Contact admin to change email
-                        </p>
-                      </div>
-                      <div className="grid gap-2">
-                        <Label>Phone</Label>
-                        <Input
-                          value={profileData.phone}
-                          onChange={(e) =>
-                            setProfileData({ ...profileData, phone: e.target.value })
-                          }
-                          disabled={!isEditing}
-                        />
-                      </div>
-                    </div>
-                    <div className="grid gap-2">
-                      <Label>Date of Birth</Label>
-                      <Input
-                        type="date"
-                        value={profileData.dateOfBirth}
-                        onChange={(e) =>
-                          setProfileData({ ...profileData, dateOfBirth: e.target.value })
-                        }
-                        disabled={!isEditing}
-                      />
-                    </div>
-                    <div className="grid gap-2">
-                      <Label>Address</Label>
-                      <Input
-                        value={profileData.address}
-                        onChange={(e) =>
-                          setProfileData({ ...profileData, address: e.target.value })
-                        }
-                        disabled={!isEditing}
-                      />
-                    </div>
-                    <div className="grid grid-cols-3 gap-4">
-                      <div className="grid gap-2">
-                        <Label>City</Label>
-                        <Input
-                          value={profileData.city}
-                          onChange={(e) =>
-                            setProfileData({ ...profileData, city: e.target.value })
-                          }
-                          disabled={!isEditing}
-                        />
-                      </div>
-                      <div className="grid gap-2">
-                        <Label>State</Label>
-                        <Input
-                          value={profileData.state}
-                          onChange={(e) =>
-                            setProfileData({ ...profileData, state: e.target.value })
-                          }
-                          disabled={!isEditing}
-                        />
-                      </div>
-                      <div className="grid gap-2">
-                        <Label>Country</Label>
-                        <Input
-                          value={profileData.country}
-                          onChange={(e) =>
-                            setProfileData({ ...profileData, country: e.target.value })
-                          }
-                          disabled={!isEditing}
-                        />
-                      </div>
-                    </div>
+                  <CardContent>
+                    <fieldset disabled={!isEditing} className="grid gap-4 md:grid-cols-2">
+                      <Field label="First name">
+                        <Input value={form.firstName} onChange={(e) => setForm({ ...form, firstName: e.target.value })} />
+                      </Field>
+                      <Field label="Last name">
+                        <Input value={form.lastName} onChange={(e) => setForm({ ...form, lastName: e.target.value })} />
+                      </Field>
+                      <Field label="Email">
+                        <Input value={me.email} disabled />
+                      </Field>
+                      <Field label="Mobile">
+                        <Input value={form.phone} inputMode="tel" onChange={(e) => setForm({ ...form, phone: e.target.value })} />
+                      </Field>
+                      {employee?.dateOfBirth && (
+                        <Field label="Date of birth">
+                          <Input value={formatDate(employee.dateOfBirth)} disabled />
+                        </Field>
+                      )}
+                    </fieldset>
                   </CardContent>
                 </Card>
 
-                <Card>
-                  <CardHeader>
-                    <CardTitle>Emergency Contact</CardTitle>
-                    <CardDescription>
-                      Contact person in case of emergency
-                    </CardDescription>
-                  </CardHeader>
-                  <CardContent className="space-y-4">
-                    <div className="grid grid-cols-2 gap-4">
-                      <div className="grid gap-2">
-                        <Label>Contact Name</Label>
-                        <Input
-                          value={profileData.emergencyContact}
-                          onChange={(e) =>
-                            setProfileData({ ...profileData, emergencyContact: e.target.value })
-                          }
-                          disabled={!isEditing}
-                        />
-                      </div>
-                      <div className="grid gap-2">
-                        <Label>Contact Phone</Label>
-                        <Input
-                          value={profileData.emergencyPhone}
-                          onChange={(e) =>
-                            setProfileData({ ...profileData, emergencyPhone: e.target.value })
-                          }
-                          disabled={!isEditing}
-                        />
-                      </div>
-                    </div>
-                  </CardContent>
-                </Card>
+                {employee && (
+                  <>
+                    <Card>
+                      <CardHeader>
+                        <CardTitle>Current address</CardTitle>
+                      </CardHeader>
+                      <CardContent>
+                        <fieldset disabled={!isEditing} className="grid gap-4 md:grid-cols-2">
+                          <Field label="Address line 1">
+                            <Input value={form.address.line1} onChange={(e) => setAddr('line1', e.target.value)} />
+                          </Field>
+                          <Field label="Address line 2">
+                            <Input value={form.address.line2} onChange={(e) => setAddr('line2', e.target.value)} />
+                          </Field>
+                          <Field label="City">
+                            <Input value={form.address.city} onChange={(e) => setAddr('city', e.target.value)} />
+                          </Field>
+                          <Field label="State">
+                            <Input value={form.address.state} onChange={(e) => setAddr('state', e.target.value)} />
+                          </Field>
+                          <Field label="PIN code">
+                            <Input value={form.address.postalCode} maxLength={6} inputMode="numeric" onChange={(e) => setAddr('postalCode', e.target.value)} />
+                          </Field>
+                          <Field label="Country">
+                            <Input value={form.address.country} onChange={(e) => setAddr('country', e.target.value)} />
+                          </Field>
+                        </fieldset>
+                      </CardContent>
+                    </Card>
+
+                    <Card>
+                      <CardHeader>
+                        <CardTitle>Emergency contact</CardTitle>
+                      </CardHeader>
+                      <CardContent>
+                        <fieldset disabled={!isEditing} className="grid gap-4 md:grid-cols-3">
+                          <Field label="Name">
+                            <Input value={form.emergencyContact.name} onChange={(e) => setContact('name', e.target.value)} />
+                          </Field>
+                          <Field label="Relation">
+                            <Input value={form.emergencyContact.relation} onChange={(e) => setContact('relation', e.target.value)} />
+                          </Field>
+                          <Field label="Phone">
+                            <Input value={form.emergencyContact.phone} inputMode="tel" onChange={(e) => setContact('phone', e.target.value)} />
+                          </Field>
+                        </fieldset>
+                      </CardContent>
+                    </Card>
+                  </>
+                )}
               </TabsContent>
 
-              <TabsContent value="security" className="mt-6 space-y-6">
+              <TabsContent value="security" className="mt-6">
                 <Card>
                   <CardHeader>
                     <CardTitle className="flex items-center gap-2">
-                      <Shield className="h-5 w-5" />
-                      Account Security
+                      <Key className="h-4 w-4" /> Change password
                     </CardTitle>
-                    <CardDescription>
-                      Manage your password and security settings
-                    </CardDescription>
+                    <CardDescription>At least 8 characters, with upper and lower case letters, a number and a symbol</CardDescription>
                   </CardHeader>
-                  <CardContent className="space-y-4">
-                    <div className="flex items-center justify-between p-4 bg-muted/50 rounded-lg">
-                      <div className="flex items-center gap-3">
-                        <Key className="h-5 w-5 text-muted-foreground" />
-                        <div>
-                          <p className="font-medium">Password</p>
-                          <p className="text-sm text-muted-foreground">
-                            Last changed 30 days ago
-                          </p>
-                        </div>
-                      </div>
-                      <Dialog open={isPasswordDialogOpen} onOpenChange={setIsPasswordDialogOpen}>
-                        <DialogTrigger asChild>
-                          <Button variant="outline">Change Password</Button>
-                        </DialogTrigger>
-                        <DialogContent>
-                          <DialogHeader>
-                            <DialogTitle>Change Password</DialogTitle>
-                            <DialogDescription>
-                              Enter your current password and a new password
-                            </DialogDescription>
-                          </DialogHeader>
-                          <div className="grid gap-4 py-4">
-                            <div className="grid gap-2">
-                              <Label>Current Password</Label>
-                              <Input
-                                type="password"
-                                value={passwordData.currentPassword}
-                                onChange={(e) =>
-                                  setPasswordData({ ...passwordData, currentPassword: e.target.value })
-                                }
-                              />
-                            </div>
-                            <div className="grid gap-2">
-                              <Label>New Password</Label>
-                              <Input
-                                type="password"
-                                value={passwordData.newPassword}
-                                onChange={(e) =>
-                                  setPasswordData({ ...passwordData, newPassword: e.target.value })
-                                }
-                              />
-                            </div>
-                            <div className="grid gap-2">
-                              <Label>Confirm New Password</Label>
-                              <Input
-                                type="password"
-                                value={passwordData.confirmPassword}
-                                onChange={(e) =>
-                                  setPasswordData({ ...passwordData, confirmPassword: e.target.value })
-                                }
-                              />
-                            </div>
-                          </div>
-                          <DialogFooter>
-                            <Button variant="outline" onClick={() => setIsPasswordDialogOpen(false)}>
-                              Cancel
-                            </Button>
-                            <Button onClick={handleChangePassword}>Change Password</Button>
-                          </DialogFooter>
-                        </DialogContent>
-                      </Dialog>
-                    </div>
-
-                    <div className="flex items-center justify-between p-4 bg-muted/50 rounded-lg">
-                      <div className="flex items-center gap-3">
-                        <Shield className="h-5 w-5 text-muted-foreground" />
-                        <div>
-                          <p className="font-medium">Two-Factor Authentication</p>
-                          <p className="text-sm text-muted-foreground">
-                            Add an extra layer of security
-                          </p>
-                        </div>
-                      </div>
-                      <Badge variant="secondary">Not Enabled</Badge>
-                    </div>
-
-                    <div className="p-4 border rounded-lg">
-                      <h4 className="font-medium mb-3">Recent Sessions</h4>
-                      <div className="space-y-3">
-                        {[
-                          { device: 'Chrome on macOS', location: 'San Francisco, CA', time: '2 hours ago', current: true },
-                          { device: 'Safari on iPhone', location: 'San Francisco, CA', time: 'Yesterday', current: false },
-                          { device: 'Firefox on Windows', location: 'New York, NY', time: '3 days ago', current: false },
-                        ].map((session, index) => (
-                          <div
-                            key={index}
-                            className="flex items-center justify-between p-3 bg-muted/30 rounded"
-                          >
-                            <div>
-                              <p className="text-sm font-medium flex items-center gap-2">
-                                {session.device}
-                                {session.current && (
-                                  <Badge variant="success" className="text-xs">Current</Badge>
-                                )}
-                              </p>
-                              <p className="text-xs text-muted-foreground">
-                                {session.location} • {session.time}
-                              </p>
-                            </div>
-                            {!session.current && (
-                              <Button variant="ghost" size="sm" className="text-red-600">
-                                Revoke
-                              </Button>
-                            )}
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  </CardContent>
-                </Card>
-              </TabsContent>
-
-              <TabsContent value="notifications" className="mt-6">
-                <Card>
-                  <CardHeader>
-                    <CardTitle className="flex items-center gap-2">
-                      <Bell className="h-5 w-5" />
-                      Notification Preferences
-                    </CardTitle>
-                    <CardDescription>
-                      Choose how you want to be notified
-                    </CardDescription>
-                  </CardHeader>
-                  <CardContent className="space-y-4">
-                    {[
-                      { title: 'Email Notifications', description: 'Receive updates via email', enabled: true },
-                      { title: 'Leave Approvals', description: 'When your leave request is approved/rejected', enabled: true },
-                      { title: 'Payroll Updates', description: 'When payslip is available', enabled: true },
-                      { title: 'Announcements', description: 'Company-wide announcements', enabled: true },
-                      { title: 'Task Reminders', description: 'Reminders for pending tasks', enabled: false },
-                      { title: 'Birthday Notifications', description: 'Team member birthdays', enabled: false },
-                    ].map((notification, index) => (
-                      <div
-                        key={index}
-                        className="flex items-center justify-between p-4 bg-muted/50 rounded-lg"
-                      >
-                        <div>
-                          <p className="font-medium">{notification.title}</p>
-                          <p className="text-sm text-muted-foreground">
-                            {notification.description}
-                          </p>
-                        </div>
-                        <Button
-                          variant={notification.enabled ? 'default' : 'outline'}
-                          size="sm"
-                        >
-                          {notification.enabled ? (
-                            <>
-                              <Check className="h-4 w-4 mr-2" /> Enabled
-                            </>
-                          ) : (
-                            'Disabled'
-                          )}
-                        </Button>
-                      </div>
-                    ))}
+                  <CardContent className="space-y-4 max-w-md">
+                    <Field label="Current password">
+                      <Input type="password" autoComplete="current-password" value={passwords.currentPassword} onChange={(e) => setPasswords({ ...passwords, currentPassword: e.target.value })} />
+                    </Field>
+                    <Field label="New password">
+                      <Input type="password" autoComplete="new-password" value={passwords.newPassword} onChange={(e) => setPasswords({ ...passwords, newPassword: e.target.value })} />
+                    </Field>
+                    <Field label="Confirm new password">
+                      <Input type="password" autoComplete="new-password" value={passwords.confirmPassword} onChange={(e) => setPasswords({ ...passwords, confirmPassword: e.target.value })} />
+                    </Field>
+                    <Button
+                      onClick={submitPassword}
+                      disabled={changePassword.isPending || !passwords.currentPassword || !passwords.newPassword}
+                    >
+                      {changePassword.isPending && <Loader2 className="h-4 w-4 mr-2 animate-spin" />}
+                      Change password
+                    </Button>
                   </CardContent>
                 </Card>
               </TabsContent>
