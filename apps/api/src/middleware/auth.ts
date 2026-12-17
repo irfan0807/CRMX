@@ -3,6 +3,7 @@ import jwt from 'jsonwebtoken';
 import { config } from '../config';
 import { db } from '../config/database';
 import { UnauthorizedError, ForbiddenError } from './errorHandler';
+import { tenantAccess } from '../services/tenant-access';
 
 export interface AuthRequest extends Request {
   user?: {
@@ -44,7 +45,11 @@ export const authenticate = async (
 
     const role = user.roleId as any;
     const rawTenant: any = user.tenantId;
-      const tenantId = rawTenant?._id ? String(rawTenant._id) : rawTenant?.toString();
+    const tenantId = rawTenant?._id ? String(rawTenant._id) : rawTenant?.toString();
+
+    // A company the platform owner has switched off loses access at once, open sessions included.
+    const access = await tenantAccess(tenantId || '');
+    if (!access.allowed) throw new ForbiddenError(access.reason || 'Company access is switched off');
 
     req.user = {
       id: user._id.toString(),
@@ -62,7 +67,7 @@ export const authenticate = async (
 
     next();
   } catch (error) {
-    if (error instanceof UnauthorizedError) {
+    if (error instanceof UnauthorizedError || error instanceof ForbiddenError) {
       next(error);
     } else if (error instanceof jwt.JsonWebTokenError) {
       next(new UnauthorizedError('Invalid token'));
@@ -186,7 +191,9 @@ export const optionalAuth = async (
 
     const user = await db.User.findById(decoded.sub).populate('roleId');
 
-    if (user && user.status === 'ACTIVE' && !user.deletedAt) {
+    const owner: any = user?.tenantId;
+    const ownerId = owner?._id ? String(owner._id) : owner?.toString();
+    if (user && user.status === 'ACTIVE' && !user.deletedAt && ownerId && (await tenantAccess(ownerId)).allowed) {
       const role = user.roleId as any;
       const rawTenant: any = user.tenantId;
       const tenantId = rawTenant?._id ? String(rawTenant._id) : rawTenant?.toString();

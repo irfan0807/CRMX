@@ -4,10 +4,13 @@ import { logger } from '../utils/logger';
 export class AppError extends Error {
   statusCode: number;
   isOperational: boolean;
+  /** Extra fields sent back with the error, such as the companies to choose from at sign-in. */
+  details?: Record<string, unknown>;
 
-  constructor(message: string, statusCode: number) {
+  constructor(message: string, statusCode: number, details?: Record<string, unknown>) {
     super(message);
     this.statusCode = statusCode;
+    this.details = details;
     this.isOperational = true;
 
     Error.captureStackTrace(this, this.constructor);
@@ -68,6 +71,7 @@ export const errorHandler = (
       error: err.message,
       statusCode: err.statusCode,
       ...(err instanceof ValidationError && { errors: err.errors }),
+      ...(err.details || {}),
     });
   }
 

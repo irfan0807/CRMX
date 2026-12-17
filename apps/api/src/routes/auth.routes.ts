@@ -8,9 +8,17 @@ import { db } from '../config/database';
 import { config } from '../config';
 import { validate } from '../middleware/validate';
 import { authenticate, AuthRequest } from '../middleware/auth';
-import { BadRequestError, UnauthorizedError } from '../middleware/errorHandler';
+import { AppError, BadRequestError, UnauthorizedError } from '../middleware/errorHandler';
+import { tenantAccess, assertTenantAccess } from '../services/tenant-access';
 
 const router: ReturnType<typeof Router> = Router();
+
+let dummy: Promise<string> | null = null;
+/** A real hash to check against when no account matches, so timing doesn't reveal which emails exist. */
+function dummyHash(): Promise<string> {
+  if (!dummy) dummy = hashPassword(`no-such-account-${randomUUID()}`, config.security.bcryptRounds);
+  return dummy;
+}
 
 /**
  * @swagger
@@ -50,23 +58,38 @@ router.post(
 
     const query: Record<string, any> = { email, deletedAt: null };
     if (tenantId) {
+      if (!/^[a-f0-9]{24}$/i.test(String(tenantId))) throw new UnauthorizedError('Invalid credentials');
       query.tenantId = tenantId;
     }
 
-    const user = await db.User.findOne(query).populate('roleId').populate('tenantId');
-
-    if (!user) {
+    // One person can belong to more than one company (a payroll consultant, a group CFO), each with
+    // its own password. Check the password against every account with this email, not just the first.
+    const candidates = await db.User.find(query).populate('roleId').populate('tenantId');
+    const matches: any[] = [];
+    for (const candidate of candidates) {
+      if (await verifyPassword(password, candidate.passwordHash)) matches.push(candidate);
+    }
+    if (candidates.length === 0) {
+      // same work as a real check, so a missing email doesn't answer faster than a wrong password
+      await verifyPassword(password, await dummyHash());
+    }
+    if (matches.length === 0) {
       throw new UnauthorizedError('Invalid credentials');
     }
+    if (matches.length > 1) {
+      // The same password works in several companies: let the person pick one.
+      throw new AppError('Choose which company to sign in to', 409, {
+        code: 'CHOOSE_COMPANY',
+        companies: matches.map((m) => ({ tenantId: String((m.tenantId as any)._id), name: (m.tenantId as any).name })),
+      });
+    }
+    const user = matches[0];
 
     if (user.status !== 'ACTIVE') {
       throw new UnauthorizedError('Account is not active');
     }
 
-    const isPasswordValid = await verifyPassword(password, user.passwordHash);
-    if (!isPasswordValid) {
-      throw new UnauthorizedError('Invalid credentials');
-    }
+    await assertTenantAccess(String((user.tenantId as any)._id));
 
     const role = user.roleId as any;
     const tenant = user.tenantId as any;
@@ -172,9 +195,12 @@ router.post(
     // The sign-up form doesn't know the tenant id, so fall back to the
     // organization whose domain matches the email address.
     const emailDomain = String(email).split('@')[1]?.toLowerCase();
-    const tenant = req.body.tenantId
-      ? await db.Tenant.findById(req.body.tenantId)
-      : await db.Tenant.findOne({ domain: emailDomain, isActive: true });
+    // Self sign-up only reaches the company that owns the email's domain. Knowing a company's id
+    // is not enough: anyone else needs an invitation from that company's admin.
+    const tenant = emailDomain ? await db.Tenant.findOne({ domain: emailDomain, isActive: true, deletedAt: null }) : null;
+    if (tenant && req.body.tenantId && String(req.body.tenantId) !== String(tenant._id)) {
+      throw new BadRequestError('This email address belongs to a different organization.');
+    }
 
     if (!tenant) {
       throw new BadRequestError(
@@ -259,6 +285,12 @@ router.post(
       }
 
       const user = session.userId as any;
+      if (!user || user.status !== 'ACTIVE' || user.deletedAt) {
+        throw new UnauthorizedError('Invalid refresh token');
+      }
+      if (!(await tenantAccess(String(user.tenantId))).allowed) {
+        throw new UnauthorizedError('Invalid refresh token');
+      }
       const role = user.roleId as any;
 
       const payload = {

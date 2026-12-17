@@ -6,6 +6,7 @@ import { paginate } from '../config/database';
 import { validate } from '../middleware/validate';
 import { authenticate, requirePermissions, AuthRequest, hasFullAccess, hasPermission } from '../middleware/auth';
 import { NotFoundError, BadRequestError } from '../middleware/errorHandler';
+import { assertSeats, EMPLOYED_STATUSES } from '../services/tenant-access';
 
 const router: ReturnType<typeof Router> = Router();
 
@@ -218,6 +219,8 @@ router.post(
       throw new BadRequestError('Invalid department');
     }
 
+    await assertSeats(String(req.user!.tenantId));
+
     const employee = await Employee.create({
       tenantId: req.user!.tenantId,
       employeeNumber,
@@ -310,6 +313,10 @@ router.put(
       if (updateData[field] && !(await (Model as any).exists({ _id: updateData[field], tenantId: req.user!.tenantId }))) {
         throw new BadRequestError(`${field} not found`);
       }
+    }
+    // Bringing someone back from a leaver status takes a seat on the plan again.
+    if (updateData.status && (EMPLOYED_STATUSES as readonly string[]).includes(updateData.status) && !(EMPLOYED_STATUSES as readonly string[]).includes(employee.status)) {
+      await assertSeats(String(req.user!.tenantId));
     }
     // Someone leaving: record the last day if only one of the two dates was given.
     if (SEPARATED.includes(updateData.status)) {

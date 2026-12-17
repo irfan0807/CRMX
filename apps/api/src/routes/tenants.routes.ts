@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { body } from 'express-validator';
-import { Tenant, Role, User, Employee, Department } from '@super-crm/database';
+import { Tenant, Role, User, Employee, Department, AuditLog } from '@super-crm/database';
+import { forgetTenantAccess, seatsInUse } from '../services/tenant-access';
 import { paginate } from '../config/database';
 import { validate } from '../middleware/validate';
 import { hashPassword, verifyPassword } from '../services/password';
@@ -15,6 +16,9 @@ router.use(authenticate);
 // Fields a tenant admin may change on their own tenant. Plan, subscription status,
 // seat limits and identifiers are managed outside this API and are never accepted here.
 const TENANT_UPDATABLE_FIELDS = ['name', 'logo', 'domain', 'settings', 'billingEmail', 'billingAddress'] as const;
+
+// What only the platform owner may change: the plan, its limits, and whether the company can use CRMX.
+const PLATFORM_FIELDS = ['subscriptionTier', 'subscriptionStatus', 'maxEmployees', 'maxAdmins', 'isActive'] as const;
 
 // Fields a client may change on a role. isSystem and tenantId are never accepted.
 const ROLE_UPDATABLE_FIELDS = ['name', 'description', 'permissions'] as const;
@@ -65,12 +69,15 @@ function assertNoPlatformPermissions(req: AuthRequest, permissions: unknown) {
 }
 
 async function tenantCounts(tenantId: string) {
-  const [users, employees, departments] = await Promise.all([
-    User.countDocuments({ tenantId }),
-    Employee.countDocuments({ tenantId }),
-    Department.countDocuments({ tenantId }),
+  const adminRole = await Role.findOne({ tenantId, name: 'Admin' }).select('_id').lean();
+  const [users, employees, everEmployed, departments, admins] = await Promise.all([
+    User.countDocuments({ tenantId, deletedAt: null }),
+    seatsInUse(tenantId), // people still employed: what the plan limit and billing count
+    Employee.countDocuments({ tenantId, deletedAt: null }),
+    Department.countDocuments({ tenantId, deletedAt: null }),
+    adminRole ? User.countDocuments({ tenantId, roleId: adminRole._id, deletedAt: null, status: 'ACTIVE' }) : 0,
   ]);
-  return { users, employees, departments };
+  return { users, employees, everEmployed, departments, admins };
 }
 
 /**
@@ -153,9 +160,14 @@ router.post(
     body('slug').notEmpty().trim().toLowerCase(),
     body('domain').optional().trim(),
     body('subscriptionTier').optional().isIn(['STARTER', 'PROFESSIONAL', 'ENTERPRISE', 'UNLIMITED']),
+    body('maxEmployees').optional().isInt({ min: 1 }),
+    body('maxAdmins').optional().isInt({ min: 1 }),
   ]),
   async (req: AuthRequest, res) => {
-    const { name, slug, domain, subscriptionTier, settings, maxEmployees, maxAdmins, billingEmail } = req.body;
+    const { name, slug, domain, subscriptionTier, settings, maxEmployees, maxAdmins, billingEmail, firstAdmin } = req.body;
+    if (firstAdmin && (!firstAdmin.email || !firstAdmin.firstName || !firstAdmin.lastName || String(firstAdmin.password || '').length < 8)) {
+      throw new BadRequestError('The first admin needs an email, first and last name, and a password of at least 8 characters');
+    }
 
     const existingSlug = await Tenant.findOne({ slug });
     if (existingSlug) {
@@ -183,9 +195,25 @@ router.post(
 
     // Create default roles. Permission names must be ones the permission check understands
     // (resource:read / write / approve / manage), or the role silently grants nothing.
-    await Role.insertMany(defaultRoles(tenant._id));
+    const roles = await Role.insertMany(defaultRoles(tenant._id));
 
-    res.status(201).json(tenant);
+    // The company's first administrator, so the customer can sign in and set up the rest themselves.
+    let admin: any = null;
+    if (firstAdmin) {
+      const adminRole = roles.find((r: any) => r.name === 'Admin')!;
+      admin = await User.create({
+        tenantId: tenant._id,
+        email: String(firstAdmin.email).trim().toLowerCase(),
+        passwordHash: await hashPassword(firstAdmin.password, config.security.bcryptRounds),
+        firstName: firstAdmin.firstName,
+        lastName: firstAdmin.lastName,
+        roleId: adminRole._id,
+        status: 'ACTIVE',
+      });
+    }
+    await AuditLog.create({ tenantId: tenant._id, userId: req.user!.id, action: 'CREATE', entityType: 'tenant', entityId: String(tenant._id), newValues: { name, slug, subscriptionTier: tenant.subscriptionTier, maxEmployees: tenant.maxEmployees, firstAdmin: admin?.email } });
+
+    res.status(201).json({ ...tenant.toObject(), ...(admin ? { firstAdmin: { id: admin._id, email: admin.email } } : {}) });
   },
 );
 
@@ -210,6 +238,11 @@ router.put(
     body('name').optional().trim(),
     body('logo').optional(),
     body('settings').optional(),
+    body('subscriptionTier').optional().isIn(['STARTER', 'PROFESSIONAL', 'ENTERPRISE', 'UNLIMITED']),
+    body('subscriptionStatus').optional().isIn(['ACTIVE', 'PAST_DUE', 'CANCELLED', 'SUSPENDED']),
+    body('maxEmployees').optional().isInt({ min: 1 }).toInt(),
+    body('maxAdmins').optional().isInt({ min: 1 }).toInt(),
+    body('isActive').optional().isBoolean().toBoolean(),
   ]),
   async (req: AuthRequest, res) => {
     const tenant = await Tenant.findOne({ _id: req.params.id, deletedAt: null });
@@ -220,12 +253,32 @@ router.put(
 
     const changes: Record<string, any> = pick(req.body, TENANT_UPDATABLE_FIELDS);
     if (!isPlatformAdmin(req)) delete changes.domain; // the sign-in domain is set by the platform owner
+    const platformChanges = pick(req.body, PLATFORM_FIELDS);
+    if (Object.keys(platformChanges).length) {
+      if (!isPlatformAdmin(req)) throw new ForbiddenError('Only the CRMX platform owner can change the plan or switch a company off');
+      if (String(tenant._id) === String(req.user!.tenantId) && (platformChanges.isActive === false || ['SUSPENDED', 'CANCELLED'].includes(platformChanges.subscriptionStatus))) {
+        throw new BadRequestError("You can't switch off the platform owner's own company");
+      }
+      if (platformChanges.maxEmployees !== undefined) {
+        const inUse = await seatsInUse(String(tenant._id));
+        if (platformChanges.maxEmployees < inUse && req.body.allowBelowCurrent !== true) {
+          throw new BadRequestError(`This company has ${inUse} employees, more than the new limit of ${platformChanges.maxEmployees}. Send allowBelowCurrent: true to set it anyway (no one is removed; new hires are blocked).`);
+        }
+      }
+      Object.assign(changes, platformChanges);
+    }
 
     const updated = await Tenant.findByIdAndUpdate(
       req.params.id,
       changes,
       { new: true, runValidators: true },
     );
+    forgetTenantAccess(String(tenant._id));
+    if (Object.keys(changes).length) {
+      const before: Record<string, any> = {};
+      for (const k of Object.keys(changes)) before[k] = (tenant as any)[k];
+      await AuditLog.create({ tenantId: tenant._id, userId: req.user!.id, action: 'UPDATE', entityType: 'tenant', entityId: String(tenant._id), oldValues: before, newValues: changes });
+    }
 
     res.json(updated);
   },
@@ -273,6 +326,35 @@ router.post(
     res.status(201).json({ id: user!._id, email: user!.email, tenantId: tenant._id, role: 'Admin', status: user!.status });
   },
 );
+
+// The company's administrators, for the platform owner.
+router.get('/:id/admins', requirePlatformAdmin, async (req: AuthRequest, res) => {
+  const tenant = await Tenant.findOne({ _id: req.params.id, deletedAt: null });
+  if (!tenant) throw new NotFoundError('Tenant not found');
+  const adminRole = await Role.findOne({ tenantId: tenant._id, name: 'Admin' });
+  const admins = adminRole
+    ? await User.find({ tenantId: tenant._id, roleId: adminRole._id, deletedAt: null })
+        .select('email firstName lastName status lastLoginAt createdAt').sort({ createdAt: 1 }).lean()
+    : [];
+  res.json({ data: admins, maxAdmins: tenant.maxAdmins });
+});
+
+// Takes admin access away: the account is switched off (its history stays).
+router.delete('/:id/admins/:userId', requirePlatformAdmin, async (req: AuthRequest, res) => {
+  const tenant = await Tenant.findOne({ _id: req.params.id, deletedAt: null });
+  if (!tenant) throw new NotFoundError('Tenant not found');
+  const adminRole = await Role.findOne({ tenantId: tenant._id, name: 'Admin' });
+  const user = await User.findOne({ _id: req.params.userId, tenantId: tenant._id, roleId: adminRole?._id, deletedAt: null });
+  if (!user) throw new NotFoundError('Admin not found in this company');
+  if (String(user._id) === String(req.user!.id)) throw new BadRequestError("You can't remove your own access");
+  const others = await User.countDocuments({ tenantId: tenant._id, roleId: adminRole!._id, deletedAt: null, status: 'ACTIVE', _id: { $ne: user._id } });
+  if (others === 0 && req.query.allowNoAdmin !== 'true') {
+    throw new BadRequestError('This is the company\'s last active admin. Add another admin first, or pass allowNoAdmin=true.');
+  }
+  await User.updateOne({ _id: user._id }, { status: 'INACTIVE' });
+  await AuditLog.create({ tenantId: tenant._id, userId: req.user!.id, action: 'UPDATE', entityType: 'user', entityId: String(user._id), newValues: { status: 'INACTIVE', reason: 'admin access removed by platform owner' } });
+  res.json({ id: user._id, email: user.email, status: 'INACTIVE' });
+});
 
 router.put(
   '/current/settings',
