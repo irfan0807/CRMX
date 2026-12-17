@@ -9,6 +9,8 @@ export SIM_MONGODB_URI="$MONGODB_URI"
 export JWT_SECRET=sim-only-jwt-secret-not-for-production
 export ENCRYPTION_KEY=sim-only-encryption-key-32chars!!
 export AI_SERVICE_URL=http://127.0.0.1:8001
+export AI_SERVICE_KEY=sim-only-internal-key
+export AI_MOCK_KEY=$AI_SERVICE_KEY
 export LOG_LEVEL=${LOG_LEVEL:-warn}
 
 if ! (echo > /dev/tcp/127.0.0.1/27017) 2>/dev/null; then

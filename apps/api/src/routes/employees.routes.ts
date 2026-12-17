@@ -122,7 +122,11 @@ router.get(
  *     security:
  *       - bearerAuth: []
  */
-router.get('/:id', requirePermissions('employees:read'), async (req: AuthRequest, res) => {
+// People can open their own record without employees:read; forViewer still decides which fields they see.
+const selfOr = (permission: string) => (req: AuthRequest, res: any, next: any) =>
+  req.user?.employeeId && String(req.user.employeeId) === String(req.params.id) ? next() : requirePermissions(permission)(req, res, next);
+
+router.get('/:id', selfOr('employees:read'), async (req: AuthRequest, res) => {
   const employee = await Employee.findOne({
     _id: req.params.id,
     tenantId: req.user!.tenantId,

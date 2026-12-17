@@ -123,6 +123,7 @@ services:
       JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET in .env}
       ENCRYPTION_KEY: ${ENCRYPTION_KEY:?set ENCRYPTION_KEY in .env}
       AI_SERVICE_URL: http://ai-service:8000
+      AI_SERVICE_KEY: ${AI_SERVICE_KEY:?set AI_SERVICE_KEY in .env}
     ports:
       - "4000:4000"
     depends_on:
@@ -164,6 +165,8 @@ services:
       MONGODB_URI: mongodb://${MONGO_USER:-supercrm}:${MONGO_PASSWORD:-supercrm_secret}@mongodb:27017/${MONGO_DB:-supercrm}?authSource=admin
       REDIS_URL: redis://:${REDIS_PASSWORD:-redis_secret}@redis:6379
       OPENAI_API_KEY: ${OPENAI_API_KEY}
+      INTERNAL_API_KEY: ${AI_SERVICE_KEY:?set AI_SERVICE_KEY in .env}
+      ENVIRONMENT: production
       RABBITMQ_URL: amqp://${RABBITMQ_USER:-supercrm}:${RABBITMQ_PASSWORD:-rabbitmq_secret}@rabbitmq:5672
     ports:
       - "8000:8000"

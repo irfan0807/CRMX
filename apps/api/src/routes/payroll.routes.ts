@@ -62,21 +62,14 @@ router.put(
     body('payDay').optional().isInt({ min: 1, max: 31 }),
   ]),
   async (req: AuthRequest, res) => {
-    const existing = await db.PayrollConfig.findOne({
-      tenantId: req.user!.tenantId,
-    });
-
-    if (!existing) {
-      throw new NotFoundError('Payroll config not found');
-    }
-
-    const config = await db.PayrollConfig.findByIdAndUpdate(
-      existing._id,
+    // A new customer may set up payroll before anyone has opened it, so create the config if needed.
+    const config = await db.PayrollConfig.findOneAndUpdate(
+      { tenantId: req.user!.tenantId },
       {
-        ...pickFields(req.body, PAYROLL_CONFIG_FIELDS),
-        updatedAt: new Date(),
+        $set: { ...pickFields(req.body, PAYROLL_CONFIG_FIELDS), updatedAt: new Date() },
+        $setOnInsert: { tenantId: req.user!.tenantId, ...defaultsMissingFrom(req.body) },
       },
-      { new: true, runValidators: true }
+      { new: true, upsert: true, runValidators: true, setDefaultsOnInsert: true }
     );
 
     res.json(config);
@@ -88,6 +81,16 @@ const PAYROLL_CONFIG_FIELDS = [
   'overtimeEnabled', 'workingDaysPerWeek', 'workingHoursPerDay', 'effectiveFrom', 'effectiveTo',
   'statutory',
 ];
+const PAYROLL_CONFIG_DEFAULTS: Record<string, any> = {
+  payFrequency: 'MONTHLY', payDay: 25, currency: 'USD', overtimeMultiplier: 1.5, workingDaysPerWeek: 5, workingHoursPerDay: 8,
+};
+/** Defaults for a new config, leaving out whatever the request sets itself. */
+function defaultsMissingFrom(source: any) {
+  const out: Record<string, any> = { effectiveFrom: new Date() };
+  for (const [k, v] of Object.entries(PAYROLL_CONFIG_DEFAULTS)) if (!source || source[k] === undefined) out[k] = v;
+  if (source?.effectiveFrom !== undefined) delete out.effectiveFrom;
+  return out;
+}
 function pickFields(source: any, fields: string[]) {
   const out: Record<string, any> = {};
   for (const f of fields) if (source && source[f] !== undefined) out[f] = source[f];
@@ -305,6 +308,8 @@ router.post(
     body('openings.*.incomeTaxDeducted').isFloat({ min: 0 }),
     body('openings.*.professionalTax').optional().isFloat({ min: 0 }),
     body('openings.*.employeePf').optional().isFloat({ min: 0 }),
+    body('openings.*.basicSalary').optional().isFloat({ min: 0 }),
+    body('openings.*.hraReceived').optional().isFloat({ min: 0 }),
   ]),
   async (req: AuthRequest, res) => {
     const tenantId = req.user!.tenantId;
@@ -322,6 +327,8 @@ router.post(
             incomeTaxDeducted: Number(o.incomeTaxDeducted),
             professionalTax: Number(o.professionalTax || 0),
             employeePf: Number(o.employeePf || 0),
+            basicSalary: Number(o.basicSalary || 0),
+            hraReceived: Number(o.hraReceived || 0),
           },
         },
         upsert: true,
@@ -336,7 +343,7 @@ router.post(
  * /payroll/payslips:
  *   post:
  *     tags: [Payroll]
- *     summary: Generate payslip
+ *     summary: Generate payslip (optional oneTimeEarnings, such as a bonus, are taxed in full that month)
  *     security:
  *       - bearerAuth: []
  */
@@ -347,6 +354,9 @@ router.post(
     body('employeeId').notEmpty(),
     body('payPeriodStart').isISO8601(),
     body('payPeriodEnd').isISO8601(),
+    body('oneTimeEarnings').optional().isArray({ max: 10 }),
+    body('oneTimeEarnings.*.name').isString().trim().isLength({ min: 1, max: 60 }),
+    body('oneTimeEarnings.*.amount').isFloat({ gt: 0, max: 100000000 }),
   ]),
   async (req: AuthRequest, res) => {
     const { employeeId, payPeriodStart, payPeriodEnd } = req.body;
@@ -373,7 +383,8 @@ router.post(
       throw new ConflictError(`A payslip for this period already exists (${existing.status})`);
     }
 
-    const calc = await calculatePayslip(tenantId, employee, new Date(payPeriodStart), new Date(payPeriodEnd));
+    const oneTime = (req.body.oneTimeEarnings || []).map((e: any) => ({ name: String(e.name).trim(), amount: Number(e.amount) }));
+    const calc = await calculatePayslip(tenantId, employee, new Date(payPeriodStart), new Date(payPeriodEnd), oneTime);
     if (!calc) {
       throw new BadRequestError('No salary record covers this period, or the employee was not on the roll');
     }

@@ -35,6 +35,9 @@ class Settings(BaseSettings):
     max_tokens: int = 4096
     temperature: float = 0.7
     
+    # Shared key the CRMX API sends in X-Internal-Key. Required in production.
+    internal_api_key: str = ""
+
     # Rate Limiting
     rate_limit_requests: int = 100
     rate_limit_window: int = 60
