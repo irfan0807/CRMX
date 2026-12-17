@@ -50,10 +50,20 @@ const created = L.filter((l) => l.id);
 const daysWrong = created.filter((l) => l.crmxDays !== l.plan.workingDays);
 const overCount = daysWrong.reduce((s, l) => s + (l.crmxDays - l.plan.workingDays), 0);
 check('leave.days-counted', daysWrong.length === 0, `${daysWrong.length} of ${created.length} requests counted with the wrong number of days (${overCount > 0 ? '+' : ''}${overCount} days in total; weekends and holidays are counted as leave)`);
-const refused = L.filter((l) => !l.id);
+// A request for more days than are left is rightly refused: the synthetic plan didn't check the balance.
+const left = new Map(data.openingBalances.map((b) => [`${b.key}|${b.type}`, b.allocated - b.used]));
+const overBalance = new Set();
+for (const l of [...L].sort((a, b) => a.plan.applyOn.localeCompare(b.plan.applyOn))) {
+  const k = `${l.plan.key}|${l.plan.type}`;
+  const avail = left.has(k) ? left.get(k) : Infinity;
+  if (l.plan.workingDays > avail) { overBalance.add(l); continue; }
+  if (l.id && ['APPROVED', 'PENDING'].includes(l.status)) left.set(k, avail - l.plan.workingDays);
+}
+const refused = L.filter((l) => !l.id && !(overBalance.has(l) && /Insufficient leave balance/.test(l.refusal || '')));
+const rightlyRefused = L.filter((l) => !l.id && overBalance.has(l) && /Insufficient leave balance/.test(l.refusal || '')).length;
 const refusedWhy = {};
 for (const l of refused) refusedWhy[l.refusal] = (refusedWhy[l.refusal] || 0) + 1;
-check('leave.valid-requests-accepted', refused.length === 0, `${refused.length} of ${L.length} genuine requests refused`, refusedWhy);
+check('leave.valid-requests-accepted', refused.length === 0, `${refused.length} of ${L.length - rightlyRefused} genuine requests refused (${rightlyRefused} more asked for more days than were left and were rightly refused)`, refusedWhy);
 const dupes = L.reduce((s, l) => s + Math.max(0, l.duplicatesCreated || 0), 0);
 const doubleClicks = L.filter((l) => l.doubleClick).length;
 check('leave.double-submit', dupes === 0, `${dupes} duplicate requests created from ${doubleClicks} double submits`);

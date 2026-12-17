@@ -3,8 +3,10 @@ import { body } from 'express-validator';
 import { Tenant, Role, User, Employee, Department } from '@super-crm/database';
 import { paginate } from '../config/database';
 import { validate } from '../middleware/validate';
-import { authenticate, requirePermissions, AuthRequest } from '../middleware/auth';
-import { NotFoundError, BadRequestError } from '../middleware/errorHandler';
+import bcrypt from 'bcryptjs';
+import { authenticate, requirePermissions, requirePlatformAdmin, isPlatformAdmin, hasPermission, AuthRequest } from '../middleware/auth';
+import { config } from '../config';
+import { NotFoundError, BadRequestError, ForbiddenError } from '../middleware/errorHandler';
 
 const router: ReturnType<typeof Router> = Router();
 
@@ -26,6 +28,42 @@ function pick(source: Record<string, any>, fields: readonly string[]): Record<st
   return out;
 }
 
+function defaultRoles(tenantId: any) {
+  return [
+    { tenantId, name: 'Admin', permissions: ['*'], isSystem: true },
+    {
+      tenantId,
+      name: 'HR Manager',
+      permissions: [
+        'employees:read', 'employees:write', 'departments:read', 'departments:write',
+        'attendance:read', 'attendance:write', 'attendance:approve',
+        'leaves:read', 'leaves:write', 'leaves:approve', 'leaves:manage',
+        'payroll:read', 'performance:read', 'performance:write', 'performance:manage',
+        'documents:read', 'documents:write', 'documents:manage', 'analytics:read', 'reports:read',
+        'announcements:manage', 'holidays:manage',
+      ],
+      isSystem: true,
+    },
+    {
+      tenantId,
+      name: 'Manager',
+      permissions: [
+        'employees:read', 'departments:read', 'attendance:read', 'leaves:read', 'leaves:approve',
+        'performance:read', 'performance:write', 'reports:read',
+      ],
+      isSystem: true,
+    },
+    { tenantId, name: 'Employee', permissions: ['read:self', 'update:self', 'leaves:create'], isSystem: true },
+  ];
+}
+
+/** A customer admin may not hand any role the platform owner's tenant permissions. */
+function assertNoPlatformPermissions(req: AuthRequest, permissions: unknown) {
+  if (Array.isArray(permissions) && permissions.some((p) => String(p).startsWith('tenants:')) && !isPlatformAdmin(req)) {
+    throw new ForbiddenError('Tenant permissions can only be granted by the platform owner');
+  }
+}
+
 async function tenantCounts(tenantId: string) {
   const [users, employees, departments] = await Promise.all([
     User.countDocuments({ tenantId }),
@@ -44,7 +82,7 @@ async function tenantCounts(tenantId: string) {
  *     security:
  *       - bearerAuth: []
  */
-router.get('/', requirePermissions('tenants:read'), async (req: AuthRequest, res) => {
+router.get('/', requirePlatformAdmin, async (req: AuthRequest, res) => {
   const page = parseInt(req.query.page as string) || 1;
   const limit = parseInt(req.query.limit as string) || 20;
 
@@ -88,7 +126,7 @@ router.get('/current', async (req: AuthRequest, res) => {
  *     security:
  *       - bearerAuth: []
  */
-router.get('/:id', requirePermissions('tenants:read'), async (req: AuthRequest, res) => {
+router.get('/:id', requirePlatformAdmin, async (req: AuthRequest, res) => {
   const tenant = await Tenant.findOne({ _id: req.params.id, deletedAt: null });
 
   if (!tenant) {
@@ -109,7 +147,7 @@ router.get('/:id', requirePermissions('tenants:read'), async (req: AuthRequest, 
  */
 router.post(
   '/',
-  requirePermissions('tenants:create'),
+  requirePlatformAdmin,
   validate([
     body('name').notEmpty().trim(),
     body('slug').notEmpty().trim().toLowerCase(),
@@ -143,44 +181,9 @@ router.post(
       billingEmail,
     });
 
-    // Create default roles
-    await Role.insertMany([
-      { tenantId: tenant._id, name: 'Admin', permissions: ['*'], isSystem: true },
-      {
-        tenantId: tenant._id,
-        name: 'HR Manager',
-        permissions: [
-          'employees:*',
-          'departments:*',
-          'attendance:*',
-          'leaves:*',
-          'payroll:read',
-          'performance:*',
-          'documents:*',
-          'reports:*',
-        ],
-        isSystem: true,
-      },
-      {
-        tenantId: tenant._id,
-        name: 'Manager',
-        permissions: [
-          'employees:read',
-          'departments:read',
-          'attendance:read',
-          'leaves:*',
-          'performance:*',
-          'reports:read',
-        ],
-        isSystem: true,
-      },
-      {
-        tenantId: tenant._id,
-        name: 'Employee',
-        permissions: ['read:self', 'update:self', 'leaves:create'],
-        isSystem: true,
-      },
-    ]);
+    // Create default roles. Permission names must be ones the permission check understands
+    // (resource:read / write / approve / manage), or the role silently grants nothing.
+    await Role.insertMany(defaultRoles(tenant._id));
 
     res.status(201).json(tenant);
   },
@@ -197,7 +200,12 @@ router.post(
  */
 router.put(
   '/:id',
-  requirePermissions('tenants:update'),
+  // The platform owner can edit any company; a company admin only their own name, logo and settings.
+  (req: AuthRequest, _res: any, next: any) => {
+    if (isPlatformAdmin(req)) return next();
+    if (req.params.id === String(req.user!.tenantId) && hasPermission(req, 'settings:update')) return next();
+    next(new ForbiddenError('You can only edit your own company'));
+  },
   validate([
     body('name').optional().trim(),
     body('logo').optional(),
@@ -210,9 +218,12 @@ router.put(
       throw new NotFoundError('Tenant not found');
     }
 
+    const changes: Record<string, any> = pick(req.body, TENANT_UPDATABLE_FIELDS);
+    if (!isPlatformAdmin(req)) delete changes.domain; // the sign-in domain is set by the platform owner
+
     const updated = await Tenant.findByIdAndUpdate(
       req.params.id,
-      pick(req.body, TENANT_UPDATABLE_FIELDS),
+      changes,
       { new: true, runValidators: true },
     );
 
@@ -229,9 +240,43 @@ router.put(
  *     security:
  *       - bearerAuth: []
  */
+/**
+ * Creates the first administrator of a customer company (or another admin later), so a new
+ * tenant can be onboarded without touching the database. Platform owner only.
+ */
+router.post(
+  '/:id/admins',
+  requirePlatformAdmin,
+  validate([
+    body('email').isEmail().normalizeEmail(),
+    body('password').isLength({ min: 8 }),
+    body('firstName').notEmpty().trim(),
+    body('lastName').notEmpty().trim(),
+  ]),
+  async (req: AuthRequest, res) => {
+    const tenant = await Tenant.findOne({ _id: req.params.id, deletedAt: null });
+    if (!tenant) throw new NotFoundError('Tenant not found');
+
+    const adminRole = await Role.findOne({ tenantId: tenant._id, name: 'Admin' });
+    if (!adminRole) throw new BadRequestError('This tenant has no Admin role');
+
+    const admins = await User.countDocuments({ tenantId: tenant._id, roleId: adminRole._id, deletedAt: null });
+    if (admins >= (tenant.maxAdmins || 5)) throw new BadRequestError('Admin limit reached for this tenant');
+
+    const { email, password, firstName, lastName } = req.body;
+    const existing = await User.findOne({ email, tenantId: tenant._id });
+    const passwordHash = await bcrypt.hash(password, config.security.bcryptRounds);
+    const user = existing
+      ? await User.findByIdAndUpdate(existing._id, { roleId: adminRole._id, status: 'ACTIVE', passwordHash }, { new: true })
+      : await User.create({ tenantId: tenant._id, email, passwordHash, firstName, lastName, roleId: adminRole._id, status: 'ACTIVE' });
+
+    res.status(201).json({ id: user!._id, email: user!.email, tenantId: tenant._id, role: 'Admin', status: user!.status });
+  },
+);
+
 router.put(
   '/current/settings',
-  requirePermissions('tenants:update'),
+  requirePermissions('settings:update'),
   async (req: AuthRequest, res) => {
     const updated = await Tenant.findByIdAndUpdate(
       req.user!.tenantId,
@@ -288,6 +333,7 @@ router.post(
   ]),
   async (req: AuthRequest, res) => {
     const { name, description, permissions } = req.body;
+    assertNoPlatformPermissions(req, permissions);
 
     const existing = await Role.findOne({ name, tenantId: req.user!.tenantId });
 
@@ -325,6 +371,8 @@ router.put(
     if (!role) {
       throw new NotFoundError('Role not found');
     }
+
+    assertNoPlatformPermissions(req, req.body.permissions);
 
     if (role.isSystem && req.body.name && req.body.name !== role.name) {
       throw new BadRequestError('Cannot rename system role');

@@ -14,7 +14,65 @@ departments and leave overlap to hit the messy cases.
 About 700 of the 875 refused requests were the simulator's own reads racing ahead of sign-in (fixed in the
 simulator since). AI replies came from a stand-in service with canned answers, because there is no AI key.
 
-## Ranked by harm to the customer
+## After the fixes (rerun of 17 Dec 2026)
+
+The five worst problems below were fixed on this branch and the whole simulation was run again from an
+empty database (23,984 requests in 14 minutes, no crashes; 7 connections dropped during the 9:30 AM rush).
+
+| Check | Before | After |
+|---|---|---|
+| Customer admin lists, edits or creates other customers | all allowed | all refused (403) |
+| Attendance written into another customer's employee | written | refused |
+| Payroll config moved to another customer by a body field | moved | ignored |
+| People who got a payslip (Oct / Nov) | 634 / 633 of 646 | 646 / 646 |
+| Payslips within 1% of the right take-home | 0 | 1,292 of 1,292 |
+| October net pay total | ₹3.62 crore vs ₹6.99 crore right | ₹6,99,12,342 vs ₹6,99,12,345 |
+| Duplicate payslips | 20 | 0 |
+| People who left and can still sign in | 12 of 12 | 0 of 12 |
+| Last working day saved on exit | 0 of 12 | 12 of 12 |
+| Leave requests counted with the wrong days | 323 (689 extra days) | 0 |
+| Genuine leave refused | 87 | 0 (5 more asked for more days than were left and were rightly refused) |
+| Duplicates from double submits | 36 | 0 |
+| Double approvals | 30 of 33 | 0 of 34 |
+| Leave balances wrong | 308 of 2,632 | 0 of 2,632 |
+| Manager approves own leave | allowed | refused |
+| Manager's queue | whole company (1,718) | own team only |
+| Admin's pending queue | 0 shown, 14 waiting | 14 shown, 14 waiting |
+| Main dashboard headcount | 0 | 646 |
+| Opening an employee profile with balances | 500 | 200 |
+| Onboarding needed database access | yes (3 workarounds) | no: done through the API |
+
+What changed in CRMX:
+- **Customer isolation.** Tenant list, view, create and admin set-up are for the platform owner only
+  (`tenants:manage`, which only the platform owner can grant). A company admin can edit their own company's
+  name, logo and settings. Bulk attendance checks every employee belongs to the caller's company; payroll
+  config and department updates accept only known fields; manager, department and parent ids are checked.
+- **Onboarding.** `POST /tenants/:id/admins` creates a new customer's first admin. New tenants get default
+  roles whose permissions the permission check understands. `POST /leaves/balances/opening` imports the
+  balances a company brings from its old system.
+- **Payroll.** Pay is prorated on calendar days using the salary record in effect each day, so joiners,
+  leavers and mid-month revisions are paid right. Loss of pay is absent days not covered by paid leave, plus
+  unpaid leave. For India, employee PF, ESI and professional tax are deducted (common state slabs; check
+  them before going live). Overtime is paid only when the config turns it on. One payslip per person per
+  period (409 on a second). Admins can open payslips. Income tax (TDS) is still not worked out.
+- **Exits.** Marking someone terminated or resigned keeps the last working day, blocks their sign-in and
+  ends their sessions.
+- **Leave.** Days are working days (weekends and holidays skipped), half days are 0.5, the
+  "max in a row" rule counts working days, balances are created from the yearly allowance (prorated for
+  joiners) when missing, overlapping and double submits are refused, approvals are atomic, nobody approves
+  their own leave, and managers see and decide only their own team's requests.
+- **Dashboards.** Id strings are now turned into ObjectIds in aggregate pipelines, so every analytics query
+  finds the company's data again. Leave balances got their missing `leaveType` link, which ended the 500.
+
+Still open (not part of this round): the morning sign-in rush (p95 37 s), the per-IP sign-in limit that
+locks out an office, clock-in dates taken from the server's UTC day (this rerun happened to run when
+both dates agreed), employees asking the AI about company payroll, managers seeing bank details and PAN
+of people outside their team, and income tax (TDS).
+
+## Before the fixes: ranked by harm to the customer
+
+Everything below describes the first run, before the fixes above.
+
 
 ### 1. One customer can see and change other customers (critical for SaaS)
 - Any company admin can list every tenant (`GET /tenants`), rename or change the sign-up domain of another
@@ -98,7 +156,7 @@ simulator since). AI replies came from a stand-in service with canned answers, b
 Headcount (646) and department moves were right, all 29,595 attendance days were saved, duplicate reviews
 were blocked, a payroll run of 646 payslips took about 7 seconds, and there were almost no server errors.
 
-## Workarounds the simulator used
-- Activated Supermology's first admin directly in the database.
-- Rewrote the Manager, HR Manager and Employee role permissions through the API.
-- Loaded opening leave balances (Jan to Sep) directly in the database.
+## Workarounds the simulator used in the first run (no longer needed)
+- Activated Supermology's first admin directly in the database (now `POST /tenants/:id/admins`).
+- Rewrote the Manager, HR Manager and Employee role permissions through the API (defaults now work).
+- Loaded opening leave balances (Jan to Sep) directly in the database (now `POST /leaves/balances/opening`).

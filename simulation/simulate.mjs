@@ -74,17 +74,11 @@ async function phaseOnboard() {
   S.tenantId = String(t.data._id);
   observe('onboard.tenant-created', true, `tenant ${S.tenantId}`);
 
-  // The new tenant needs its first administrator. Try every API route that could do it.
-  const reg = await api.post('/auth/register', { body: { email: hrHead.email, password: cfg.password, firstName: hrHead.firstName, lastName: hrHead.lastName, tenantId: S.tenantId } });
-  const l1 = await api.post('/auth/login', { body: { email: hrHead.email, password: cfg.password } });
-  observe('onboard.first-admin-via-api', l1.ok, `register -> ${reg.status} (${reg.data?.user?.status}), login -> ${l1.status} ${l1.data?.error || l1.data?.message || ''}. Tenant creation makes roles but no admin user; POST /users only creates users in the caller's own tenant.`);
-
-  // Operator workaround: activate that user as the tenant Admin directly in the database.
-  await mongoose.connect(cfg.mongo);
-  const db = mongoose.connection.db;
-  const adminRole = await db.collection('roles').findOne({ tenantId: new mongoose.Types.ObjectId(S.tenantId), name: 'Admin' });
-  await db.collection('users').updateOne({ email: hrHead.email, tenantId: new mongoose.Types.ObjectId(S.tenantId) }, { $set: { status: 'ACTIVE', roleId: adminRole._id } });
-  workarounds.push('Activated the first Supermology admin directly in the database (no API can do it).');
+  // The new tenant's first administrator, created by the platform owner through the API.
+  const adm = await api.post(`/tenants/${S.tenantId}/admins`, { token: platform, body: { email: hrHead.email, password: cfg.password, firstName: hrHead.firstName, lastName: hrHead.lastName } });
+  observe('onboard.first-admin-via-api', adm.ok, `POST /tenants/:id/admins -> ${adm.status} ${adm.ok ? '' : JSON.stringify(adm.data).slice(0, 120)}`);
+  if (!adm.ok) throw new Error('First admin could not be created through the API');
+  await mongoose.connect(cfg.mongo); // read-only checks in verify and the probes
   const l2 = await login(hrHead);
   if (!l2.ok) throw new Error('Admin login failed after bootstrap');
   S.user[hrHead.key] = String(l2.data.user.id);
@@ -191,26 +185,21 @@ async function phaseRoleProbes() {
   observe('leave.balance-enforced-without-allocation', daysAccepted <= 12, `${accepted.length} Casual Leave requests accepted for ${daysAccepted} days against a 12-day policy (no balance record exists)`);
   for (const a of accepted) await api.post(`/leaves/${a.id}/cancel`, { token: tok(emp.key), body: { reason: 'probe cleanup' } });
 
-  // Admin workaround through the API: give the system roles permissions the API understands.
-  const A = tok(hrHead.key);
-  const perms = {
-    'HR Manager': ['employees:read', 'employees:write', 'departments:read', 'departments:write', 'attendance:read', 'attendance:write', 'leaves:read', 'leaves:write', 'leaves:approve', 'leaves:manage', 'payroll:read', 'performance:read', 'performance:write', 'performance:manage', 'documents:read', 'documents:write', 'analytics:read', 'reports:read'],
-    Manager: ['employees:read', 'departments:read', 'attendance:read', 'leaves:read', 'leaves:approve', 'performance:read', 'performance:write', 'reports:read'],
-    Employee: ['leaves:read', 'leaves:write', 'attendance:read', 'documents:read', 'performance:read'],
-  };
-  for (const [name, p] of Object.entries(perms)) await api.put(`/tenants/current/roles/${S.roles[name]}`, { token: A, body: { permissions: p } });
-  workarounds.push('Rewrote the Manager, HR Manager and Employee role permissions through the API, because the defaults made for a new tenant use "resource:*" names the permission check does not understand.');
+  // The default roles for a new tenant should now work as they are.
   const mList2 = await api.get('/employees', { token: tok(mgr.key), query: { limit: 10 } });
-  observe('roles.after-admin-fix', mList2.ok, `Manager GET /employees after role edit -> ${mList2.status}`);
+  observe('roles.after-admin-fix', mList2.ok, `Manager GET /employees with the default role -> ${mList2.status}`);
+  const A = tok(hrHead.key);
 
-  // Workaround: load opening leave balances directly (no API).
-  const db = mongoose.connection.db;
-  const docs = data.openingBalances.filter((b) => S.emp[b.key] && S.lt[b.type]).map((b) => ({
-    tenantId: new mongoose.Types.ObjectId(S.tenantId), employeeId: new mongoose.Types.ObjectId(S.emp[b.key]), leaveTypeId: new mongoose.Types.ObjectId(S.lt[b.type]),
-    year: b.year, allocated: b.allocated, used: b.used, pending: 0, carryForward: 0, createdAt: new Date(), updatedAt: new Date(),
+  // Opening leave balances (Jan-Sep usage from the old system) through the import API.
+  const rows = data.openingBalances.filter((b) => S.emp[b.key] && S.lt[b.type]).map((b) => ({
+    employeeId: S.emp[b.key], leaveTypeId: S.lt[b.type], year: b.year, allocated: b.allocated, used: b.used,
   }));
-  await db.collection('leavebalances').insertMany(docs);
-  workarounds.push(`Inserted ${docs.length} opening leave balances (Jan-Sep usage from the old system) directly in the database (no API or import can do it).`);
+  let imported = 0; let importFailed = 0;
+  for (let i = 0; i < rows.length; i += 1000) {
+    const r = await api.post('/leaves/balances/opening', { token: A, body: { balances: rows.slice(i, i + 1000) } });
+    if (r.ok) { imported += r.data.success; importFailed += r.data.failed; } else importFailed += Math.min(1000, rows.length - i);
+  }
+  observe('leave.opening-balance-import', importFailed === 0, `${imported} opening balances imported through POST /leaves/balances/opening, ${importFailed} failed`);
 }
 
 // =====================================================================
@@ -267,8 +256,8 @@ async function applyEvent(ev, A) {
     await createEmployee(e, A);
     await createUser(e, A);
     const s = await createSalary(e, A, e.hireDate, e.salary);
-    const lb = data.openingBalances.filter((b) => b.key === e.key && S.lt[b.type]).map((b) => ({ tenantId: new mongoose.Types.ObjectId(S.tenantId), employeeId: new mongoose.Types.ObjectId(S.emp[e.key]), leaveTypeId: new mongoose.Types.ObjectId(S.lt[b.type]), year: 2026, allocated: b.allocated, used: 0, pending: 0, carryForward: 0 }));
-    if (lb.length) await mongoose.connection.db.collection('leavebalances').insertMany(lb);
+    const lb = data.openingBalances.filter((b) => b.key === e.key && S.lt[b.type] && S.emp[e.key]).map((b) => ({ employeeId: S.emp[e.key], leaveTypeId: S.lt[b.type], year: 2026, allocated: b.allocated, used: 0 }));
+    if (lb.length) await api.post('/leaves/balances/opening', { token: A, body: { balances: lb } });
     if (!s.ok) log('joiner salary failed', e.key, s.status);
   } else if (ev.type === 'EXIT') {
     const r = await api.put(`/employees/${S.emp[e.key]}`, { token: A, body: { status: 'TERMINATED', terminationDate: ev.date, lastWorkingDay: ev.date } });
@@ -521,6 +510,7 @@ async function phaseProbes() {
   if (own.ok) {
     const self = await api.post(`/leaves/${own.data._id}/approve`, { token: M, body: { comment: 'self' } });
     observe('perm.manager-approves-own-leave', self.status >= 400, `Manager approves own leave -> ${self.status}`);
+    await api.post(`/leaves/${own.data._id}/cancel`, { token: M, body: { reason: 'probe cleanup' } });
   }
   // admin sees the approval queue?
   const aq = await api.get('/leaves/requests', { token: A, query: { status: 'PENDING', limit: 5 } });

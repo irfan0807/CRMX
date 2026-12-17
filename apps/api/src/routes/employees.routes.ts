@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { body, query } from 'express-validator';
 import { Types } from 'mongoose';
-import { Employee, Department, DocumentModel, SalaryRecord, LeaveBalance, AuditLog } from '@super-crm/database';
+import { Employee, Department, DocumentModel, SalaryRecord, LeaveBalance, AuditLog, User, Session } from '@super-crm/database';
 import { paginate } from '../config/database';
 import { validate } from '../middleware/validate';
 import { authenticate, requirePermissions, AuthRequest } from '../middleware/auth';
@@ -16,12 +16,23 @@ router.use(authenticate);
 const UPDATABLE_FIELDS = [
   'firstName', 'lastName', 'middleName', 'displayName', 'email', 'personalEmail', 'phone', 'mobilePhone',
   'dateOfBirth', 'gender', 'maritalStatus', 'nationality', 'bloodGroup', 'departmentId', 'designationId',
-  'managerId', 'employmentType', 'status', 'probationEndDate', 'confirmationDate', 'terminationDate',
+  'managerId', 'employmentType', 'status', 'probationEndDate', 'confirmationDate', 'terminationDate', 'lastWorkingDay',
   'workLocationId', 'locationId', 'remoteWork', 'currentAddress', 'permanentAddress', 'bankName',
   'bankAccountNumber', 'taxId', 'emergencyContact', 'customFields', 'tags', 'avatar', 'bio',
 ] as const;
 
-const DATE_FIELDS = ['dateOfBirth', 'hireDate', 'probationEndDate', 'confirmationDate', 'terminationDate'] as const;
+const DATE_FIELDS = ['dateOfBirth', 'hireDate', 'probationEndDate', 'confirmationDate', 'terminationDate', 'lastWorkingDay'] as const;
+
+const SEPARATED = ['TERMINATED', 'RESIGNED', 'RETIRED', 'DECEASED'];
+
+/** Signs out and blocks the sign-in of an employee who has left. */
+async function revokeAccess(tenantId: any, employeeId: any) {
+  const users = await User.find({ tenantId, employeeId }).select('_id').lean();
+  if (!users.length) return;
+  const ids = users.map((u: any) => u._id);
+  await User.updateMany({ _id: { $in: ids } }, { status: 'INACTIVE' });
+  await Session.deleteMany({ userId: { $in: ids } });
+}
 
 function escapeRegex(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -272,10 +283,28 @@ router.put(
       if (updateData[field]) updateData[field] = new Date(updateData[field]);
     }
 
+    if (updateData.managerId && String(updateData.managerId) === String(employee._id)) {
+      throw new BadRequestError('An employee cannot be their own manager');
+    }
+    for (const [field, Model] of [['managerId', Employee], ['departmentId', Department]] as const) {
+      if (updateData[field] && !(await (Model as any).exists({ _id: updateData[field], tenantId: req.user!.tenantId }))) {
+        throw new BadRequestError(`${field} not found`);
+      }
+    }
+    // Someone leaving: record the last day if only one of the two dates was given.
+    if (SEPARATED.includes(updateData.status)) {
+      updateData.terminationDate = updateData.terminationDate || updateData.lastWorkingDay || new Date();
+      updateData.lastWorkingDay = updateData.lastWorkingDay || updateData.terminationDate;
+    }
+
     const updated = await Employee.findByIdAndUpdate(req.params.id, updateData, { new: true, runValidators: true })
       .populate('department')
       .populate('designation')
       .populate({ path: 'manager', select: 'firstName lastName' });
+
+    if (SEPARATED.includes(updateData.status) && !SEPARATED.includes(employee.status)) {
+      await revokeAccess(req.user!.tenantId, employee._id);
+    }
 
     await AuditLog.create({
       tenantId: req.user!.tenantId,
@@ -312,6 +341,7 @@ router.delete('/:id', requirePermissions('employees:delete'), async (req: AuthRe
   }
 
   await Employee.updateOne({ _id: employee._id }, { deletedAt: new Date() });
+  await revokeAccess(req.user!.tenantId, employee._id);
 
   await AuditLog.create({
     tenantId: req.user!.tenantId,

@@ -83,7 +83,9 @@ export const authenticate = async (
 export const grantsPermission = (userPermissions: string[], permission: string): boolean => {
   if (userPermissions.includes(permission)) return true;
   const [resource, action] = permission.split(':');
-  if (userPermissions.includes(`${resource}:manage`)) return true;
+  // Tenant management belongs to the platform owner only and is never implied by a wildcard.
+  if (resource === 'tenants') return false;
+  if (userPermissions.includes(`${resource}:manage`) || userPermissions.includes(`${resource}:*`)) return true;
   if ((action === 'create' || action === 'update') && userPermissions.includes(`${resource}:write`)) {
     return true;
   }
@@ -98,8 +100,11 @@ export const requirePermissions = (...permissions: string[]) => {
 
     const userPermissions = req.user.role.permissions;
 
-    // Admin bypass
-    if (userPermissions.includes('*') || userPermissions.includes('admin:*')) {
+    // Admin bypass (a company admin's "*" never reaches tenant management, see grantsPermission)
+    if (
+      (userPermissions.includes('*') || userPermissions.includes('admin:*')) &&
+      !permissions.every((p) => p.startsWith('tenants:'))
+    ) {
       return next();
     }
 
@@ -115,6 +120,35 @@ export const requirePermissions = (...permissions: string[]) => {
 
     next();
   };
+};
+
+/**
+ * The platform owner (the SaaS operator) manages tenants. Each customer's own admin has "*"
+ * inside their company but must never see or change other companies, so this checks for the
+ * explicit "tenants:manage" permission and ignores wildcards.
+ */
+export const PLATFORM_PERMISSION = 'tenants:manage';
+
+export const isPlatformAdmin = (req: AuthRequest): boolean =>
+  !!req.user?.role.permissions.includes(PLATFORM_PERMISSION);
+
+export const requirePlatformAdmin = (req: AuthRequest, res: Response, next: NextFunction) => {
+  if (!req.user) return next(new UnauthorizedError('Not authenticated'));
+  if (!isPlatformAdmin(req)) return next(new ForbiddenError('Only the platform owner can manage tenants'));
+  next();
+};
+
+/** True when the user may act on everything of this kind in their company (admin "*" or resource:manage). */
+export const hasFullAccess = (req: AuthRequest, resource: string): boolean => {
+  const p = req.user?.role.permissions || [];
+  return p.includes('*') || p.includes('admin:*') || p.includes(`${resource}:manage`) || p.includes(`${resource}:*`);
+};
+
+/** True when the user holds this permission, counting the admin wildcard and coarse permissions. */
+export const hasPermission = (req: AuthRequest, permission: string): boolean => {
+  const p = req.user?.role.permissions || [];
+  if ((p.includes('*') || p.includes('admin:*')) && !permission.startsWith('tenants:')) return true;
+  return grantsPermission(p, permission);
 };
 
 export const requireRoles = (...roles: string[]) => {
