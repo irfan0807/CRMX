@@ -64,6 +64,8 @@ export const config = {
   // AI Service
   ai: {
     serviceUrl: process.env.AI_SERVICE_URL || 'http://localhost:8000',
+    // Shared key sent to the AI service as X-Internal-Key (its INTERNAL_API_KEY)
+    serviceKey: process.env.AI_SERVICE_KEY || '',
     openaiApiKey: process.env.OPENAI_API_KEY,
   },
   

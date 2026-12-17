@@ -12,6 +12,11 @@ createServer((req, res) => {
     n++;
     const url = new URL(req.url, 'http://x');
     const reply = (obj) => { res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify(obj)); };
+    // Like the real service, refuse callers without the shared internal key.
+    const key = process.env.AI_MOCK_KEY;
+    if (key && url.pathname !== '/api/health' && req.headers['x-internal-key'] !== key) {
+      res.writeHead(401, { 'content-type': 'application/json' }); return res.end(JSON.stringify({ detail: 'Missing or wrong internal key' }));
+    }
     // a little latency, like a real model call
     setTimeout(() => {
       if (url.pathname === '/api/insights/ask') {

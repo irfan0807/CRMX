@@ -110,6 +110,28 @@ Rerun on 17 Dec 2026: 43 of 43 live checks and every verify check pass, with inc
   salary turned out below the 12L limit, and CRMX doesn't give that back on the final payslip, so they
   would claim it in their tax return.
 
+## Third round: remaining gaps and a smoke test
+
+- **AI service had no authentication.** It now requires a shared key (`INTERNAL_API_KEY`) in `X-Internal-Key`
+  on every route but health; the API sends it (`AI_SERVICE_KEY`). In production without a key it refuses
+  every call. docker-compose now requires the key.
+- **Bonuses.** `POST /payroll/payslips` takes `oneTimeEarnings` (such as a Diwali bonus). They add to gross
+  and to income tax, with all the extra tax taken that month; PF, ESI and professional tax stay on regular pay.
+- **HRA exemption (old regime).** Least of HRA received, rent paid less 10% of basic, and 50% of basic
+  (Mumbai, Delhi, Kolkata, Chennai, Bengaluru, Hyderabad, Pune, Ahmedabad, per the Income-tax Rules, 2026)
+  or 40% elsewhere. Employees declare `taxDeclarations.rentPaidAnnual` and optionally `rentCity`; tax
+  openings can carry April-September basic and HRA. Dearness allowance isn't modelled.
+- **Found by the smoke test:** `PUT /payroll/config` returned 404 for a new customer who hadn't opened payroll
+  yet (so payroll ran without Indian statutory deductions); it now creates the config. Employees got 403
+  opening their own record by id; they can now, and see only what their own view allows.
+- **Smoke test** (`simulation/smoke.mjs`): a new customer, first admin, payroll setup, one employee on the
+  old regime with rent and 80C, sign-in, clock-in, AI chat, the AI service called without the key, an
+  October payslip with a bonus checked against an independent tax calculation, approve and pay, dashboard,
+  exit and sign-out. 24 of 24 checks pass.
+- **Still not done:** refunding excess TDS on a final payslip (deposited tax is claimed back in the
+  employee's return, so CRMX leaves it), perquisites, and a one-call payroll run for the whole company
+  (payroll is still one request per person; 646 payslips take about 7 seconds).
+
 ## Before the fixes: ranked by harm to the customer
 
 Everything below describes the first run, before the fixes above.

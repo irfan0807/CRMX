@@ -249,7 +249,8 @@ export interface IEmployee extends MongoDocument {
   /** India: income tax regime the employee chose for the year (NEW is the default). */
   taxRegime?: 'NEW' | 'OLD';
   /** India, old regime only: yearly declared deductions (80C excluding PF, and others such as 80D). */
-  taxDeclarations?: { section80C?: number; otherDeductions?: number };
+  // rentPaidAnnual and rentCity feed the HRA exemption (old regime only)
+  taxDeclarations?: { section80C?: number; otherDeductions?: number; rentPaidAnnual?: number; rentCity?: string };
   emergencyContact?: Record<string, any>;
   avatar?: string;
   bio?: string;
@@ -416,6 +417,8 @@ export interface ITaxOpening extends MongoDocument {
   incomeTaxDeducted: number;
   professionalTax?: number;
   employeePf?: number;
+  basicSalary?: number; // for the HRA exemption
+  hraReceived?: number;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -772,7 +775,7 @@ const EmployeeSchema = new Schema<IEmployee>({
   taxId: String,
   taxFilingStatus: String,
   taxRegime: { type: String, enum: ['NEW', 'OLD'], default: 'NEW' },
-  taxDeclarations: { section80C: Number, otherDeductions: Number },
+  taxDeclarations: { section80C: Number, otherDeductions: Number, rentPaidAnnual: Number, rentCity: String },
   emergencyContact: Schema.Types.Mixed,
   avatar: String,
   bio: String,
@@ -935,6 +938,8 @@ const TaxOpeningSchema = new Schema<ITaxOpening>({
   incomeTaxDeducted: { type: Number, default: 0, min: 0 },
   professionalTax: { type: Number, default: 0, min: 0 },
   employeePf: { type: Number, default: 0, min: 0 },
+  basicSalary: { type: Number, default: 0, min: 0 },
+  hraReceived: { type: Number, default: 0, min: 0 },
 }, { timestamps: true });
 TaxOpeningSchema.index({ tenantId: 1, employeeId: 1, financialYear: 1 }, { unique: true });
 

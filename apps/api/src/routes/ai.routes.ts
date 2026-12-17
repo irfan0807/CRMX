@@ -25,6 +25,8 @@ router.use(authenticate);
 
 // AI Service URL
 const AI_SERVICE_URL = config.ai?.serviceUrl || 'http://localhost:8000';
+// Every call to the AI service carries the shared key, so nothing else can query company data there.
+const aiHttp = axios.create({ headers: config.ai?.serviceKey ? { 'X-Internal-Key': config.ai.serviceKey } : {} });
 
 /**
  * Ask the AI service a question. It answers from the tenant's own data, plus any
@@ -33,7 +35,7 @@ const AI_SERVICE_URL = config.ai?.serviceUrl || 'http://localhost:8000';
 async function askAi(question: string, tenantId: string, context?: unknown, timeout = 30000, scopes?: string[]) {
   const params: Record<string, string> = { question, tenant_id: tenantId };
   if (scopes) params.scopes = scopes.join(',');
-  const response = await axios.post(
+  const response = await aiHttp.post(
     `${AI_SERVICE_URL}/api/insights/ask`,
     context === undefined ? {} : { context },
     { params, timeout },
@@ -286,7 +288,7 @@ router.post(
     try {
       // The AI service scores attrition risk for the organization as a whole; it does not
       // score individual employees yet, so the per-employee list stays empty.
-      const response = await axios.post(`${AI_SERVICE_URL}/api/predict/attrition`, {}, {
+      const response = await aiHttp.post(`${AI_SERVICE_URL}/api/predict/attrition`, {}, {
         params: { tenant_id: req.user!.tenantId },
         timeout: 60000,
       });
@@ -345,7 +347,7 @@ router.post(
         ]),
       ]);
 
-      const response = await axios.post(`${AI_SERVICE_URL}/api/predict/headcount`, {}, {
+      const response = await aiHttp.post(`${AI_SERVICE_URL}/api/predict/headcount`, {}, {
         params: { tenant_id: req.user!.tenantId },
         timeout: 60000,
       });
@@ -523,7 +525,7 @@ router.post(
         reportData.attendance = attendanceStats.map((a) => ({ status: a._id, _count: a.count }));
       }
 
-      const response = await axios.post(`${AI_SERVICE_URL}/api/insights/generate`, {
+      const response = await aiHttp.post(`${AI_SERVICE_URL}/api/insights/generate`, {
         data: reportData,
         context: `${reportType.replace(/_/g, ' ')} report for the ${period || 'yearly'} period${customQuery ? `: ${customQuery}` : ''}`,
       }, {
@@ -582,7 +584,7 @@ router.post(
         return;
       }
 
-      const response = await axios.post(`${AI_SERVICE_URL}/api/insights/generate`, {
+      const response = await aiHttp.post(`${AI_SERVICE_URL}/api/insights/generate`, {
         data: feedbackTexts,
         context: 'Employee sentiment in performance review feedback from the last 3 months',
         category: 'performance',

@@ -1,5 +1,10 @@
 import { db } from '../config/database';
-import { taxForYear, financialYear, ageOn, TaxRegime } from './income-tax';
+import { taxForYear, financialYear, ageOn, TaxRegime, hraExemption } from './income-tax';
+
+/** One-off pay for this payslip only, such as a bonus or an arrear. */
+export interface OneTimeEarning { name: string; amount: number }
+
+const isHra = (name: string) => /^(hra|house rent)/i.test(String(name || '').trim());
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const ymd = (d: Date | string) => new Date(d).toISOString().slice(0, 10);
@@ -69,7 +74,9 @@ export interface PayslipCalc {
  *   salary paid so far (earlier payslips and any TaxOpening), this month, and the rest of the year
  *   projected at the current monthly salary, up to the last working day when one is set.
  */
-export async function calculatePayslip(tenantId: any, employee: any, periodStart: Date, periodEnd: Date): Promise<PayslipCalc | null> {
+export async function calculatePayslip(
+  tenantId: any, employee: any, periodStart: Date, periodEnd: Date, oneTime: OneTimeEarning[] = [],
+): Promise<PayslipCalc | null> {
   const config: any = await db.PayrollConfig.findOne({ tenantId }).lean();
   const startT = new Date(ymd(periodStart)).getTime();
   const endT = new Date(ymd(periodEnd)).getTime();
@@ -169,7 +176,11 @@ export async function calculatePayslip(tenantId: any, employee: any, periodStart
     if (pay > 0) earnings.push({ name: 'Overtime', amount: pay });
   }
 
-  const gross = earnings.reduce((s, e) => s + e.amount, 0);
+  // Regular pay drives PF, ESI and professional tax; one-off pay adds to gross and income tax only.
+  const regularGross = earnings.reduce((s, e) => s + e.amount, 0);
+  const oneTimeTotal = oneTime.reduce((s, e) => s + Math.round(Number(e.amount || 0)), 0);
+  for (const e of oneTime) if (Number(e.amount) > 0) earnings.push({ name: e.name, amount: Math.round(Number(e.amount)) });
+  const gross = regularGross + oneTimeTotal;
   const deductions: { name: string; amount: number }[] = [];
   // Fixed deductions from the salary record (taken from the record in effect at the period end).
   const lastRec = recordOn(lastDay && lastDay < ymd(periodEnd) ? lastDay : ymd(periodEnd)) || records[records.length - 1];
@@ -183,19 +194,20 @@ export async function calculatePayslip(tenantId: any, employee: any, periodStart
     const pf = Math.round(Math.min(basic, pfCeiling) * Number(statutory.pfRate ?? 0.12));
     if (pf > 0) deductions.push({ name: 'Provident Fund (employee)', amount: pf });
     const esiLimit = Number(statutory.esiWageLimit ?? 21000);
-    if (gross <= esiLimit) {
-      const esi = Math.ceil(gross * Number(statutory.esiRate ?? 0.0075));
+    if (regularGross <= esiLimit) {
+      const esi = Math.ceil(regularGross * Number(statutory.esiRate ?? 0.0075));
       if (esi > 0) deductions.push({ name: 'ESI (employee)', amount: esi });
     }
     if (statutory.professionalTax !== false) {
-      const pt = professionalTax(stateOf(employee), gross, new Date(endT).getUTCMonth() + 1);
+      const pt = professionalTax(stateOf(employee), regularGross, new Date(endT).getUTCMonth() + 1);
       if (pt > 0) deductions.push({ name: 'Professional Tax', amount: pt });
     }
     if (statutory.tds !== false) {
       const tds = await monthlyTds({
         tenantId, employee, statutory, periodStart: new Date(startT), periodEnd: new Date(endT),
-        gross, pf, pt: deductions.find((d) => d.name === 'Professional Tax')?.amount || 0,
+        gross: regularGross, oneTime: oneTimeTotal, pf, pt: deductions.find((d) => d.name === 'Professional Tax')?.amount || 0,
         latest: lastRec, lastDay,
+        thisBasic: basic, thisHra: earnings.filter((e) => isHra(e.name)).reduce((s, e) => s + e.amount, 0),
       });
       if (tds > 0) deductions.push({ name: INCOME_TAX, amount: tds });
     }
@@ -218,7 +230,8 @@ const daysIn = (y: number, m: number) => new Date(Date.UTC(y, m + 1, 0)).getUTCD
 /** This month's TDS: the year's tax not yet deducted, spread over this and the remaining months. */
 async function monthlyTds(a: {
   tenantId: any; employee: any; statutory: any; periodStart: Date; periodEnd: Date;
-  gross: number; pf: number; pt: number; latest: any; lastDay: string | null;
+  gross: number; oneTime: number; pf: number; pt: number; latest: any; lastDay: string | null;
+  thisBasic: number; thisHra: number;
 }): Promise<number> {
   const fy = financialYear(a.periodEnd);
   const regime: TaxRegime = a.employee.taxRegime === 'OLD' ? 'OLD' : 'NEW';
@@ -227,7 +240,7 @@ async function monthlyTds(a: {
     db.Payslip.find({
       tenantId: a.tenantId, employeeId: a.employee._id, status: { $ne: 'CANCELLED' },
       payPeriodStart: { $gte: new Date(fy.start) }, payPeriodEnd: { $lt: a.periodStart },
-    }).select('grossSalary deductions incomeTax').lean(),
+    }).select('grossSalary earnings deductions incomeTax').lean(),
     db.TaxOpening.findOne({ tenantId: a.tenantId, employeeId: a.employee._id, financialYear: fy.label }).lean(),
   ]);
   const deductionOf = (p: any, name: string) => (p.deductions || []).filter((d: any) => d.name === name).reduce((s: number, d: any) => s + Number(d.amount || 0), 0);
@@ -236,7 +249,13 @@ async function monthlyTds(a: {
   let taxSoFar = Number(opening?.incomeTaxDeducted || 0);
   let ptSoFar = Number(opening?.professionalTax || 0);
   let pfSoFar = Number(opening?.employeePf || 0);
+  let basicSoFar = Number(opening?.basicSalary || 0);
+  let hraSoFar = Number(opening?.hraReceived || 0);
   for (const p of earlier) {
+    for (const e of p.earnings || []) {
+      if (e.name === 'Basic Salary') basicSoFar += Number(e.amount || 0);
+      else if (isHra(e.name)) hraSoFar += Number(e.amount || 0);
+    }
     grossSoFar += Number(p.grossSalary || 0);
     taxSoFar += p.incomeTax != null ? Number(p.incomeTax) : deductionOf(p, INCOME_TAX);
     ptSoFar += deductionOf(p, 'Professional Tax');
@@ -250,7 +269,9 @@ async function monthlyTds(a: {
   const pfCeiling = Number(a.statutory.pfWageCeiling ?? 15000);
   const monthlyPf = Math.round(Math.min(Number(a.latest.basicSalary || 0), pfCeiling) * Number(a.statutory.pfRate ?? 0.12));
   const state = stateOf(a.employee);
-  let futureGross = 0; let futurePt = 0; let futurePf = 0; let futureMonths = 0;
+  const monthlyHra = (a.latest.components || []).filter((c: any) => isHra(c.name) && (c.type === 'ALLOWANCE' || c.type === 'EARNING'))
+    .reduce((s: number, c: any) => s + Number(c.amount || 0), 0);
+  let futureGross = 0; let futurePt = 0; let futurePf = 0; let futureMonths = 0; let futureBasic = 0; let futureHra = 0;
   const fyEnd = fy.end;
   const end = a.periodEnd;
   for (let y = end.getUTCFullYear(), m = end.getUTCMonth() + 1; ; m++) {
@@ -264,23 +285,34 @@ async function monthlyTds(a: {
     }
     const g = monthlyGross * share;
     futureGross += g;
+    futureBasic += Number(a.latest.basicSalary || 0) * share;
+    futureHra += monthlyHra * share;
     futurePf += Math.round(monthlyPf * share);
     if (a.statutory.professionalTax !== false) futurePt += professionalTax(state, g, m + 1);
     futureMonths++;
   }
 
   const declarations = a.employee.taxDeclarations || {};
-  const { annualTax } = taxForYear({
+  const hra = regime === 'OLD' ? hraExemption({
+    hraReceived: hraSoFar + a.thisHra + futureHra,
+    basicSalary: basicSoFar + a.thisBasic + futureBasic,
+    rentPaid: Number(declarations.rentPaidAnnual || 0),
+    city: declarations.rentCity || a.employee.locationId || a.employee.currentAddress?.city,
+  }) : 0;
+  const yearTax = (extra: number) => taxForYear({
     regime,
     age: ageOn(a.employee.dateOfBirth, new Date(fy.end)),
-    grossSalary: grossSoFar + a.gross + futureGross,
+    grossSalary: grossSoFar + a.gross + futureGross + extra,
     professionalTax: ptSoFar + a.pt + futurePt,
     employeePf: pfSoFar + a.pf + futurePf,
     declared80C: Number(declarations.section80C || 0),
     otherDeductions: Number(declarations.otherDeductions || 0),
+    hraExemption: hra,
     hasPan: Boolean(a.employee.taxId),
-  });
-  const due = annualTax - taxSoFar;
-  if (due <= 0) return 0;
-  return Math.round(due / (futureMonths + 1));
+  }).annualTax;
+  // Regular pay: the year's tax still due, spread over the months left.
+  const regular = Math.max(0, yearTax(0) - taxSoFar) / (futureMonths + 1);
+  // One-off pay: all the extra tax it causes is taken this month.
+  const oneOff = a.oneTime > 0 ? Math.max(0, yearTax(a.oneTime) - yearTax(0)) : 0;
+  return Math.round(regular + oneOff);
 }

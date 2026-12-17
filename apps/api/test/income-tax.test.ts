@@ -1,4 +1,4 @@
-import { annualIncomeTax, taxForYear, financialYear } from '../src/services/income-tax';
+import { annualIncomeTax, taxForYear, financialYear, hraExemption } from '../src/services/income-tax';
 
 describe('income tax (new regime, FY 2026-27)', () => {
   it('is nil up to 12 lakh of taxable income', () => {
@@ -38,5 +38,24 @@ describe('financial year', () => {
     expect(financialYear(new Date('2026-11-30')).label).toBe('2026-27');
     expect(financialYear(new Date('2027-02-28')).label).toBe('2026-27');
     expect(financialYear(new Date('2026-03-31')).label).toBe('2025-26');
+  });
+});
+
+describe('HRA exemption (old regime)', () => {
+  it('is the least of HRA, rent less 10% of basic, and 50% of basic in a listed city', () => {
+    expect(hraExemption({ hraReceived: 240000, basicSalary: 400000, rentPaid: 360000, city: 'Bengaluru' })).toBe(200000);
+  });
+  it('uses 40% of basic elsewhere', () => {
+    expect(hraExemption({ hraReceived: 240000, basicSalary: 400000, rentPaid: 360000, city: 'Jaipur' })).toBe(160000);
+  });
+  it('is limited by rent paid', () => {
+    expect(hraExemption({ hraReceived: 240000, basicSalary: 400000, rentPaid: 100000, city: 'Pune' })).toBe(60000);
+  });
+  it('is nil without rent', () => {
+    expect(hraExemption({ hraReceived: 240000, basicSalary: 400000, rentPaid: 0, city: 'Pune' })).toBe(0);
+  });
+  it('lowers old-regime tax', () => {
+    const base = { regime: 'OLD' as const, age: 30, grossSalary: 1500000, professionalTax: 2400, employeePf: 21600, declared80C: 0, otherDeductions: 0, hasPan: true };
+    expect(taxForYear({ ...base, hraExemption: 200000 }).annualTax).toBeLessThan(taxForYear(base).annualTax);
   });
 });

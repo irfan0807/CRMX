@@ -94,6 +94,7 @@ export interface AnnualSalaryPicture {
   employeePf: number; // for the year (old regime only, inside the 80C limit)
   declared80C: number; // old regime only
   otherDeductions: number; // old regime only, such as 80D
+  hraExemption?: number; // old regime only, from hraExemption()
   hasPan: boolean;
 }
 
@@ -104,6 +105,7 @@ export function taxForYear(p: AnnualSalaryPicture): { taxableIncome: number; ann
     taxable -= p.professionalTax;
     taxable -= Math.min(150000, p.employeePf + p.declared80C);
     taxable -= p.otherDeductions;
+    taxable -= p.hraExemption || 0;
   }
   taxable = Math.max(0, taxable);
   let annualTax = annualIncomeTax(taxable, p.regime, p.age);
@@ -131,4 +133,21 @@ export function ageOn(dateOfBirth: Date | string | undefined, on: Date): number 
     || (on.getUTCMonth() === dob.getUTCMonth() && on.getUTCDate() < dob.getUTCDate());
   if (beforeBirthday) age--;
   return age;
+}
+
+/**
+ * Cities where the HRA exemption is 50% of salary from 1 April 2026 (Income-tax Rules, 2026);
+ * everywhere else it is 40%.
+ */
+export const HRA_50_PERCENT_CITIES = ['mumbai', 'delhi', 'new delhi', 'kolkata', 'chennai', 'bengaluru', 'bangalore', 'hyderabad', 'pune', 'ahmedabad'];
+
+/**
+ * House rent allowance that is free of tax (old regime only), for a whole year: the least of
+ * the HRA received, rent paid less 10% of salary, and 50% (listed cities) or 40% of salary.
+ * Salary here is basic pay (plus dearness allowance, which CRMX doesn't model).
+ */
+export function hraExemption(a: { hraReceived: number; basicSalary: number; rentPaid: number; city?: string }): number {
+  if (a.hraReceived <= 0 || a.rentPaid <= 0) return 0;
+  const pct = a.city && HRA_50_PERCENT_CITIES.includes(a.city.trim().toLowerCase()) ? 0.5 : 0.4;
+  return Math.max(0, Math.round(Math.min(a.hraReceived, a.rentPaid - 0.1 * a.basicSalary, pct * a.basicSalary)));
 }
