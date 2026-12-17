@@ -63,6 +63,7 @@ const mainNavItems: NavItem[] = [
 
 const adminNavItems: NavItem[] = [
   { title: 'AI Insights', href: '/ai', icon: Brain, permission: 'analytics:read' },
+  { title: 'Companies', href: '/companies', icon: Building2, permission: 'tenants:manage' },
   { title: 'Integrations', href: '/integrations', icon: LinkIcon, permission: 'integrations:read' },
   { title: 'Import Data', href: '/import', icon: Upload, permission: 'import:read' },
   { title: 'Analytics', href: '/analytics', icon: BarChart3, permission: 'analytics:read' },

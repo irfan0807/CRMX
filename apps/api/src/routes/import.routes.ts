@@ -11,6 +11,8 @@ import { authenticate, requirePermissions, AuthRequest } from '../middleware/aut
 import { NotFoundError, BadRequestError } from '../middleware/errorHandler';
 import { logger } from '../utils/logger';
 import { config } from '../config';
+import fs from 'fs';
+import { syncEmployees, IncomingEmployee } from '../services/employee-sync';
 
 const router: IRouter = Router();
 
@@ -19,7 +21,9 @@ router.use(authenticate);
 // Configure multer for file uploads
 const storage = multer.diskStorage({
   destination: (req, file, cb) => {
-    cb(null, config.uploadDir);
+    const dir = path.resolve(config.uploadDir);
+    fs.mkdirSync(dir, { recursive: true });
+    cb(null, dir);
   },
   filename: (req, file, cb) => {
     const uniqueName = `import_${uuidv4()}${path.extname(file.originalname)}`;
@@ -140,12 +144,89 @@ router.get('/templates/:entity', requirePermissions('import:manage'), async (req
   res.send(buffer);
 });
 
+// Column names people actually use in HR exports, mapped to CRMX's fields. Matching ignores case,
+// spaces, dots and underscores, so "Employee ID", "employee_id" and "EmployeeID" are the same.
+const COLUMN_SYNONYMS: Record<string, string[]> = {
+  employeeNumber: ['employeenumber', 'employeeno', 'employeeid', 'empid', 'empno', 'staffid', 'personnelnumber', 'personid', 'pernr', 'employeecode', 'empcode'],
+  firstName: ['firstname', 'givenname', 'fname', 'forename'],
+  lastName: ['lastname', 'surname', 'familyname', 'lname'],
+  fullName: ['name', 'fullname', 'employeename'],
+  email: ['email', 'workemail', 'officialemail', 'officeemail', 'emailaddress', 'emailid', 'companyemail', 'mail'],
+  phone: ['phone', 'mobile', 'mobilenumber', 'phonenumber', 'contactnumber', 'cell'],
+  dateOfBirth: ['dateofbirth', 'dob', 'birthdate'],
+  hireDate: ['hiredate', 'dateofjoining', 'doj', 'joiningdate', 'startdate', 'joindate'],
+  departmentCode: ['departmentcode', 'deptcode', 'costcenter', 'costcentre'],
+  departmentName: ['department', 'departmentname', 'dept', 'deptname', 'division', 'team'],
+  jobTitle: ['jobtitle', 'title', 'designation', 'position', 'role'],
+  managerRef: ['manager', 'managerid', 'manageremployeenumber', 'manageremail', 'reportingmanager', 'reportsto', 'supervisor', 'linemanager', 'managercode'],
+  employmentType: ['employmenttype', 'employeetype', 'contracttype', 'emptype', 'workertype'],
+  status: ['status', 'employmentstatus', 'employeestatus'],
+  gender: ['gender', 'sex'],
+  city: ['city', 'location', 'worklocation', 'office', 'base'],
+  country: ['country'],
+};
+const squash = (s: string) => String(s).toLowerCase().replace(/[\s._\-/()]+/g, '');
+
+function suggestMappings(entity: string, columns: string[]): Record<string, string> {
+  const out: Record<string, string> = {};
+  const taken = new Set<string>();
+  const fields = entity === 'employees'
+    ? Object.keys(COLUMN_SYNONYMS)
+    : [...(entityTemplates[entity]?.requiredFields || []), ...(entityTemplates[entity]?.optionalFields || [])];
+  for (const field of fields) {
+    const names = [squash(field), ...(entity === 'employees' ? COLUMN_SYNONYMS[field] : [])];
+    const col = columns.find((c) => !taken.has(c) && names.includes(squash(c)));
+    if (col) { out[field] = col; taken.add(col); }
+  }
+  return out;
+}
+
+function readRows(filePath: string): Record<string, any>[] {
+  const ext = path.extname(filePath).toLowerCase();
+  if (ext === '.csv') {
+    return csvParse(fs.readFileSync(filePath, 'utf-8'), { columns: true, skip_empty_lines: true, trim: true, bom: true });
+  }
+  const workbook = XLSX.readFile(filePath, { cellDates: true });
+  const sheet = workbook.Sheets[workbook.SheetNames[0]];
+  return XLSX.utils.sheet_to_json(sheet, { defval: '' });
+}
+
+/** Where an import job's file lives. Only the server decides this; a client never sends a path. */
+function jobFilePath(job: { fileUrl: string }) {
+  return path.join(path.resolve(config.uploadDir), path.basename(job.fileUrl));
+}
+
+function mapRow(row: Record<string, any>, mappings: Record<string, string>) {
+  const mapped: Record<string, any> = {};
+  for (const [field, column] of Object.entries(mappings)) {
+    if (column && row[column] !== undefined && row[column] !== '') mapped[field] = row[column];
+  }
+  if ((!mapped.firstName || !mapped.lastName) && mapped.fullName) {
+    const parts = String(mapped.fullName).trim().split(/\s+/);
+    mapped.firstName = mapped.firstName || parts[0];
+    mapped.lastName = mapped.lastName || parts.slice(1).join(' ') || parts[0];
+  }
+  return mapped;
+}
+
+function toIncoming(m: Record<string, any>, rowNumber: number): IncomingEmployee {
+  return {
+    employeeNumber: m.employeeNumber !== undefined ? String(m.employeeNumber) : undefined,
+    firstName: m.firstName, lastName: m.lastName, email: m.email, phone: m.phone !== undefined ? String(m.phone) : undefined,
+    dateOfBirth: parseDate(m.dateOfBirth), hireDate: parseDate(m.hireDate),
+    departmentCode: m.departmentCode, departmentName: m.departmentName, jobTitle: m.jobTitle,
+    managerRef: m.managerRef !== undefined ? String(m.managerRef) : undefined,
+    employmentType: m.employmentType, status: m.status, gender: m.gender, city: m.city, country: m.country,
+    label: `row ${rowNumber}`,
+  };
+}
+
 /**
  * @swagger
  * /import/preview:
  *   post:
  *     tags: [Import]
- *     summary: Preview import file
+ *     summary: Upload a file, check it, and get an import job to run
  *     security:
  *       - bearerAuth: []
  */
@@ -154,91 +235,70 @@ router.post(
   requirePermissions('import:manage'),
   upload.single('file'),
   async (req: AuthRequest, res) => {
-    if (!req.file) {
-      throw new BadRequestError('File is required');
-    }
-
-    const { entity } = req.body;
+    if (!req.file) throw new BadRequestError('File is required');
+    const entity = req.body.entity || 'employees';
     const template = entityTemplates[entity];
-
     if (!template) {
+      fs.rmSync(req.file.path, { force: true });
       throw new BadRequestError(`Import not supported for entity: ${entity}`);
     }
 
-    let rows: Record<string, any>[] = [];
-    const ext = path.extname(req.file.originalname).toLowerCase();
-
+    let rows: Record<string, any>[];
     try {
-      if (ext === '.csv') {
-        const fileContent = require('fs').readFileSync(req.file.path, 'utf-8');
-        rows = csvParse(fileContent, {
-          columns: true,
-          skip_empty_lines: true,
-          trim: true,
-        });
-      } else {
-        const workbook = XLSX.readFile(req.file.path);
-        const sheetName = workbook.SheetNames[0];
-        const sheet = workbook.Sheets[sheetName];
-        rows = XLSX.utils.sheet_to_json(sheet);
-      }
+      rows = readRows(req.file.path);
     } catch (error: any) {
-      throw new BadRequestError(`Failed to parse file: ${error.message}`);
+      fs.rmSync(req.file.path, { force: true });
+      throw new BadRequestError(`Couldn't read the file: ${error.message}`);
+    }
+    if (!rows.length) {
+      fs.rmSync(req.file.path, { force: true });
+      throw new BadRequestError('The file has no rows under the header');
     }
 
-    // Validate rows
-    const validatedRows = rows.map((row, index) => {
+    const columns = Object.keys(rows[0]);
+    const mappings = suggestMappings(entity, columns);
+    const required = entity === 'employees' ? ['email'] : template.requiredFields;
+    const unmapped = required.filter((f) => !mappings[f]);
+    if (entity === 'employees' && !mappings.firstName && !mappings.fullName) unmapped.push('firstName');
+    if (entity === 'employees' && !mappings.lastName && !mappings.fullName) unmapped.push('lastName');
+
+    const validatedRows = rows.slice(0, 100).map((row, index) => {
+      const m = entity === 'employees' ? mapRow(row, mappings) : mapRow(row, mappings);
       const errors: string[] = [];
       const warnings: string[] = [];
-
-      // Check required fields
-      for (const field of template.requiredFields) {
-        if (!row[field] || row[field].toString().trim() === '') {
-          errors.push(`Missing required field: ${field}`);
-        }
+      const need = entity === 'employees' ? ['firstName', 'lastName', 'email'] : template.requiredFields;
+      for (const f of need) if (!m[f] || String(m[f]).trim() === '') errors.push(`Missing ${f}`);
+      if (m.email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(m.email).trim())) errors.push('Invalid email format');
+      for (const f of ['dateOfBirth', 'hireDate', 'startDate', 'endDate', 'purchaseDate', 'warrantyExpiry', 'date']) {
+        if (m[f] && !parseDate(m[f])) warnings.push(`Couldn't read the date in ${f}`);
       }
-
-      // Validate email format
-      if (row.email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(row.email)) {
-        errors.push('Invalid email format');
-      }
-
-      // Validate date formats
-      const dateFields = ['dateOfBirth', 'hireDate', 'startDate', 'endDate', 'purchaseDate', 'warrantyExpiry', 'date'];
-      for (const field of dateFields) {
-        if (row[field]) {
-          const dateValue = parseDate(row[field]);
-          if (!dateValue) {
-            warnings.push(`Invalid date format for ${field}, expected YYYY-MM-DD`);
-          }
-        }
-      }
-
-      return {
-        rowNumber: index + 2, // Account for header row
-        data: row,
-        isValid: errors.length === 0,
-        errors,
-        warnings,
-      };
+      return { rowNumber: index + 2, data: m, isValid: errors.length === 0, errors, warnings };
     });
 
-    const summary = {
-      totalRows: validatedRows.length,
-      validRows: validatedRows.filter((r) => r.isValid).length,
-      invalidRows: validatedRows.filter((r) => !r.isValid).length,
-      rowsWithWarnings: validatedRows.filter((r) => r.warnings.length > 0).length,
-    };
-
-    // Return preview (first 100 rows)
-    res.json({
+    const job = await db.ImportJob.create({
+      tenantId: req.user!.tenantId,
+      userId: req.user!.id,
+      type: entity,
       fileName: req.file.originalname,
-      filePath: req.file.path,
+      fileUrl: path.basename(req.file.path),
+      status: 'PENDING',
+      totalRows: rows.length,
+    });
+
+    res.json({
+      importJobId: job._id,
+      fileName: req.file.originalname,
       entity,
-      summary,
-      preview: validatedRows.slice(0, 100),
-      columns: Object.keys(rows[0] || {}),
-      expectedColumns: [...template.requiredFields, ...template.optionalFields],
+      summary: {
+        totalRows: rows.length,
+        previewedRows: validatedRows.length,
+        validRows: validatedRows.filter((r) => r.isValid).length,
+        invalidRows: validatedRows.filter((r) => !r.isValid).length,
+      },
+      columns,
+      suggestedMappings: mappings,
+      unmappedRequired: unmapped,
+      preview: validatedRows,
     });
   },
 );
@@ -248,7 +308,7 @@ router.post(
  * /import/execute:
  *   post:
  *     tags: [Import]
- *     summary: Execute import
+ *     summary: Run an import job made by /import/preview
  *     security:
  *       - bearerAuth: []
  */
@@ -256,236 +316,100 @@ router.post(
   '/execute',
   requirePermissions('import:manage'),
   validate([
-    body('filePath').notEmpty(),
-    body('entity').isIn(['employees', 'departments', 'attendance', 'leaves', 'assets']),
-    body('columnMappings').isObject(),
+    body('importJobId').isMongoId(),
+    body('columnMappings').optional().isObject(),
+    body('options').optional().isObject(),
   ]),
   async (req: AuthRequest, res) => {
-    const { filePath, entity, columnMappings, options } = req.body;
+    const { importJobId, options = {} } = req.body;
+    const job = await db.ImportJob.findOne({ _id: importJobId, tenantId: req.user!.tenantId });
+    if (!job) throw new NotFoundError('Import job not found');
+    if (job.status !== 'PENDING') throw new BadRequestError(`This import has already run (${job.status.toLowerCase()})`);
+    const file = jobFilePath(job);
+    if (!fs.existsSync(file)) throw new BadRequestError('The uploaded file is gone; upload it again');
 
-    // Create import job
-    const importJob = await db.ImportJob.create({
-      tenantId: req.user!.tenantId,
-      entityType: entity,
-      fileName: path.basename(filePath),
-      filePath,
-      columnMappings,
-      status: 'PROCESSING',
-      startedAt: new Date(),
-      processedBy: req.user!.id,
-    });
+    const rows = readRows(file);
+    const mappings: Record<string, string> = req.body.columnMappings || suggestMappings(job.type, Object.keys(rows[0] || {}));
+    const tenantId = String(req.user!.tenantId);
 
-    // Process import asynchronously
-    processImportAsync(importJob._id.toString(), filePath, entity, columnMappings, options, req.user!.tenantId);
+    if (job.type === 'employees') {
+      // Employees run in the request so a plan-limit refusal comes straight back and nothing is half-done.
+      const claimed = await db.ImportJob.findOneAndUpdate({ _id: job._id, status: 'PENDING' }, { status: 'PROCESSING', startedAt: new Date() });
+      if (!claimed) throw new BadRequestError('This import is already running');
+      try {
+        const incoming = rows.map((r, i) => toIncoming(mapRow(r, mappings), i + 2));
+        const result = await syncEmployees(tenantId, incoming, { source: path.extname(job.fileName).toLowerCase() === '.csv' ? 'CSV' : 'EXCEL', updateExisting: options.updateExisting !== false });
+        const done = result.created + result.updated + result.unchanged;
+        await db.ImportJob.updateOne({ _id: job._id }, {
+          status: result.failed === 0 ? 'COMPLETED' : done === 0 ? 'FAILED' : 'PARTIAL',
+          completedAt: new Date(), totalRows: rows.length, processedRows: rows.length,
+          successRows: done, failedRows: result.failed, importErrors: result.errors.slice(0, 500),
+        });
+        await db.AuditLog.create({ tenantId, userId: req.user!.id, action: 'IMPORT', entityType: 'employee', entityId: String(job._id), newValues: { file: job.fileName, created: result.created, updated: result.updated, failed: result.failed } });
+        fs.rmSync(file, { force: true });
+        return res.json({ importJobId: job._id, status: result.failed === 0 ? 'COMPLETED' : done === 0 ? 'FAILED' : 'PARTIAL', ...result });
+      } catch (e: any) {
+        await db.ImportJob.updateOne({ _id: job._id }, { status: 'FAILED', completedAt: new Date(), importErrors: [{ row: 0, error: e.message }] });
+        throw e;
+      }
+    }
 
-    res.json({
-      message: 'Import started',
-      importJobId: importJob._id,
-    });
+    await db.ImportJob.updateOne({ _id: job._id }, { status: 'PROCESSING', startedAt: new Date() });
+    processImportAsync(String(job._id), file, rows, job.type, mappings, options, tenantId);
+    res.json({ message: 'Import started', importJobId: job._id });
   },
 );
 
-// Async import processor
+// Background processor for the other record types (departments, attendance, leaves, assets).
 async function processImportAsync(
   jobId: string,
   filePath: string,
+  rows: Record<string, any>[],
   entity: string,
   columnMappings: Record<string, string>,
   options: { skipDuplicates?: boolean; updateExisting?: boolean } = {},
   tenantId: string,
 ) {
-  let rows: Record<string, any>[] = [];
-  let totalRows = 0;
-  let successCount = 0;
-  let failedCount = 0;
+  const totalRows = rows.length;
+  let successRows = 0;
+  let failedRows = 0;
   const errorDetails: Array<{ row: number; error: string }> = [];
 
   try {
-    const ext = path.extname(filePath).toLowerCase();
-
-    if (ext === '.csv') {
-      const fileContent = require('fs').readFileSync(filePath, 'utf-8');
-      rows = csvParse(fileContent, {
-        columns: true,
-        skip_empty_lines: true,
-        trim: true,
-      });
-    } else {
-      const workbook = XLSX.readFile(filePath);
-      const sheetName = workbook.SheetNames[0];
-      const sheet = workbook.Sheets[sheetName];
-      rows = XLSX.utils.sheet_to_json(sheet);
-    }
-
-    totalRows = rows.length;
-
     for (let i = 0; i < rows.length; i++) {
-      const row = rows[i];
       const rowNumber = i + 2;
-
       try {
-        // Map columns
-        const mappedData: Record<string, any> = {};
-        for (const [targetField, sourceColumn] of Object.entries(columnMappings)) {
-          if (row[sourceColumn] !== undefined) {
-            mappedData[targetField] = row[sourceColumn];
-          }
-        }
-
+        const mappedData = mapRow(rows[i], columnMappings);
         switch (entity) {
-          case 'employees':
-            await importEmployee(mappedData, tenantId, options);
-            break;
-          case 'departments':
-            await importDepartment(mappedData, tenantId, options);
-            break;
-          case 'attendance':
-            await importAttendance(mappedData, tenantId);
-            break;
-          case 'leaves':
-            await importLeave(mappedData, tenantId);
-            break;
-          case 'assets':
-            await importAsset(mappedData, tenantId, options);
-            break;
+          case 'departments': await importDepartment(mappedData, tenantId, options); break;
+          case 'attendance': await importAttendance(mappedData, tenantId); break;
+          case 'leaves': await importLeave(mappedData, tenantId); break;
+          case 'assets': await importAsset(mappedData, tenantId, options); break;
+          default: throw new Error(`Unknown import type ${entity}`);
         }
-
-        successCount++;
+        successRows++;
       } catch (error: any) {
-        failedCount++;
+        failedRows++;
         errorDetails.push({ row: rowNumber, error: error.message });
-        logger.error('Import row failed', { jobId, rowNumber, error: error.message });
       }
-
-      // Update progress every 100 rows
       if (i % 100 === 0) {
-        await db.ImportJob.findByIdAndUpdate(jobId, {
-          totalRows,
-          successCount,
-          failedCount,
-        });
+        await db.ImportJob.findByIdAndUpdate(jobId, { totalRows, processedRows: i + 1, successRows, failedRows });
       }
     }
-
-    // Finalize import job
     await db.ImportJob.findByIdAndUpdate(jobId, {
-      status: failedCount === 0 ? 'COMPLETED' : failedCount === totalRows ? 'FAILED' : 'PARTIAL',
-      completedAt: new Date(),
-      totalRows,
-      successCount,
-      failedCount,
-      importErrors: errorDetails.length > 0 ? errorDetails : undefined,
+      status: failedRows === 0 ? 'COMPLETED' : failedRows === totalRows ? 'FAILED' : 'PARTIAL',
+      completedAt: new Date(), totalRows, processedRows: totalRows, successRows, failedRows,
+      importErrors: errorDetails.slice(0, 500),
     });
   } catch (error: any) {
     logger.error('Import job failed', { jobId, error: error.message });
-
-    await db.ImportJob.findByIdAndUpdate(jobId, {
-      status: 'FAILED',
-      completedAt: new Date(),
-      totalRows,
-      successCount,
-      failedCount,
-      importErrors: [{ row: 0, error: error.message }],
-    });
+    await db.ImportJob.findByIdAndUpdate(jobId, { status: 'FAILED', completedAt: new Date(), totalRows, successRows, failedRows, importErrors: [{ row: 0, error: error.message }] });
+  } finally {
+    fs.rmSync(filePath, { force: true });
   }
 }
 
-// Entity import functions
-async function importEmployee(
-  data: Record<string, any>,
-  tenantId: string,
-  options: { skipDuplicates?: boolean; updateExisting?: boolean },
-) {
-  const orConditions: any[] = [];
-  if (data.email) orConditions.push({ email: data.email });
-  if (data.employeeNumber) orConditions.push({ employeeNumber: data.employeeNumber });
-
-  const existing = orConditions.length > 0
-    ? await db.Employee.findOne({
-        tenantId,
-        $or: orConditions,
-      })
-    : null;
-
-  if (existing) {
-    if (options.skipDuplicates) {
-      return;
-    }
-    if (options.updateExisting) {
-      await db.Employee.findByIdAndUpdate(existing._id, {
-        firstName: data.firstName,
-        lastName: data.lastName,
-        phone: data.phone,
-        dateOfBirth: parseDate(data.dateOfBirth),
-        gender: data.gender,
-        maritalStatus: data.maritalStatus,
-        nationality: data.nationality,
-        address: data.address,
-        city: data.city,
-        state: data.state,
-        country: data.country,
-        postalCode: data.postalCode,
-        emergencyContact: data.emergencyContactName
-          ? {
-              name: data.emergencyContactName,
-              phone: data.emergencyContactPhone,
-            }
-          : undefined,
-      });
-      return;
-    }
-    throw new Error('Duplicate employee found');
-  }
-
-  // Find department by code
-  let departmentId: string | null = null;
-  if (data.departmentCode) {
-    const dept = await db.Department.findOne({
-      code: data.departmentCode,
-      tenantId,
-    });
-    departmentId = dept?._id?.toString() || null;
-  }
-
-  // Find designation by code
-  let designationId: string | null = null;
-  if (data.designationCode) {
-    const desig = await db.Designation.findOne({
-      code: data.designationCode,
-      tenantId,
-    });
-    designationId = desig?._id?.toString() || null;
-  }
-
-  await db.Employee.create({
-    tenantId,
-    firstName: data.firstName,
-    lastName: data.lastName,
-    email: data.email,
-    employeeNumber: data.employeeNumber || generateEmployeeNumber(),
-    phone: data.phone,
-    dateOfBirth: parseDate(data.dateOfBirth),
-    hireDate: parseDate(data.hireDate) || new Date(),
-    departmentId,
-    designationId,
-    gender: data.gender,
-    maritalStatus: data.maritalStatus,
-    nationality: data.nationality,
-    address: data.address,
-    city: data.city,
-    state: data.state,
-    country: data.country,
-    postalCode: data.postalCode,
-    emergencyContact: data.emergencyContactName
-      ? {
-          name: data.emergencyContactName,
-          phone: data.emergencyContactPhone,
-        }
-      : undefined,
-    status: 'ACTIVE',
-  });
-}
-
+// Entity import functions (employees go through services/employee-sync)
 async function importDepartment(
   data: Record<string, any>,
   tenantId: string,
@@ -708,24 +632,40 @@ async function importAsset(
 }
 
 // Helper functions
-function parseDate(value: any): Date | null {
-  if (!value) return null;
-  if (value instanceof Date) return value;
-  
-  // Try different date formats
-  const formats = [
-    /^\d{4}-\d{2}-\d{2}$/, // YYYY-MM-DD
-    /^\d{2}\/\d{2}\/\d{4}$/, // DD/MM/YYYY
-    /^\d{2}-\d{2}-\d{4}$/, // DD-MM-YYYY
-  ];
+const MONTHS: Record<string, number> = { jan: 0, feb: 1, mar: 2, apr: 3, may: 4, jun: 5, jul: 6, aug: 7, sep: 8, oct: 9, nov: 10, dec: 11 };
 
-  const str = value.toString().trim();
-  const date = new Date(str);
-  
-  if (!isNaN(date.getTime())) {
-    return date;
+/**
+ * Reads the dates HR files carry: 2024-03-15, 15/03/2024 and 15-03-2024 (day first, as in India),
+ * 15-Mar-2024, Excel's own date cells and Excel day numbers. Returns midnight UTC of that day.
+ */
+function parseDate(value: any): Date | null {
+  if (value === undefined || value === null || value === '') return null;
+  const utc = (y: number, m: number, d: number) => {
+    const dt = new Date(Date.UTC(y, m, d));
+    return dt.getUTCFullYear() === y && dt.getUTCMonth() === m && dt.getUTCDate() === d ? dt : null;
+  };
+  if (value instanceof Date) {
+    if (isNaN(value.getTime())) return null;
+    // Excel date cells come back as local midnight, sometimes a few seconds off; round to the nearest day.
+    const t = new Date(value.getTime() + 12 * 3600 * 1000 - value.getTimezoneOffset() * 60000);
+    return utc(t.getUTCFullYear(), t.getUTCMonth(), t.getUTCDate());
   }
-  
+  if (typeof value === 'number' && value > 59 && value < 80000) {
+    // An Excel day number: days since 1899-12-30.
+    return new Date(Date.UTC(1899, 11, 30) + Math.round(value) * 86400000);
+  }
+  const str = String(value).trim();
+  let m = str.match(/^(\d{4})-(\d{1,2})-(\d{1,2})(?:[T ].*)?$/);
+  if (m) return utc(+m[1], +m[2] - 1, +m[3]);
+  m = str.match(/^(\d{1,2})[/.-](\d{1,2})[/.-](\d{4})$/);
+  if (m) return utc(+m[3], +m[2] - 1, +m[1]);
+  m = str.match(/^(\d{1,2})[\s/-]([A-Za-z]{3})[A-Za-z]*[\s/-](\d{2,4})$/);
+  if (m && MONTHS[m[2].toLowerCase()] !== undefined) {
+    const y = m[3].length === 2 ? 2000 + +m[3] : +m[3];
+    return utc(y, MONTHS[m[2].toLowerCase()], +m[1]);
+  }
+  m = str.match(/^\/Date\((-?\d+)(?:[+-]\d+)?\)\/$/); // SAP OData v2
+  if (m) return new Date(+m[1]);
   return null;
 }
 

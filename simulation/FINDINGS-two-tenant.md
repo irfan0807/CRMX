@@ -34,6 +34,20 @@ Ranked by harm to the customer.
 7. **The super admin's head count includes people who left** (658 listed vs 646 current for Supermology, 270 vs 261 for Kairos), so billing by head count would overcharge.
 8. **A busy neighbour slows sign-in.** With both companies' 907 people signing in at 9:30 together, sign-in p95 was about 14.7 s for both (everyone clocked in within 67 s). Supermology alone was 8.9 s in the last round. Password checking is CPU-bound on one server, so one big customer's rush slows every other customer; more API instances behind the load balancer fix this, not code.
 
+## After the fixes
+
+Rerun on 17 Dec 2026 on branch `claude/super-admin-and-import`: 33 of 33 cross-company checks hold, 18 of 18 own checks for each company, 0 server errors (23,996 Supermology and 11,669 Kairos requests).
+
+1. **Switching a company off now works.** Sign-in and every request check that the company is active and paid up; switching Kairos off ended its open sessions at once and switching it back on restored access. The platform owner can't switch off their own company.
+2. **The super admin controls plan, status and limits.** Plan, status, staff limit and admin limit change through the API and the new Companies screen. Lowering a limit below the current head count needs a deliberate "save anyway". Each change is in the audit log, and a company admin trying it gets refused.
+3. **Plan limits are enforced** on hiring, Excel/CSV upload, SAP and Salesforce sync and hand entry. A sheet or sync that would go over is refused whole before anything is saved. Only people still employed count.
+4. **Sign-up goes by email domain only**, so a stranger with a Gmail address can no longer join a company's approval queue.
+5. **One person in two companies can reach both.** Sign-in asks which company when the same email and password fit more than one, and the web sign-in page shows a company picker.
+6. **Stray records are no longer saved** for the other company's employees (attendance and opening leave balances are checked in the database, not just the answer).
+7. **The super admin's head count matches the people still employed** (646 and 261).
+
+Still open: when both companies sign in at 9:30 together on one API server, sign-in p95 is about 14.6 s (Supermology) and 16.3 s (Kairos). This needs more API instances, or a cheaper password check, not a code fix.
+
 ## How to rerun
 
 ```

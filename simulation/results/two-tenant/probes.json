@@ -74,8 +74,8 @@
  {
   "area": "mixed",
   "name": "Kairos admin cannot link: leave balance given to a Supermology employee",
-  "holds": false,
-  "detail": "POST /leaves/balances/opening -> 200, and the link to Supermology was stored"
+  "holds": true,
+  "detail": "POST /leaves/balances/opening -> 200"
  },
  {
   "area": "mixed",
@@ -86,8 +86,8 @@
  {
   "area": "mixed",
   "name": "Kairos admin cannot link: attendance marked for a Supermology employee",
-  "holds": false,
-  "detail": "POST /attendance/bulk -> 200, and the link to Supermology was stored"
+  "holds": true,
+  "detail": "POST /attendance/bulk -> 200"
  },
  {
   "area": "settings",
@@ -116,8 +116,8 @@
  {
   "area": "shared-person",
   "name": "The consultant can sign in to either company from the normal sign-in page",
-  "holds": false,
-  "detail": "Supermology password -> 200 (Supermology); Kairos password -> 401"
+  "holds": true,
+  "detail": "Supermology password -> 200 (Supermology); Kairos password -> 200 (Kairos)"
  },
  {
   "area": "shared-person",
@@ -126,16 +126,22 @@
   "detail": "with company named: Supermology 200, Kairos 200 (the web sign-in page never sends a company)"
  },
  {
+  "area": "shared-person",
+  "name": "With the same password at both, sign-in asks which company",
+  "holds": true,
+  "detail": "sign-in -> 409 offering Kairos Logistics Pvt Ltd, Supermology Pvt Ltd; choosing Kairos -> 200"
+ },
+ {
   "area": "platform",
   "name": "The platform owner sees both companies with plan and head count",
   "holds": true,
-  "detail": "Supermology ENTERPRISE, 658 employees listed (646 current), limit 2000; Kairos PROFESSIONAL, 270 listed (261 current), limit 300"
+  "detail": "Supermology ENTERPRISE, 646 employees listed (646 current), limit 2000; Kairos PROFESSIONAL, 261 listed (261 current), limit 300"
  },
  {
   "area": "platform",
   "name": "The platform owner's head count matches the people still employed",
-  "holds": false,
-  "detail": "listed 658/270 vs current 646/261 (people who left are still counted if these differ)"
+  "holds": true,
+  "detail": "listed 646/261 vs current 646/261 (people who left are still counted if these differ)"
  },
  {
   "area": "platform",
@@ -146,20 +152,26 @@
  {
   "area": "platform",
   "name": "The platform owner can upgrade a company or mark it unpaid",
-  "holds": false,
-  "detail": "PUT answered 200 but the plan is still PROFESSIONAL, limit 300, status ACTIVE"
+  "holds": true,
+  "detail": "PUT answered 200; plan now ENTERPRISE, limit 500, status PAST_DUE"
+ },
+ {
+  "area": "platform",
+  "name": "A company admin cannot raise their own plan limit",
+  "holds": true,
+  "detail": "Kairos admin asking for 5000 seats -> 403"
  },
  {
   "area": "platform",
   "name": "Kairos cannot go past its 300-person plan",
-  "holds": false,
-  "detail": "started at 261, 44 more hired, 0 refused, now 305"
+  "holds": true,
+  "detail": "started at 261, 39 more hired, 5 refused, now 300"
  },
  {
   "area": "platform",
   "name": "A switched-off company loses access",
-  "holds": false,
-  "detail": "after switching Kairos off: open session 200, new sign-in 200"
+  "holds": true,
+  "detail": "after switching Kairos off: open session 403, new sign-in 403"
  },
  {
   "area": "platform",
@@ -168,15 +180,21 @@
   "detail": "Supermology 200"
  },
  {
+  "area": "platform",
+  "name": "The platform owner can switch a company off and back on from CRMX",
+  "holds": true,
+  "detail": "switch off 200, back on 200, sign-in after 200"
+ },
+ {
   "area": "outsiders",
   "name": "A stranger cannot add themselves to Kairos by knowing its id",
-  "holds": false,
-  "detail": "sign-up with Kairos's id answered 201, and a PENDING account now waits in Kairos's approval queue"
+  "holds": true,
+  "detail": "sign-up with Kairos's id answered 422"
  },
  {
   "area": "outsiders",
   "name": "A Supermology address cannot sign up into Kairos",
   "holds": true,
-  "detail": "answered 422"
+  "detail": "answered 400"
  }
 ]

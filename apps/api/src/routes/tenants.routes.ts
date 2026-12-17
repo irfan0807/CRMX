@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { body } from 'express-validator';
-import { Tenant, Role, User, Employee, Department, AuditLog } from '@super-crm/database';
+import { Tenant, Role, User, Employee, Department, AuditLog, Session } from '@super-crm/database';
 import { forgetTenantAccess, seatsInUse } from '../services/tenant-access';
 import { paginate } from '../config/database';
 import { validate } from '../middleware/validate';
@@ -313,7 +313,7 @@ router.post(
     const adminRole = await Role.findOne({ tenantId: tenant._id, name: 'Admin' });
     if (!adminRole) throw new BadRequestError('This tenant has no Admin role');
 
-    const admins = await User.countDocuments({ tenantId: tenant._id, roleId: adminRole._id, deletedAt: null });
+    const admins = await User.countDocuments({ tenantId: tenant._id, roleId: adminRole._id, deletedAt: null, status: 'ACTIVE' });
     if (admins >= (tenant.maxAdmins || 5)) throw new BadRequestError('Admin limit reached for this tenant');
 
     const { email, password, firstName, lastName } = req.body;
@@ -352,6 +352,7 @@ router.delete('/:id/admins/:userId', requirePlatformAdmin, async (req: AuthReque
     throw new BadRequestError('This is the company\'s last active admin. Add another admin first, or pass allowNoAdmin=true.');
   }
   await User.updateOne({ _id: user._id }, { status: 'INACTIVE' });
+  await Session.deleteMany({ userId: user._id });
   await AuditLog.create({ tenantId: tenant._id, userId: req.user!.id, action: 'UPDATE', entityType: 'user', entityId: String(user._id), newValues: { status: 'INACTIVE', reason: 'admin access removed by platform owner' } });
   res.json({ id: user._id, email: user.email, status: 'INACTIVE' });
 });

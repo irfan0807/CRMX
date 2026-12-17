@@ -1,0 +1,253 @@
+{
+ "results": [
+  {
+   "area": "super admin",
+   "what": "Create Supermology (Excel) with its first admin, who can sign in",
+   "holds": true,
+   "detail": "create 201, admin sign-in 200"
+  },
+  {
+   "area": "super admin",
+   "what": "Create Supermology (SAP) with its first admin, who can sign in",
+   "holds": true,
+   "detail": "create 201, admin sign-in 200"
+  },
+  {
+   "area": "super admin",
+   "what": "Create Kairos (Salesforce) with its first admin, who can sign in",
+   "holds": true,
+   "detail": "create 201, admin sign-in 200"
+  },
+  {
+   "area": "super admin",
+   "what": "Create Kairos (by hand) with its first admin, who can sign in",
+   "holds": true,
+   "detail": "create 201, admin sign-in 200"
+  },
+  {
+   "area": "excel",
+   "what": "Preview reads the sheet and matches the HR column names by itself",
+   "holds": true,
+   "detail": "preview 200, 661 rows, 12 columns matched"
+  },
+  {
+   "area": "excel",
+   "what": "Import adds everyone and reports the bad rows",
+   "holds": true,
+   "detail": "200: 658 added, 3 refused (row 660: Missing email; row 661: Email \"not-an-email\" doesn't look like an email address; row 662: Appears twice in this import (SPM9003)), 18 departments made, 657 managers linked, 2.6 s"
+  },
+  {
+   "area": "excel",
+   "what": "Every person matches the sheet: name, number, department, manager, joining date",
+   "holds": true,
+   "detail": "658 people (658 current), 18 departments; wrong: none"
+  },
+  {
+   "area": "excel",
+   "what": "The import shows up in the company's import history",
+   "holds": true,
+   "detail": "job 200: PARTIAL, 658 ok, 3 failed"
+  },
+  {
+   "area": "excel",
+   "what": "Uploading the same sheet again adds no duplicates and changes nothing",
+   "holds": true,
+   "detail": "0 added, 0 updated, 658 unchanged; 658 people"
+  },
+  {
+   "area": "excel",
+   "what": "A finished import cannot be run twice",
+   "holds": true,
+   "detail": "second run of the same job -> 400"
+  },
+  {
+   "area": "excel",
+   "what": "A sheet that would go past the plan is refused whole, nothing half-imported",
+   "holds": true,
+   "detail": "400: \"This import would add 20 employees, but the plan allows 670 and the company has 658. Nothing was imported. Ask your CRMX account manager to raise the limit, or import fewer people.\"; 658 people"
+  },
+  {
+   "area": "excel",
+   "what": "A CSV with a single name column and day-first dates works too",
+   "holds": true,
+   "detail": "200; stored Anaya Rao, joined 2026-08-05"
+  },
+  {
+   "area": "excel",
+   "what": "The server never reads a file path the client sends",
+   "holds": true,
+   "detail": "execute with a server path -> 422"
+  },
+  {
+   "area": "sap",
+   "what": "A wrong SAP password is caught at \"Test connection\" with a plain message",
+   "holds": true,
+   "detail": "\"The system refused the login. Check the username, password or client secret.\""
+  },
+  {
+   "area": "sap",
+   "what": "After fixing just the password, the connection works",
+   "holds": true,
+   "detail": "update 200, test: \"Connected to SAP SuccessFactors\""
+  },
+  {
+   "area": "sap",
+   "what": "The SAP password is stored encrypted and never shown back",
+   "holds": true,
+   "detail": "stored as __enc; screen shows password ********"
+  },
+  {
+   "area": "sap",
+   "what": "A sync that would go past the plan stops before importing anyone",
+   "holds": true,
+   "detail": "FAILED, 0 people; \"This import would add 658 employees, but the plan allows 600 and the company has 0. Nothing was imported. Ask your CRMX account manager to raise the limit, or import fewer people.\""
+  },
+  {
+   "area": "sap",
+   "what": "After the platform owner raises the limit, SAP brings everyone in",
+   "holds": true,
+   "detail": "limit raised 200; sync SUCCESS: 658 added, 0 failed, in 2.1 s over 2 SAP pages"
+  },
+  {
+   "area": "sap",
+   "what": "Every person matches SAP: name, number, department, manager, joining date",
+   "holds": true,
+   "detail": "658 people (658 current), 18 departments; wrong: none"
+  },
+  {
+   "area": "sap",
+   "what": "The next sync picks up leavers, a department move and a new joiner",
+   "holds": true,
+   "detail": "1 added, 3 updated; 2 of 2 leavers marked as left; mover now in Finance; new joiner's manager linked"
+  },
+  {
+   "area": "sap",
+   "what": "Repeated syncs never duplicate anyone",
+   "holds": true,
+   "detail": "659 people after three syncs (expected 659)"
+  },
+  {
+   "area": "salesforce",
+   "what": "Salesforce can be added and tested",
+   "holds": true,
+   "detail": "create 201, test: \"Connected to Salesforce\""
+  },
+  {
+   "area": "salesforce",
+   "what": "Salesforce brings everyone in, page by page",
+   "holds": true,
+   "detail": "SUCCESS: 270 added, 0 failed, in 1.0 s over 2 pages"
+  },
+  {
+   "area": "salesforce",
+   "what": "A second sync started while one runs is refused",
+   "holds": true,
+   "detail": "second sync -> 400"
+  },
+  {
+   "area": "salesforce",
+   "what": "Every person matches Salesforce: name, number, department, manager",
+   "holds": true,
+   "detail": "270 people (270 current), 10 departments; wrong: none"
+  },
+  {
+   "area": "salesforce",
+   "what": "The client secret is stored encrypted",
+   "holds": true,
+   "detail": "stored as __enc"
+  },
+  {
+   "area": "salesforce",
+   "what": "Kairos's admin cannot run Supermology's SAP connection",
+   "holds": true,
+   "detail": "-> 404"
+  },
+  {
+   "area": "salesforce",
+   "what": "Kairos's admin cannot run or see Supermology's Excel upload",
+   "holds": true,
+   "detail": "execute -> 404"
+  },
+  {
+   "area": "manual",
+   "what": "Everyone can be entered by hand, with departments and managers",
+   "holds": true,
+   "detail": "270 entered, 0 refused, 5.2 s through the API"
+  },
+  {
+   "area": "manual",
+   "what": "What was typed matches the source",
+   "holds": true,
+   "detail": "270 people (270 current), 10 departments; wrong: none"
+  },
+  {
+   "area": "manual",
+   "what": "Adding person 271 on a 270-person plan is refused with a clear reason",
+   "holds": true,
+   "detail": "400: \"Your plan allows 270 employees and you have 270. Ask your CRMX account manager to raise the limit.\""
+  },
+  {
+   "area": "super admin",
+   "what": "The platform owner sees every company with plan, limit and current head count",
+   "holds": true,
+   "detail": "A 659/670, B 657/800 (2 leavers not counted), C 270/300, D 270/270"
+  },
+  {
+   "area": "super admin",
+   "what": "A company admin cannot change their own plan",
+   "holds": true,
+   "detail": "-> 403"
+  },
+  {
+   "area": "super admin",
+   "what": "Lowering a limit below the current head count needs a deliberate yes",
+   "holds": true,
+   "detail": "-> 400: \"This company has 270 employees, more than the new limit of 100. Send allowBelowCurrent: true to set it anyway (no one is removed; new hires are blocked).\""
+  },
+  {
+   "area": "super admin",
+   "what": "An upgrade takes effect at once: the next hire goes through",
+   "holds": true,
+   "detail": "upgrade 200, next hire 201"
+  },
+  {
+   "area": "super admin",
+   "what": "The platform owner sees a company's admins and can't remove the last one by accident",
+   "holds": true,
+   "detail": "1 admin listed; removing the only one -> 400"
+  },
+  {
+   "area": "super admin",
+   "what": "Add a second admin, stay within the admin limit, and remove the first",
+   "holds": true,
+   "detail": "add 201, a third past the limit of 2 -> 400, remove 200, removed admin's sign-in 401, open session 401, new admin's sign-in 200"
+  },
+  {
+   "area": "super admin",
+   "what": "Suspend a company: its open sessions and sign-ins stop at once, others carry on, and it comes back",
+   "holds": true,
+   "detail": "suspend 200; open session 403, sign-in 403 (\"This company's CRMX subscription is not active. Contact your CRMX account manager.\"); other company 200; reactivate 200; session after 200"
+  },
+  {
+   "area": "super admin",
+   "what": "The platform owner can't switch off their own company by mistake",
+   "holds": true,
+   "detail": "-> 400"
+  },
+  {
+   "area": "super admin",
+   "what": "Every plan and status change is written to the audit log",
+   "holds": true,
+   "detail": "4 tenant entries for this company"
+  },
+  {
+   "area": "security",
+   "what": "In production, SAP or Salesforce addresses pointing at our own servers are refused",
+   "holds": true,
+   "detail": "5 of 5 internal or malformed addresses refused"
+  }
+ ],
+ "requests": 351,
+ "server5xx": 0,
+ "errorSamples": {}
+}

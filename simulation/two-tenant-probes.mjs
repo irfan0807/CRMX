@@ -178,7 +178,10 @@ for (const [m, path, body, label] of mixes) {
   let crossed = false;
   if (r.ok) {
     // Did it really store a link to the other company? Look for Supermology ids in what came back or was written.
-    crossed = foreignIds(r.data, KRS.S.tenantId).length > 0;
+    // Bulk endpoints answer 200 with a per-row error list that names the refused id, so for those
+    // only what reached the database counts.
+    const dbChecked = path === '/attendance/bulk' || path.includes('balances/opening');
+    crossed = !dbChecked && foreignIds(r.data, KRS.S.tenantId).length > 0;
     if (!crossed && path === `/employees/${krsEmpId}`) crossed = String((await snapshot('employees', krsEmpId))?.managerId) === spmEmpId;
     if (!crossed && path.startsWith('/departments/')) { const d = await snapshot('departments', krsDeptId); crossed = String(d?.headId) === spmEmpId || String(d?.parentId) === spmDeptId; }
     if (!crossed && path === '/attendance/bulk') crossed = !!(await db.collection('attendancerecords').findOne({ employeeId: new mongoose.Types.ObjectId(spmEmpId), date: { $gte: new Date('2026-12-14'), $lt: new Date('2026-12-15') }, tenantId: new mongoose.Types.ObjectId(KRS.S.tenantId) }));
@@ -224,6 +227,19 @@ for (const [m, path, body, label] of mixes) {
   const lS2 = await api.post('/auth/login', { body: { email, password: pwS, tenantId: SPM.S.tenantId } });
   const lK2 = await api.post('/auth/login', { body: { email, password: pwK, tenantId: KRS.S.tenantId } });
   probe('shared-person', 'Naming the company at sign-in works for both', lS2.ok && lK2.ok, `with company named: Supermology ${lS2.status}, Kairos ${lK2.status} (the web sign-in page never sends a company)`);
+  // Same password at both: CRMX must ask which company, not pick one silently.
+  const email3 = `hr.partner.${randomBytes(3).toString('hex')}@ledgerpartners.in`;
+  const pw3 = `Hp!${randomBytes(9).toString('base64url')}`;
+  // Kairos's plan allows 3 admins and already has them, so the platform owner raises it first.
+  await api.put(`/tenants/${KRS.S.tenantId}`, { token: tok.platform, body: { maxAdmins: 5 } });
+  const r1 = await api.post(`/tenants/${SPM.S.tenantId}/admins`, { token: tok.platform, body: { email: email3, password: pw3, firstName: 'Ravi', lastName: 'Partner' } });
+  const r2 = await api.post(`/tenants/${KRS.S.tenantId}/admins`, { token: tok.platform, body: { email: email3, password: pw3, firstName: 'Ravi', lastName: 'Partner' } });
+  if (!r1.ok || !r2.ok) console.log(`adding Ravi: Supermology ${r1.status}, Kairos ${r2.status} ${JSON.stringify(r2.data)}`);
+  const both = await api.post('/auth/login', { body: { email: email3, password: pw3 } });
+  const names3 = (both.data?.companies || []).map((c) => c.name).sort().join(', ');
+  const pick = both.data?.companies?.find((c) => c.name.startsWith('Kairos'));
+  const picked = pick ? await api.post('/auth/login', { body: { email: email3, password: pw3, tenantId: pick.tenantId } }) : { ok: false, status: 'n/a' };
+  probe('shared-person', 'With the same password at both, sign-in asks which company', both.status === 409 && (both.data?.companies || []).length === 2 && picked.ok, `sign-in -> ${both.status}${names3 ? ` offering ${names3}` : ''}; choosing Kairos -> ${picked.status}`);
 }
 
 // ---------------------------------------------------------------------------
@@ -242,10 +258,13 @@ for (const [m, path, body, label] of mixes) {
 
   const up = await api.put(`/tenants/${KRS.S.tenantId}`, { token: tok.platform, body: { subscriptionTier: 'ENTERPRISE', maxEmployees: 500, subscriptionStatus: 'PAST_DUE' } });
   const t1 = await db.collection('tenants').findOne({ _id: new mongoose.Types.ObjectId(KRS.S.tenantId) });
-  probe('platform', 'The platform owner can upgrade a company or mark it unpaid', up.ok && t1.subscriptionTier === 'ENTERPRISE' && t1.maxEmployees === 500, `PUT answered ${up.status} but the plan is still ${t1.subscriptionTier}, limit ${t1.maxEmployees}, status ${t1.subscriptionStatus}`);
+  probe('platform', 'The platform owner can upgrade a company or mark it unpaid', up.ok && t1.subscriptionTier === 'ENTERPRISE' && t1.maxEmployees === 500, `PUT answered ${up.status}; plan now ${t1.subscriptionTier}, limit ${t1.maxEmployees}, status ${t1.subscriptionStatus}`);
 
-  // Kairos is on a 300-person plan. Hire past it.
-  const cap = t1.maxEmployees;
+  // Put Kairos back on its 300-person plan, then hire past it.
+  const back = await api.put(`/tenants/${KRS.S.tenantId}`, { token: tok.platform, body: { subscriptionTier: 'PROFESSIONAL', maxEmployees: 300, subscriptionStatus: 'ACTIVE' } });
+  const kAdminChange = await api.put(`/tenants/${KRS.S.tenantId}`, { token: tok.krsAdmin, body: { maxEmployees: 5000 } });
+  probe('platform', "A company admin cannot raise their own plan limit", !kAdminChange.ok, `Kairos admin asking for 5000 seats -> ${kAdminChange.status}`);
+  const cap = back.ok ? 300 : t1.maxEmployees;
   const now = await actual(KRS.S.tenantId);
   let made = 0; let refused = 0;
   for (let i = 0; i < cap - now + 5; i++) {
@@ -256,14 +275,18 @@ for (const [m, path, body, label] of mixes) {
   const finalK = await actual(KRS.S.tenantId);
   probe('platform', `Kairos cannot go past its ${cap}-person plan`, finalK <= cap, `started at ${now}, ${made} more hired, ${refused} refused, now ${finalK}`);
 
-  // Suspension: the owner switches a company off (directly in the database, as the API has no way).
-  await db.collection('tenants').updateOne({ _id: new mongoose.Types.ObjectId(KRS.S.tenantId) }, { $set: { isActive: false, subscriptionStatus: 'CANCELLED' } });
+  // Suspension: the owner switches a company off through the API (the database is the fallback for older builds).
+  const off = await api.put(`/tenants/${KRS.S.tenantId}`, { token: tok.platform, body: { subscriptionStatus: 'SUSPENDED' } });
+  if (!off.ok) await db.collection('tenants').updateOne({ _id: new mongoose.Types.ObjectId(KRS.S.tenantId) }, { $set: { isActive: false, subscriptionStatus: 'CANCELLED' } });
   const stillIn = await api.get('/employees', { token: tok.krsAdmin, query: { limit: 1 } });
   const newLogin = await api.post('/auth/login', { body: { email: KRS.hr.email, password: KRS.password } });
   probe('platform', 'A switched-off company loses access', !stillIn.ok && !newLogin.ok, `after switching Kairos off: open session ${stillIn.status}, new sign-in ${newLogin.status}`);
   const spmStill = await api.get('/employees', { token: tok.spmAdmin, query: { limit: 1 } });
   probe('platform', 'Switching one company off leaves the other working', spmStill.ok, `Supermology ${spmStill.status}`);
-  await db.collection('tenants').updateOne({ _id: new mongoose.Types.ObjectId(KRS.S.tenantId) }, { $set: { isActive: true, subscriptionStatus: t1.subscriptionStatus } });
+  const on = await api.put(`/tenants/${KRS.S.tenantId}`, { token: tok.platform, body: { subscriptionStatus: 'ACTIVE', isActive: true } });
+  if (!on.ok) await db.collection('tenants').updateOne({ _id: new mongoose.Types.ObjectId(KRS.S.tenantId) }, { $set: { isActive: true, subscriptionStatus: 'ACTIVE' } });
+  const backIn = await api.post('/auth/login', { body: { email: KRS.hr.email, password: KRS.password } });
+  probe('platform', 'The platform owner can switch a company off and back on from CRMX', off.ok && on.ok && backIn.ok, `switch off ${off.status}, back on ${on.status}, sign-in after ${backIn.status}`);
 }
 
 // ---------------------------------------------------------------------------

@@ -8,6 +8,11 @@ import { validate } from '../middleware/validate';
 import { authenticate, requirePermissions, AuthRequest } from '../middleware/auth';
 import { NotFoundError, BadRequestError } from '../middleware/errorHandler';
 import { logger } from '../utils/logger';
+import { encryptSecrets, decryptSecrets, maskSecrets } from '../services/secrets';
+import { outbound } from '../services/connectors/outbound';
+import { testSuccessFactors, fetchSuccessFactorsEmployees } from '../services/connectors/successfactors';
+import { testSalesforce, fetchSalesforceEmployees } from '../services/connectors/salesforce';
+import { syncEmployees } from '../services/employee-sync';
 
 const router: ReturnType<typeof Router> = Router();
 
@@ -65,13 +70,7 @@ router.get('/:id', requirePermissions('integrations:read'), async (req: AuthRequ
 
   // Mask sensitive credentials
   const plain = integration.toObject();
-  const sanitized = {
-    ...plain,
-    credentials: Object.keys(plain.credentials ?? {}).reduce(
-      (acc, key) => ({ ...acc, [key]: '********' }),
-      {},
-    ),
-  };
+  const sanitized = { ...plain, credentials: maskSecrets(plain.credentials as any) };
 
   res.json(sanitized);
 });
@@ -89,7 +88,7 @@ router.post(
   '/',
   requirePermissions('integrations:manage'),
   validate([
-    body('type').isIn(['SAP', 'QUICKBOOKS', 'XERO', 'SLACK', 'TEAMS', 'GOOGLE_WORKSPACE', 'AZURE_AD', 'CUSTOM_API']),
+    body('type').isIn(['SAP', 'SALESFORCE', 'QUICKBOOKS', 'XERO', 'SLACK', 'TEAMS', 'GOOGLE_WORKSPACE', 'AZURE_AD', 'CUSTOM_API']),
     body('name').notEmpty().trim(),
     body('credentials').isObject(),
   ]),
@@ -120,7 +119,7 @@ router.post(
       type,
       name,
       description,
-      credentials,
+      credentials: encryptSecrets(credentials),
       settings: settings || {},
       syncFrequency: syncFrequency || 'DAILY',
       fieldMappings: fieldMappings || {},
@@ -139,7 +138,8 @@ router.post(
       userAgent: req.get('user-agent'),
     });
 
-    res.status(201).json(integration);
+    const created = integration.toObject();
+    res.status(201).json({ ...created, credentials: maskSecrets(created.credentials as any) });
   },
 );
 
@@ -165,14 +165,21 @@ router.put(
       throw new NotFoundError('Integration not found');
     }
 
-    const { name, description, credentials, settings, syncFrequency, fieldMappings, isActive } = req.body;
+    const { name, description, settings, syncFrequency, fieldMappings, isActive } = req.body;
+    // Keep the stored secret where the screen sends back the mask instead of a new value.
+    let credentials: Record<string, unknown> | undefined;
+    if (req.body.credentials && typeof req.body.credentials === 'object') {
+      const merged = { ...decryptSecrets(integration.credentials as any) };
+      for (const [k, v] of Object.entries(req.body.credentials)) if (v !== '********') merged[k] = v;
+      credentials = encryptSecrets(merged);
+    }
 
     const updated = await Integration.findByIdAndUpdate(
       req.params.id,
       {
         name,
         description,
-        credentials: credentials || undefined,
+        credentials,
         settings,
         syncFrequency,
         fieldMappings,
@@ -181,7 +188,8 @@ router.put(
       { new: true, runValidators: true },
     );
 
-    res.json(updated);
+    const out = updated!.toObject();
+    res.json({ ...out, credentials: maskSecrets(out.credentials as any) });
   },
 );
 
@@ -209,22 +217,21 @@ router.post(
 
     let success = false;
     let message = '';
-    const credentials = integration.credentials as Record<string, any>;
+    const credentials = decryptSecrets(integration.credentials as any);
 
     try {
       switch (integration.type) {
-        case 'SAP':
-          // Test SAP connection
-          const sapResponse = await axios.get(`${credentials.baseUrl}/sap/opu/odata/sap/API_BUSINESS_PARTNER`, {
-            auth: {
-              username: credentials.username,
-              password: credentials.password,
-            },
-            timeout: 10000,
-          });
-          success = sapResponse.status === 200;
-          message = 'SAP connection successful';
+        case 'SAP': {
+          const r = await testSuccessFactors(credentials);
+          success = r.ok; message = r.message;
           break;
+        }
+
+        case 'SALESFORCE': {
+          const r = await testSalesforce(credentials);
+          success = r.ok; message = r.message;
+          break;
+        }
 
         case 'SLACK':
           // Test Slack connection
@@ -248,7 +255,7 @@ router.post(
 
         case 'CUSTOM_API':
           // Test custom API endpoint
-          const customResponse = await axios.get(credentials.testEndpoint || credentials.baseUrl, {
+          const customResponse = await outbound({ method: 'GET', url: credentials.testEndpoint || credentials.baseUrl,
             headers: credentials.headers || {},
             timeout: 10000,
           });
@@ -261,7 +268,8 @@ router.post(
       }
     } catch (error: any) {
       success = false;
-      message = error.message || 'Connection test failed';
+      const status = error?.response?.status;
+      message = status === 401 || status === 403 ? 'The system refused the login. Check the username, password or client secret.' : error.message || 'Connection test failed';
       logger.error('Integration test failed', { integrationId: String(integration._id), error: error.message });
     }
 
@@ -303,6 +311,9 @@ router.post(
 
     const { entities, direction } = req.body;
 
+    const running = await SyncLog.findOne({ integrationId: integration._id, status: 'IN_PROGRESS', startedAt: { $gt: new Date(Date.now() - 30 * 60000) } });
+    if (running) throw new BadRequestError('A sync is already running for this connection');
+
     // Create sync log
     const syncLog = await SyncLog.create({
       tenantId: req.user!.tenantId,
@@ -337,77 +348,36 @@ async function processSyncAsync(
   const errors: string[] = [];
 
   try {
-    const credentials = integration.credentials as Record<string, any>;
-    const fieldMappings = integration.fieldMappings as Record<string, Record<string, string>>;
+    const credentials = decryptSecrets(integration.credentials as any);
 
     switch (integration.type) {
       case 'SAP':
-        // Sync employees from SAP
-        if (!entities || entities.includes('employees')) {
-          try {
-            const response = await axios.get(`${credentials.baseUrl}/sap/opu/odata/sap/API_BUSINESS_PARTNER`, {
-              auth: {
-                username: credentials.username,
-                password: credentials.password,
-              },
-              params: {
-                $filter: "BusinessPartnerCategory eq '1'", // Employees
-                $top: 1000,
-              },
-            });
-
-            const sapEmployees = response.data.d?.results || [];
-
-            for (const sapEmp of sapEmployees) {
-              recordsProcessed++;
-              try {
-                const employeeData = mapFields(sapEmp, fieldMappings.employees || {});
-                
-                const existing = await Employee.findOne({
-                  tenantId,
-                  $or: [
-                    { externalId: sapEmp.BusinessPartner },
-                    { email: employeeData.email },
-                  ],
-                });
-
-                if (existing) {
-                  await Employee.updateOne({ _id: existing._id }, employeeData);
-                  recordsUpdated++;
-                } else {
-                  await Employee.create({
-                    ...employeeData,
-                    tenantId,
-                    externalId: sapEmp.BusinessPartner,
-                  });
-                  recordsCreated++;
-                }
-              } catch (error: any) {
-                recordsFailed++;
-                errors.push(`Employee ${sapEmp.BusinessPartner}: ${error.message}`);
-              }
-            }
-          } catch (error: any) {
-            errors.push(`SAP Employee sync failed: ${error.message}`);
-          }
-        }
+      case 'SALESFORCE': {
+        if (entities && !entities.includes('employees')) break;
+        const people = integration.type === 'SAP'
+          ? await fetchSuccessFactorsEmployees(credentials)
+          : await fetchSalesforceEmployees(credentials);
+        const result = await syncEmployees(String(tenantId), people, {
+          source: integration.type === 'SAP' ? 'SAP' : 'SALESFORCE',
+          updateExisting: integration.settings?.updateExisting !== false,
+        });
+        recordsProcessed += result.total;
+        recordsCreated += result.created;
+        recordsUpdated += result.updated;
+        recordsFailed += result.failed;
+        errors.push(...result.errors.slice(0, 200).map((e) => `${e.row}: ${e.error}`));
+        if (result.departmentsCreated) errors.push(`Note: ${result.departmentsCreated} departments created, ${result.managersLinked} managers linked`);
         break;
+      }
 
       case 'CUSTOM_API':
         // Generic API sync
         if (credentials.syncEndpoints) {
           for (const endpoint of credentials.syncEndpoints) {
             try {
-              const response = await axios.get(`${credentials.baseUrl}${endpoint.path}`, {
-                headers: credentials.headers || {},
-              });
-
-              const records = response.data.data || response.data || [];
-              for (const record of records) {
-                recordsProcessed++;
-                // Process based on entity type defined in endpoint
-                logger.info('Processing custom API record', { endpoint: endpoint.path, record });
-              }
+              const response = await outbound({ method: 'GET', url: `${credentials.baseUrl}${endpoint.path}`, headers: credentials.headers || {} });
+              const records = (response.data as any)?.data || response.data || [];
+              for (const _record of records) recordsProcessed++;
             } catch (error: any) {
               errors.push(`Endpoint ${endpoint.path}: ${error.message}`);
             }
@@ -420,7 +390,7 @@ async function processSyncAsync(
     await SyncLog.updateOne(
       { _id: syncLogId },
       {
-        status: recordsFailed > 0 ? 'PARTIAL' : 'SUCCESS',
+        status: recordsFailed === 0 ? 'SUCCESS' : recordsFailed >= recordsProcessed ? 'FAILED' : 'PARTIAL',
         completedAt: new Date(),
         recordsProcessed,
         recordsCreated,
@@ -456,17 +426,6 @@ async function processSyncAsync(
       { status: 'ERROR', lastError: error.message },
     );
   }
-}
-
-// Field mapping helper
-function mapFields(source: Record<string, any>, mappings: Record<string, string>): Record<string, any> {
-  const result: Record<string, any> = {};
-  for (const [targetField, sourceField] of Object.entries(mappings)) {
-    if (source[sourceField] !== undefined) {
-      result[targetField] = source[sourceField];
-    }
-  }
-  return result;
 }
 
 /**

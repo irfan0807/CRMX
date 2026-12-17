@@ -18,8 +18,8 @@ export class AppError extends Error {
 }
 
 export class BadRequestError extends AppError {
-  constructor(message: string = 'Bad request') {
-    super(message, 400);
+  constructor(message: string = 'Bad request', details?: Record<string, unknown>) {
+    super(message, 400, details);
   }
 }
 

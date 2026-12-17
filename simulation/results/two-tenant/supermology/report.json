@@ -1,5 +1,5 @@
 {
- "durationSec": 409,
+ "durationSec": 438,
  "people": 658,
  "logins": 658,
  "requests": 23996,
@@ -108,7 +108,7 @@
   {
    "id": "attendance.clock-in-date",
    "ok": true,
-   "detail": "clock-ins made at 08:13 IST on 2026-12-17 were stored under {\"2026-12-17\":646}"
+   "detail": "clock-ins made at 08:38 IST on 2026-12-17 were stored under {\"2026-12-17\":646}"
   },
   {
    "id": "payroll.2026-10.everyone-paid",
@@ -154,7 +154,7 @@
   {
    "id": "onboard.tenant-created",
    "ok": true,
-   "detail": "tenant 6b234ab57fa2a981268c23cd"
+   "detail": "tenant 6b23503d6c08d4ac330f1876"
   },
   {
    "id": "onboard.first-admin-via-api",
@@ -219,7 +219,7 @@
   {
    "id": "payroll.2026-10.run-time",
    "ok": true,
-   "detail": "646 payslips in 9.3 s (one API call per person; there is no bulk payroll run)"
+   "detail": "646 payslips in 10.2 s (one API call per person; there is no bulk payroll run)"
   },
   {
    "id": "payroll.2026-10.duplicate-blocked",
@@ -229,7 +229,7 @@
   {
    "id": "payroll.2026-11.run-time",
    "ok": true,
-   "detail": "646 payslips in 9.0 s (one API call per person; there is no bulk payroll run)"
+   "detail": "646 payslips in 9.9 s (one API call per person; there is no bulk payroll run)"
   },
   {
    "id": "payroll.2026-11.duplicate-blocked",
@@ -239,12 +239,12 @@
   {
    "id": "rush.everyone-in",
    "ok": true,
-   "detail": "646 people signed in and clocked in in 66.9 s; sign-in p95 14554 ms"
+   "detail": "646 people signed in and clocked in in 68.7 s; sign-in p95 14585 ms"
   },
   {
    "id": "rush.double-tap-handled",
    "ok": true,
-   "detail": "double taps: 409+200, 200+409, 200+409, 200+409, 200+400, 400+200, 200+400, 409+200, 200+409, 200+400, 200+409, 200+400, 200+400, 409+200, 200+409, 200+400, 200+400, 200+409, 200+400, 200+400, 200+409, 409+200"
+   "detail": "double taps: 200+409, 200+400, 200+409, 200+409, 200+400, 200+409, 200+400, 200+409, 200+400, 409+200, 400+200, 200+409, 200+409, 200+400, 200+409, 200+400, 200+409, 200+409, 200+409, 200+409, 200+409, 409+200"
   },
   {
    "id": "rush.office-nat-sign-in-limit",
@@ -376,9 +376,9 @@
    "client4xx": 1,
    "server5xx": 0,
    "networkErr": 0,
-   "p50": 2104,
-   "p95": 14523,
-   "max": 14631
+   "p50": 2509,
+   "p95": 14559,
+   "max": 16494
   },
   {
    "route": "POST /users",
@@ -387,9 +387,9 @@
    "client4xx": 0,
    "server5xx": 0,
    "networkErr": 0,
-   "p50": 3125,
-   "p95": 3527,
-   "max": 3846
+   "p50": 3376,
+   "p95": 4576,
+   "max": 5125
   },
   {
    "route": "POST /attendance/bulk",
@@ -398,31 +398,9 @@
    "client4xx": 0,
    "server5xx": 0,
    "networkErr": 0,
-   "p50": 244,
-   "p95": 729,
-   "max": 2533
-  },
-  {
-   "route": "POST /ai/analyze/hr",
-   "requests": 11,
-   "ok": 11,
-   "client4xx": 0,
-   "server5xx": 0,
-   "networkErr": 0,
-   "p50": 488,
-   "p95": 668,
-   "max": 668
-  },
-  {
-   "route": "POST /ai/chat",
-   "requests": 164,
-   "ok": 164,
-   "client4xx": 0,
-   "server5xx": 0,
-   "networkErr": 0,
-   "p50": 458,
-   "p95": 632,
-   "max": 717
+   "p50": 249,
+   "p95": 713,
+   "max": 2229
   },
   {
    "route": "POST /ai/generate/report",
@@ -431,9 +409,42 @@
    "client4xx": 0,
    "server5xx": 0,
    "networkErr": 0,
+   "p50": 494,
+   "p95": 697,
+   "max": 697
+  },
+  {
+   "route": "POST /ai/chat",
+   "requests": 164,
+   "ok": 164,
+   "client4xx": 0,
+   "server5xx": 0,
+   "networkErr": 0,
+   "p50": 470,
+   "p95": 650,
+   "max": 706
+  },
+  {
+   "route": "POST /employees",
+   "requests": 658,
+   "ok": 658,
+   "client4xx": 0,
+   "server5xx": 0,
+   "networkErr": 0,
    "p50": 399,
-   "p95": 575,
-   "max": 575
+   "p95": 603,
+   "max": 917
+  },
+  {
+   "route": "POST /ai/analyze/hr",
+   "requests": 11,
+   "ok": 11,
+   "client4xx": 0,
+   "server5xx": 0,
+   "networkErr": 0,
+   "p50": 419,
+   "p95": 593,
+   "max": 593
   },
   {
    "route": "POST /ai/predict/attrition",
@@ -442,20 +453,9 @@
    "client4xx": 0,
    "server5xx": 0,
    "networkErr": 0,
-   "p50": 379,
-   "p95": 553,
-   "max": 553
-  },
-  {
-   "route": "POST /attendance/clock-out",
-   "requests": 646,
-   "ok": 646,
-   "client4xx": 0,
-   "server5xx": 0,
-   "networkErr": 0,
-   "p50": 300,
-   "p95": 524,
-   "max": 2101
+   "p50": 383,
+   "p95": 579,
+   "max": 579
   }
  ],
  "errorSamples": {},
@@ -468,47 +468,39 @@
      "active": 646,
      "byDepartment": [
       {
-       "department": "Enterprise Sales",
-       "count": 32
-      },
-      {
-       "department": "IT and Security",
-       "count": 19
-      },
-      {
-       "department": "Leadership",
-       "count": 1
-      },
-      {
        "department": "Sales",
        "count": 1
+      },
+      {
+       "department": "Product Engineering",
+       "count": 139
+      },
+      {
+       "department": "Product and Design",
+       "count": 33
       },
       {
        "department": "Legal and Compliance",
        "count": 5
       },
       {
-       "department": "Platform Engineering",
-       "count": 80
+       "department": "Engineering",
+       "count": 1
       },
       {
-       "department": "Finance and Accounts",
-       "count": 20
+       "department": "Operations and Admin",
+       "count": 39
       },
       {
-       "department": "Inside Sales",
+       "department": "Enterprise Sales",
        "count": 32
       },
       {
-       "department": "Data and AI",
-       "count": 50
+       "department": "Leadership",
+       "count": 1
       },
       {
-       "department": "Quality Engineering",
-       "count": 57
-      },
-      {
-       "department": "Product and Design",
+       "department": "DevOps and SRE",
        "count": 33
       },
       {
@@ -516,28 +508,36 @@
        "count": 25
       },
       {
-       "department": "Customer Success and Support",
-       "count": 59
+       "department": "Finance and Accounts",
+       "count": 20
       },
       {
        "department": "People and HR",
        "count": 20
       },
       {
-       "department": "Operations and Admin",
-       "count": 39
+       "department": "Data and AI",
+       "count": 50
       },
       {
-       "department": "DevOps and SRE",
-       "count": 33
+       "department": "Platform Engineering",
+       "count": 80
       },
       {
-       "department": "Product Engineering",
-       "count": 139
+       "department": "Inside Sales",
+       "count": 32
       },
       {
-       "department": "Engineering",
-       "count": 1
+       "department": "Customer Success and Support",
+       "count": 59
+      },
+      {
+       "department": "Quality Engineering",
+       "count": 57
+      },
+      {
+       "department": "IT and Security",
+       "count": 19
       }
      ],
      "recentHires": 8
@@ -556,7 +556,7 @@
     },
     "birthdays": [
      {
-      "id": "6b234abd7fa2a981268c4574",
+      "id": "6b2350476c08d4ac330f406a",
       "firstName": "Tarun",
       "lastName": "Naidu",
       "dateOfBirth": "1997-12-24T00:00:00.000Z",
@@ -565,7 +565,7 @@
       }
      },
      {
-      "id": "6b234ab77fa2a981268c2962",
+      "id": "6b23503f6c08d4ac330f1f04",
       "firstName": "Priya",
       "lastName": "Raman",
       "dateOfBirth": "1993-12-23T00:00:00.000Z",
@@ -574,7 +574,7 @@
       }
      },
      {
-      "id": "6b234abd7fa2a981268c45ba",
+      "id": "6b2350476c08d4ac330f4088",
       "firstName": "Jasleen",
       "lastName": "Fernandes",
       "dateOfBirth": "1996-12-19T00:00:00.000Z",
@@ -583,7 +583,7 @@
       }
      },
      {
-      "id": "6b234abd7fa2a981268c46ac",
+      "id": "6b2350486c08d4ac330f41bc",
       "firstName": "Kiran",
       "lastName": "Bhatt",
       "dateOfBirth": "1994-12-20T00:00:00.000Z",
@@ -592,7 +592,7 @@
       }
      },
      {
-      "id": "6b234ab97fa2a981268c30a0",
+      "id": "6b2350426c08d4ac330f285a",
       "firstName": "Srinivas",
       "lastName": "Banerjee",
       "dateOfBirth": "1997-12-20T00:00:00.000Z",
@@ -609,12 +609,12 @@
    "data": {
     "genderDistribution": [
      {
-      "_id": "FEMALE",
-      "count": 230
-     },
-     {
       "_id": "MALE",
       "count": 416
+     },
+     {
+      "_id": "FEMALE",
+      "count": 230
      }
     ],
     "ageDistribution": {
@@ -660,139 +660,85 @@
      "year": 2026
     },
     "dailyAttendance": {
-     "2026-12-01": {
-      "LATE": 106,
-      "HALF_DAY": 2,
-      "ABSENT": 1,
+     "2026-12-08": {
       "PRESENT": 393,
-      "WORK_FROM_HOME": 77
+      "ABSENT": 5,
+      "LATE": 121,
+      "WORK_FROM_HOME": 73
      },
-     "2026-12-14": {
-      "ABSENT": 3,
+     "2026-12-11": {
+      "WORK_FROM_HOME": 58,
+      "ABSENT": 4,
       "HALF_DAY": 2,
-      "LATE": 115,
-      "WORK_FROM_HOME": 73,
-      "PRESENT": 402
+      "LATE": 107,
+      "PRESENT": 408
      },
      "2026-12-07": {
+      "LATE": 116,
+      "PRESENT": 394,
       "WORK_FROM_HOME": 66,
       "ABSENT": 2,
-      "PRESENT": 394,
-      "LATE": 116,
       "HALF_DAY": 2
      },
-     "2026-12-02": {
-      "WORK_FROM_HOME": 79,
-      "HALF_DAY": 3,
-      "PRESENT": 381,
-      "ABSENT": 1,
-      "LATE": 106
-     },
-     "2026-12-15": {
-      "ABSENT": 1,
-      "HALF_DAY": 3,
-      "WORK_FROM_HOME": 77,
-      "PRESENT": 426,
-      "LATE": 98
-     },
-     "2026-12-09": {
-      "WORK_FROM_HOME": 77,
-      "LATE": 103,
+     "2026-12-14": {
+      "WORK_FROM_HOME": 73,
+      "PRESENT": 402,
       "ABSENT": 3,
-      "PRESENT": 401,
+      "LATE": 115,
       "HALF_DAY": 2
      },
-     "2026-12-03": {
-      "WORK_FROM_HOME": 70,
-      "PRESENT": 385,
-      "ABSENT": 2,
-      "LATE": 111
+     "2026-12-01": {
+      "WORK_FROM_HOME": 77,
+      "LATE": 106,
+      "ABSENT": 1,
+      "HALF_DAY": 2,
+      "PRESENT": 393
      },
      "2026-12-10": {
-      "LATE": 111,
       "PRESENT": 396,
       "HALF_DAY": 3,
       "ABSENT": 1,
-      "WORK_FROM_HOME": 65
-     },
-     "2026-12-11": {
-      "PRESENT": 408,
-      "WORK_FROM_HOME": 58,
-      "LATE": 107,
-      "ABSENT": 4,
-      "HALF_DAY": 2
-     },
-     "2026-12-08": {
-      "WORK_FROM_HOME": 73,
-      "PRESENT": 393,
-      "LATE": 121,
-      "ABSENT": 5
+      "WORK_FROM_HOME": 65,
+      "LATE": 111
      },
      "2026-12-04": {
-      "LATE": 107,
-      "WORK_FROM_HOME": 70,
       "HALF_DAY": 1,
-      "PRESENT": 393
+      "PRESENT": 393,
+      "WORK_FROM_HOME": 70,
+      "LATE": 107
+     },
+     "2026-12-15": {
+      "PRESENT": 426,
+      "WORK_FROM_HOME": 77,
+      "HALF_DAY": 3,
+      "LATE": 98,
+      "ABSENT": 1
      },
      "2026-12-17": {
       "PRESENT": 646
+     },
+     "2026-12-02": {
+      "LATE": 106,
+      "HALF_DAY": 3,
+      "WORK_FROM_HOME": 79,
+      "ABSENT": 1,
+      "PRESENT": 381
+     },
+     "2026-12-09": {
+      "PRESENT": 401,
+      "HALF_DAY": 2,
+      "WORK_FROM_HOME": 77,
+      "ABSENT": 3,
+      "LATE": 103
+     },
+     "2026-12-03": {
+      "LATE": 111,
+      "PRESENT": 385,
+      "ABSENT": 2,
+      "WORK_FROM_HOME": 70
      }
     },
     "departmentAttendance": [
-     {
-      "departmentName": "Leadership",
-      "present": 11,
-      "absent": 0,
-      "total": 12
-     },
-     {
-      "departmentName": "Customer Success and Support",
-      "present": 451,
-      "absent": 2,
-      "total": 640
-     },
-     {
-      "departmentName": "Operations and Admin",
-      "present": 291,
-      "absent": 0,
-      "total": 430
-     },
-     {
-      "departmentName": "IT and Security",
-      "present": 151,
-      "absent": 1,
-      "total": 214
-     },
-     {
-      "departmentName": "Marketing",
-      "present": 206,
-      "absent": 0,
-      "total": 270
-     },
-     {
-      "departmentName": "Data and AI",
-      "present": 389,
-      "absent": 0,
-      "total": 546
-     },
-     {
-      "departmentName": "Legal and Compliance",
-      "present": 42,
-      "absent": 0,
-      "total": 55
-     },
-     {
-      "departmentName": "People and HR",
-      "present": 149,
-      "absent": 0,
-      "total": 215
-     },
-     {
-      "departmentName": "Inside Sales",
-      "present": 255,
-      "absent": 1,
-      "total": 361
-     },
      {
       "departmentName": "Product Engineering",
       "present": 1080,
@@ -806,12 +752,6 @@
       "total": 605
      },
      {
-      "departmentName": "Engineering",
-      "present": 7,
-      "absent": 0,
-      "total": 10
-     },
-     {
       "departmentName": "DevOps and SRE",
       "present": 255,
       "absent": 0,
@@ -822,6 +762,48 @@
       "present": 7,
       "absent": 0,
       "total": 8
+     },
+     {
+      "departmentName": "Engineering",
+      "present": 7,
+      "absent": 0,
+      "total": 10
+     },
+     {
+      "departmentName": "Data and AI",
+      "present": 389,
+      "absent": 0,
+      "total": 546
+     },
+     {
+      "departmentName": "Inside Sales",
+      "present": 255,
+      "absent": 1,
+      "total": 361
+     },
+     {
+      "departmentName": "People and HR",
+      "present": 149,
+      "absent": 0,
+      "total": 215
+     },
+     {
+      "departmentName": "Product and Design",
+      "present": 261,
+      "absent": 0,
+      "total": 361
+     },
+     {
+      "departmentName": "Leadership",
+      "present": 11,
+      "absent": 0,
+      "total": 12
+     },
+     {
+      "departmentName": "IT and Security",
+      "present": 151,
+      "absent": 1,
+      "total": 214
      },
      {
       "departmentName": "Platform Engineering",
@@ -842,10 +824,28 @@
       "total": 223
      },
      {
-      "departmentName": "Product and Design",
-      "present": 261,
+      "departmentName": "Marketing",
+      "present": 206,
       "absent": 0,
-      "total": 361
+      "total": 270
+     },
+     {
+      "departmentName": "Customer Success and Support",
+      "present": 451,
+      "absent": 2,
+      "total": 640
+     },
+     {
+      "departmentName": "Operations and Admin",
+      "present": 291,
+      "absent": 0,
+      "total": 430
+     },
+     {
+      "departmentName": "Legal and Compliance",
+      "present": 42,
+      "absent": 0,
+      "total": 55
      }
     ],
     "summary": {
@@ -920,76 +920,76 @@
     "newHiresThisMonth": 6,
     "byDepartment": [
      {
-      "departmentId": "6b234ab67fa2a981268c24ce",
-      "_count": 82
-     },
-     {
-      "departmentId": "6b234ab67fa2a981268c246a",
-      "_count": 20
-     },
-     {
-      "departmentId": "6b234ab67fa2a981268c24b5",
-      "_count": 6
-     },
-     {
-      "departmentId": "6b234ab67fa2a981268c243a",
-      "_count": 1
-     },
-     {
-      "departmentId": "6b234ab67fa2a981268c240b",
-      "_count": 1
-     },
-     {
-      "departmentId": "6b234ab67fa2a981268c245a",
-      "_count": 60
-     },
-     {
-      "departmentId": "6b234ab67fa2a981268c244a",
-      "_count": 27
-     },
-     {
-      "departmentId": "6b234ab67fa2a981268c242c",
-      "_count": 33
-     },
-     {
-      "departmentId": "6b234ab67fa2a981268c247a",
-      "_count": 20
-     },
-     {
-      "departmentId": "6b234ab67fa2a981268c24e1",
+      "departmentId": "6b23503e6c08d4ac330f1997",
       "_count": 58
      },
      {
-      "departmentId": "6b234ab67fa2a981268c24ec",
-      "_count": 50
-     },
-     {
-      "departmentId": "6b234ab67fa2a981268c250a",
-      "_count": 32
-     },
-     {
-      "departmentId": "6b234ab67fa2a981268c24f4",
-      "_count": 33
-     },
-     {
-      "departmentId": "6b234ab67fa2a981268c248d",
-      "_count": 40
-     },
-     {
-      "departmentId": "6b234ab67fa2a981268c24a7",
-      "_count": 20
-     },
-     {
-      "departmentId": "6b234ab67fa2a981268c2500",
-      "_count": 32
-     },
-     {
-      "departmentId": "6b234ab67fa2a981268c24d7",
+      "departmentId": "6b23503e6c08d4ac330f1995",
       "_count": 142
      },
      {
-      "departmentId": "6b234ab67fa2a981268c241c",
+      "departmentId": "6b23503e6c08d4ac330f18db",
+      "_count": 33
+     },
+     {
+      "departmentId": "6b23503e6c08d4ac330f196f",
+      "_count": 6
+     },
+     {
+      "departmentId": "6b23503e6c08d4ac330f18ed",
       "_count": 1
+     },
+     {
+      "departmentId": "6b23503e6c08d4ac330f192b",
+      "_count": 20
+     },
+     {
+      "departmentId": "6b23503e6c08d4ac330f18cb",
+      "_count": 1
+     },
+     {
+      "departmentId": "6b23503e6c08d4ac330f194c",
+      "_count": 40
+     },
+     {
+      "departmentId": "6b23503e6c08d4ac330f19a8",
+      "_count": 32
+     },
+     {
+      "departmentId": "6b23503e6c08d4ac330f18bc",
+      "_count": 1
+     },
+     {
+      "departmentId": "6b23503e6c08d4ac330f19aa",
+      "_count": 33
+     },
+     {
+      "departmentId": "6b23503e6c08d4ac330f18fe",
+      "_count": 27
+     },
+     {
+      "departmentId": "6b23503e6c08d4ac330f191e",
+      "_count": 20
+     },
+     {
+      "departmentId": "6b23503e6c08d4ac330f1999",
+      "_count": 50
+     },
+     {
+      "departmentId": "6b23503e6c08d4ac330f1993",
+      "_count": 82
+     },
+     {
+      "departmentId": "6b23503e6c08d4ac330f1961",
+      "_count": 20
+     },
+     {
+      "departmentId": "6b23503e6c08d4ac330f19bb",
+      "_count": 32
+     },
+     {
+      "departmentId": "6b23503e6c08d4ac330f190e",
+      "_count": 60
      }
     ],
     "byEmploymentType": [
@@ -1004,12 +1004,12 @@
     ],
     "byStatus": [
      {
-      "employmentStatus": "ACTIVE",
-      "_count": 646
-     },
-     {
       "employmentStatus": "TERMINATED",
       "_count": 12
+     },
+     {
+      "employmentStatus": "ACTIVE",
+      "_count": 646
      }
     ]
    }
@@ -1048,12 +1048,11 @@
    "status": 200,
    "data": [
     {
-     "_id": "6b234b128d90fe0b28264c93",
-     "year": 2026,
-     "employeeId": "6b234ab67fa2a981268c264e",
+     "_id": "6b2350ab8d90fe0b2830aa02",
+     "employeeId": "6b23503f6c08d4ac330f1b76",
      "leaveTypeId": {
-      "_id": "6b234ab67fa2a981268c251c",
-      "tenantId": "6b234ab57fa2a981268c23cd",
+      "_id": "6b23503e6c08d4ac330f19d0",
+      "tenantId": "6b23503d6c08d4ac330f1876",
       "name": "Casual Leave",
       "code": "CL",
       "defaultDays": 12,
@@ -1066,27 +1065,28 @@
       "allowEncashment": false,
       "color": "#3B82F6",
       "isActive": true,
-      "createdAt": "2026-12-17T02:36:38.578Z",
-      "updatedAt": "2026-12-17T02:36:38.578Z",
+      "createdAt": "2026-12-17T03:00:14.830Z",
+      "updatedAt": "2026-12-17T03:00:14.830Z",
       "__v": 0,
-      "id": "6b234ab67fa2a981268c251c"
+      "id": "6b23503e6c08d4ac330f19d0"
      },
+     "year": 2026,
      "__v": 0,
      "allocated": 12,
      "carryForward": 0,
-     "createdAt": "2026-12-17T02:38:10.282Z",
+     "createdAt": "2026-12-17T03:02:03.358Z",
      "pending": 0,
-     "tenantId": "6b234ab57fa2a981268c23cd",
-     "updatedAt": "2026-12-17T02:41:48.006Z",
+     "tenantId": "6b23503d6c08d4ac330f1876",
+     "updatedAt": "2026-12-17T03:05:51.807Z",
      "used": 4,
-     "id": "6b234b128d90fe0b28264c93"
+     "id": "6b2350ab8d90fe0b2830aa02"
     },
     {
-     "_id": "6b234b128d90fe0b28264c94",
-     "employeeId": "6b234ab67fa2a981268c264e",
+     "_id": "6b2350ab8d90fe0b2830aa03",
+     "employeeId": "6b23503f6c08d4ac330f1b76",
      "leaveTypeId": {
-      "_id": "6b234ab67fa2a981268c2527",
-      "tenantId": "6b234ab57fa2a981268c23cd",
+      "_id": "6b23503e6c08d4ac330f19da",
+      "tenantId": "6b23503d6c08d4ac330f1876",
       "name": "Sick Leave",
       "code": "SL",
       "defaultDays": 12,
@@ -1098,28 +1098,28 @@
       "allowEncashment": false,
       "color": "#3B82F6",
       "isActive": true,
-      "createdAt": "2026-12-17T02:36:38.597Z",
-      "updatedAt": "2026-12-17T02:36:38.597Z",
+      "createdAt": "2026-12-17T03:00:14.842Z",
+      "updatedAt": "2026-12-17T03:00:14.842Z",
       "__v": 0,
-      "id": "6b234ab67fa2a981268c2527"
+      "id": "6b23503e6c08d4ac330f19da"
      },
      "year": 2026,
      "__v": 0,
      "allocated": 12,
      "carryForward": 0,
-     "createdAt": "2026-12-17T02:38:10.282Z",
+     "createdAt": "2026-12-17T03:02:03.358Z",
      "pending": 0,
-     "tenantId": "6b234ab57fa2a981268c23cd",
-     "updatedAt": "2026-12-17T02:38:10.282Z",
+     "tenantId": "6b23503d6c08d4ac330f1876",
+     "updatedAt": "2026-12-17T03:02:03.358Z",
      "used": 1,
-     "id": "6b234b128d90fe0b28264c94"
+     "id": "6b2350ab8d90fe0b2830aa03"
     },
     {
-     "_id": "6b234b128d90fe0b28264c95",
-     "employeeId": "6b234ab67fa2a981268c264e",
+     "_id": "6b2350ab8d90fe0b2830aa04",
+     "year": 2026,
      "leaveTypeId": {
-      "_id": "6b234ab67fa2a981268c2531",
-      "tenantId": "6b234ab57fa2a981268c23cd",
+      "_id": "6b23503e6c08d4ac330f19e5",
+      "tenantId": "6b23503d6c08d4ac330f1876",
       "name": "Earned Leave",
       "code": "EL",
       "defaultDays": 18,
@@ -1132,29 +1132,28 @@
       "allowEncashment": false,
       "color": "#3B82F6",
       "isActive": true,
-      "createdAt": "2026-12-17T02:36:38.610Z",
-      "updatedAt": "2026-12-17T02:36:38.610Z",
+      "createdAt": "2026-12-17T03:00:14.860Z",
+      "updatedAt": "2026-12-17T03:00:14.860Z",
       "__v": 0,
-      "id": "6b234ab67fa2a981268c2531"
+      "id": "6b23503e6c08d4ac330f19e5"
      },
-     "year": 2026,
+     "employeeId": "6b23503f6c08d4ac330f1b76",
      "__v": 0,
      "allocated": 18,
      "carryForward": 0,
-     "createdAt": "2026-12-17T02:38:10.282Z",
+     "createdAt": "2026-12-17T03:02:03.358Z",
      "pending": 0,
-     "tenantId": "6b234ab57fa2a981268c23cd",
-     "updatedAt": "2026-12-17T02:41:17.791Z",
+     "tenantId": "6b23503d6c08d4ac330f1876",
+     "updatedAt": "2026-12-17T03:05:22.181Z",
      "used": 11,
-     "id": "6b234b128d90fe0b28264c95"
+     "id": "6b2350ab8d90fe0b2830aa04"
     },
     {
-     "_id": "6b234b128d90fe0b28264c96",
-     "year": 2026,
-     "employeeId": "6b234ab67fa2a981268c264e",
+     "_id": "6b2350ab8d90fe0b2830aa05",
+     "employeeId": "6b23503f6c08d4ac330f1b76",
      "leaveTypeId": {
-      "_id": "6b234ab67fa2a981268c253b",
-      "tenantId": "6b234ab57fa2a981268c23cd",
+      "_id": "6b23503e6c08d4ac330f19ee",
+      "tenantId": "6b23503d6c08d4ac330f1876",
       "name": "Maternity Leave",
       "code": "ML",
       "defaultDays": 182,
@@ -1167,20 +1166,21 @@
       "applicableGender": "FEMALE",
       "color": "#3B82F6",
       "isActive": true,
-      "createdAt": "2026-12-17T02:36:38.624Z",
-      "updatedAt": "2026-12-17T02:36:38.624Z",
+      "createdAt": "2026-12-17T03:00:14.880Z",
+      "updatedAt": "2026-12-17T03:00:14.880Z",
       "__v": 0,
-      "id": "6b234ab67fa2a981268c253b"
+      "id": "6b23503e6c08d4ac330f19ee"
      },
+     "year": 2026,
      "__v": 0,
      "allocated": 182,
      "carryForward": 0,
-     "createdAt": "2026-12-17T02:38:10.282Z",
+     "createdAt": "2026-12-17T03:02:03.358Z",
      "pending": 0,
-     "tenantId": "6b234ab57fa2a981268c23cd",
-     "updatedAt": "2026-12-17T02:38:10.282Z",
+     "tenantId": "6b23503d6c08d4ac330f1876",
+     "updatedAt": "2026-12-17T03:02:03.358Z",
      "used": 0,
-     "id": "6b234b128d90fe0b28264c96"
+     "id": "6b2350ab8d90fe0b2830aa05"
     }
    ]
   },
@@ -1188,23 +1188,23 @@
    "status": 200,
    "data": [
     {
-     "_id": "6b234ab57fa2a981268c23d0",
-     "tenantId": "6b234ab57fa2a981268c23cd",
+     "_id": "6b23503d6c08d4ac330f187a",
+     "tenantId": "6b23503d6c08d4ac330f1876",
      "name": "Admin",
      "permissions": [
       "*"
      ],
      "isSystem": true,
      "__v": 0,
-     "createdAt": "2026-12-17T02:36:37.569Z",
-     "updatedAt": "2026-12-17T02:36:37.569Z",
+     "createdAt": "2026-12-17T03:00:13.878Z",
+     "updatedAt": "2026-12-17T03:00:13.878Z",
      "_count": {
       "users": 2
      }
     },
     {
-     "_id": "6b234ab57fa2a981268c23d3",
-     "tenantId": "6b234ab57fa2a981268c23cd",
+     "_id": "6b23503d6c08d4ac330f187d",
+     "tenantId": "6b23503d6c08d4ac330f1876",
      "name": "Employee",
      "permissions": [
       "read:self",
@@ -1213,15 +1213,15 @@
      ],
      "isSystem": true,
      "__v": 0,
-     "createdAt": "2026-12-17T02:36:37.569Z",
-     "updatedAt": "2026-12-17T02:36:37.569Z",
+     "createdAt": "2026-12-17T03:00:13.878Z",
+     "updatedAt": "2026-12-17T03:00:13.878Z",
      "_count": {
       "users": 551
      }
     },
     {
-     "_id": "6b234ab57fa2a981268c23d1",
-     "tenantId": "6b234ab57fa2a981268c23cd",
+     "_id": "6b23503d6c08d4ac330f187b",
+     "tenantId": "6b23503d6c08d4ac330f1876",
      "name": "HR Manager",
      "permissions": [
       "employees:read",
@@ -1249,15 +1249,15 @@
      ],
      "isSystem": true,
      "__v": 0,
-     "createdAt": "2026-12-17T02:36:37.569Z",
-     "updatedAt": "2026-12-17T02:36:37.569Z",
+     "createdAt": "2026-12-17T03:00:13.878Z",
+     "updatedAt": "2026-12-17T03:00:13.878Z",
      "_count": {
       "users": 17
      }
     },
     {
-     "_id": "6b234ab57fa2a981268c23d2",
-     "tenantId": "6b234ab57fa2a981268c23cd",
+     "_id": "6b23503d6c08d4ac330f187c",
+     "tenantId": "6b23503d6c08d4ac330f1876",
      "name": "Manager",
      "permissions": [
       "employees:read",
@@ -1271,8 +1271,8 @@
      ],
      "isSystem": true,
      "__v": 0,
-     "createdAt": "2026-12-17T02:36:37.569Z",
-     "updatedAt": "2026-12-17T02:36:37.569Z",
+     "createdAt": "2026-12-17T03:00:13.878Z",
+     "updatedAt": "2026-12-17T03:00:13.878Z",
      "_count": {
       "users": 88
      }
@@ -1282,7 +1282,7 @@
   "/tenants/current": {
    "status": 200,
    "data": {
-    "_id": "6b234ab57fa2a981268c23cd",
+    "_id": "6b23503d6c08d4ac330f1876",
     "name": "Supermology Pvt Ltd",
     "slug": "supermology",
     "domain": "supermology.in",
@@ -1292,14 +1292,16 @@
     "maxAdmins": 10,
     "billingEmail": "billing@supermology.in",
     "isActive": true,
-    "createdAt": "2026-12-17T02:36:37.564Z",
-    "updatedAt": "2026-12-17T02:36:37.564Z",
+    "createdAt": "2026-12-17T03:00:13.872Z",
+    "updatedAt": "2026-12-17T03:00:13.872Z",
     "__v": 0,
-    "id": "6b234ab57fa2a981268c23cd",
+    "id": "6b23503d6c08d4ac330f1876",
     "_count": {
      "users": 658,
-     "employees": 658,
-     "departments": 18
+     "employees": 646,
+     "everEmployed": 658,
+     "departments": 18,
+     "admins": 2
     }
    }
   }

@@ -76,6 +76,10 @@ router.post(
     if (matches.length === 0) {
       throw new UnauthorizedError('Invalid credentials');
     }
+    // An account that was switched off doesn't need a choice; only offer the ones that can sign in.
+    if (matches.length > 1 && matches.some((m) => m.status === 'ACTIVE')) {
+      for (let i = matches.length - 1; i >= 0; i--) if (matches[i].status !== 'ACTIVE') matches.splice(i, 1);
+    }
     if (matches.length > 1) {
       // The same password works in several companies: let the person pick one.
       throw new AppError('Choose which company to sign in to', 409, {

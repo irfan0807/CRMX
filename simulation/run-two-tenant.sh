@@ -7,7 +7,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 DB=${SIM_DB:-crmx_two_tenant}
-ROOT=simulation/results/two-tenant
+ROOT=${SIM_ROOT:-simulation/results/two-tenant}
+REL=${ROOT#simulation/}
 export MONGODB_URI="mongodb://127.0.0.1:27017/$DB"
 export SIM_MONGODB_URI="$MONGODB_URI"
 export JWT_SECRET=sim-only-jwt-secret-not-for-production
@@ -37,12 +38,14 @@ for i in $(seq 1 30); do curl -sf http://127.0.0.1:4000/health >/dev/null && cur
 for c in supermology kairos; do [ -f simulation/data/$c.json ] || node simulation/generate-company.mjs --company $c; done
 
 export SIM_RUSH_BARRIER="$PWD/$ROOT/barrier" SIM_RUSH_PARTIES=2
-SIM_COMPANY=supermology SIM_RESULTS=results/two-tenant/supermology CRMX_API_LIMITED=http://127.0.0.1:4001/api/v1 \
+SIM_COMPANY=supermology SIM_RESULTS=$REL/supermology CRMX_API_LIMITED=http://127.0.0.1:4001/api/v1 \
   node simulation/simulate.mjs >"$ROOT/supermology/simulate.log" 2>&1 & S1=$!
-SIM_COMPANY=kairos SIM_RESULTS=results/two-tenant/kairos node simulation/simulate.mjs >"$ROOT/kairos/simulate.log" 2>&1 & S2=$!
+SIM_COMPANY=kairos SIM_RESULTS=$REL/kairos node simulation/simulate.mjs >"$ROOT/kairos/simulate.log" 2>&1 & S2=$!
 rc=0; wait $S1 || rc=$?; wait $S2 || rc=$?
 [ $rc -eq 0 ] || { echo "a simulation failed, see $ROOT/*/simulate.log"; exit $rc; }
 
-SIM_COMPANY=supermology SIM_RESULTS=results/two-tenant/supermology node simulation/verify.mjs >"$ROOT/supermology/verify.log" 2>&1 || true
-SIM_COMPANY=kairos SIM_RESULTS=results/two-tenant/kairos node simulation/verify.mjs >"$ROOT/kairos/verify.log" 2>&1 || true
+# The demo only needs the two companies at work, not the checks that follow.
+[ "${SKIP_PROBES:-}" = 1 ] && exit 0
+SIM_COMPANY=supermology SIM_RESULTS=$REL/supermology node simulation/verify.mjs >"$ROOT/supermology/verify.log" 2>&1 || true
+SIM_COMPANY=kairos SIM_RESULTS=$REL/kairos node simulation/verify.mjs >"$ROOT/kairos/verify.log" 2>&1 || true
 SIM_RESULTS_ROOT=$ROOT node simulation/two-tenant-probes.mjs | tee "$ROOT/probes.log"

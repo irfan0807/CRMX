@@ -106,8 +106,8 @@ export interface ApiError {
 
 // Auth API
 export const authApi = {
-  login: (email: string, password: string) =>
-    api.post('/auth/login', { email, password }),
+  login: (email: string, password: string, tenantId?: string) =>
+    api.post('/auth/login', tenantId ? { email, password, tenantId } : { email, password }),
   register: (data: { email: string; password: string; firstName: string; lastName: string }) =>
     api.post('/auth/register', data),
   logout: () => api.post('/auth/logout'),
@@ -289,17 +289,29 @@ export const assetsApi = {
 export const importApi = {
   downloadTemplate: (type: string) =>
     api.get(`/import/templates/${type}`, { responseType: 'blob' }),
+  // Uploads the file; the answer holds an importJobId, the columns found and suggested matches.
   previewFile: (data: FormData) =>
     api.post('/import/preview', data, {
       headers: { 'Content-Type': 'multipart/form-data' },
     }),
-  executeImport: (data: FormData) =>
-    api.post('/import/execute', data, {
-      headers: { 'Content-Type': 'multipart/form-data' },
-    }),
+  // Runs an upload that was previewed. The server keeps the file; only its job id is sent.
+  executeImport: (data: { importJobId: string; columnMappings?: Record<string, string>; options?: Record<string, unknown> }) =>
+    api.post('/import/execute', data),
   getJobs: (params?: Record<string, unknown>) =>
     api.get('/import/jobs', { params }),
   getJobById: (id: string) => api.get(`/import/jobs/${id}`),
+};
+
+// Platform owner: customer companies
+export const tenantsApi = {
+  getAll: (params?: Record<string, unknown>) => api.get('/tenants', { params }),
+  getById: (id: string) => api.get(`/tenants/${id}`),
+  create: (data: Record<string, unknown>) => api.post('/tenants', data),
+  update: (id: string, data: Record<string, unknown>) => api.put(`/tenants/${id}`, data),
+  getAdmins: (id: string) => api.get(`/tenants/${id}/admins`),
+  addAdmin: (id: string, data: { email: string; firstName: string; lastName: string; password: string }) =>
+    api.post(`/tenants/${id}/admins`, data),
+  removeAdmin: (id: string, userId: string) => api.delete(`/tenants/${id}/admins/${userId}`),
 };
 
 // Analytics API

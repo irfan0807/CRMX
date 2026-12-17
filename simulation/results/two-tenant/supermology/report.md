@@ -6,7 +6,7 @@
 
 ## Checks
 
-- OK `onboard.tenant-created`: tenant 6b234ab57fa2a981268c23cd
+- OK `onboard.tenant-created`: tenant 6b23503d6c08d4ac330f1876
 - OK `onboard.first-admin-via-api`: POST /tenants/:id/admins -> 201 
 - OK `setup.payroll-config-inr`: currency=INR, 5-day week
 - OK `setup.departments`: 18/18
@@ -19,12 +19,12 @@
 - OK `roles.after-admin-fix`: Manager GET /employees with the default role -> 200
 - OK `leave.opening-balance-import`: 2560 opening balances imported through POST /leaves/balances/opening, 0 failed
 - OK `perf.duplicate-review-blocked`: 400,400,400,400,400
-- OK `payroll.2026-10.run-time`: 646 payslips in 9.3 s (one API call per person; there is no bulk payroll run)
+- OK `payroll.2026-10.run-time`: 646 payslips in 10.2 s (one API call per person; there is no bulk payroll run)
 - OK `payroll.2026-10.duplicate-blocked`: 0/10 second payslips created for the same month
-- OK `payroll.2026-11.run-time`: 646 payslips in 9.0 s (one API call per person; there is no bulk payroll run)
+- OK `payroll.2026-11.run-time`: 646 payslips in 9.9 s (one API call per person; there is no bulk payroll run)
 - OK `payroll.2026-11.duplicate-blocked`: 0/10 second payslips created for the same month
-- OK `rush.everyone-in`: 646 people signed in and clocked in in 66.9 s; sign-in p95 14554 ms
-- OK `rush.double-tap-handled`: double taps: 409+200, 200+409, 200+409, 200+409, 200+400, 400+200, 200+400, 409+200, 200+409, 200+400, 200+409, 200+400, 200+400, 409+200, 200+409, 200+400, 200+400, 200+409, 200+400, 200+400, 200+409, 409+200
+- OK `rush.everyone-in`: 646 people signed in and clocked in in 68.7 s; sign-in p95 14585 ms
+- OK `rush.double-tap-handled`: double taps: 200+409, 200+400, 200+409, 200+409, 200+400, 200+409, 200+400, 200+409, 200+400, 409+200, 400+200, 200+409, 200+409, 200+400, 200+409, 200+400, 200+409, 200+409, 200+409, 200+409, 200+409, 409+200
 - OK `rush.office-nat-sign-in-limit`: 0 of 200 colleagues behind one office IP got "Too many requests" at sign-in
 - OK `rush.office-nat-browsing-limit`: 0 of 1200 requests from the same office were refused as too many
 - OK `rush.password-guessing-stopped`: 25 wrong passwords for one account: refused as too many from attempt 21
@@ -59,7 +59,7 @@
 - OK `leave.double-approve`: 0 of 34 requests approved twice when manager and HR clicked together
 - OK `leave.balances`: 0 of 2632 leave balances wrong (used off by 0.0 days in total, pending off by 0.0)
 - OK `attendance.uploads-saved`: 29595 of 29595 uploaded days saved
-- OK `attendance.clock-in-date`: clock-ins made at 08:13 IST on 2026-12-17 were stored under {"2026-12-17":646}
+- OK `attendance.clock-in-date`: clock-ins made at 08:38 IST on 2026-12-17 were stored under {"2026-12-17":646}
 - OK `payroll.2026-10.everyone-paid`: 646 of 646 people got a payslip
 - OK `payroll.2026-10.income-tax`: 646 of 646 payslips deduct the right income tax (TDS); company total 5547964 vs 5547964 expected
 - OK `payroll.2026-10.amounts`: 646 of 646 payslips within 1% of the right take-home (median off by 0%)
@@ -75,14 +75,14 @@
 
 ## Slowest endpoints (p95)
 
-- POST /auth/login: p95 14523 ms, max 14631 ms, 1374 calls, 0 server errors
-- POST /users: p95 3527 ms, max 3846 ms, 657 calls, 0 server errors
-- POST /attendance/bulk: p95 729 ms, max 2533 ms, 126 calls, 0 server errors
-- POST /ai/analyze/hr: p95 668 ms, max 668 ms, 11 calls, 0 server errors
-- POST /ai/chat: p95 632 ms, max 717 ms, 164 calls, 0 server errors
-- POST /ai/generate/report: p95 575 ms, max 575 ms, 11 calls, 0 server errors
-- POST /ai/predict/attrition: p95 553 ms, max 553 ms, 11 calls, 0 server errors
-- POST /attendance/clock-out: p95 524 ms, max 2101 ms, 646 calls, 0 server errors
+- POST /auth/login: p95 14559 ms, max 16494 ms, 1374 calls, 0 server errors
+- POST /users: p95 4576 ms, max 5125 ms, 657 calls, 0 server errors
+- POST /attendance/bulk: p95 713 ms, max 2229 ms, 126 calls, 0 server errors
+- POST /ai/generate/report: p95 697 ms, max 697 ms, 11 calls, 0 server errors
+- POST /ai/chat: p95 650 ms, max 706 ms, 164 calls, 0 server errors
+- POST /employees: p95 603 ms, max 917 ms, 658 calls, 0 server errors
+- POST /ai/analyze/hr: p95 593 ms, max 593 ms, 11 calls, 0 server errors
+- POST /ai/predict/attrition: p95 579 ms, max 579 ms, 11 calls, 0 server errors
 
 ## Workarounds the simulation had to use
 

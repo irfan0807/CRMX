@@ -23,12 +23,13 @@ type LoginForm = z.infer<typeof loginSchema>;
 
 export default function LoginPage() {
   const router = useRouter();
-  const { login, isLoading, error, clearError } = useAuthStore();
+  const { login, isLoading, error, clearError, companyChoices } = useAuthStore();
   const [showPassword, setShowPassword] = useState(false);
 
   const {
     register,
     handleSubmit,
+    getValues,
     formState: { errors },
   } = useForm<LoginForm>({
     resolver: zodResolver(loginSchema),
@@ -38,16 +39,20 @@ export default function LoginPage() {
     },
   });
 
-  const onSubmit = async (data: LoginForm) => {
+  const signIn = async (email: string, password: string, tenantId?: string) => {
     clearError();
     try {
-      await login(data.email, data.password);
+      await login(email, password, tenantId);
       toast.success('Welcome back!');
       router.push('/dashboard');
     } catch {
-      toast.error(error || 'Login failed. Please try again.');
+      const state = useAuthStore.getState();
+      // A person who is an admin at more than one company picks which one to open.
+      if (!state.companyChoices) toast.error(state.error || 'Login failed. Please try again.');
     }
   };
+
+  const onSubmit = (data: LoginForm) => signIn(data.email, data.password);
 
   return (
     <div className="min-h-screen flex items-center justify-center bg-muted/30 p-4">
@@ -72,6 +77,24 @@ export default function LoginPage() {
               {error && (
                 <div className="rounded-md bg-destructive/10 p-3 text-sm text-destructive">
                   {error}
+                </div>
+              )}
+
+              {companyChoices && companyChoices.length > 0 && (
+                <div className="rounded-md border p-3 space-y-2">
+                  <p className="text-sm font-medium">You have an account at more than one company. Which one do you want to open?</p>
+                  {companyChoices.map((c) => (
+                    <Button
+                      key={c.tenantId}
+                      type="button"
+                      variant="outline"
+                      className="w-full justify-start"
+                      disabled={isLoading}
+                      onClick={() => signIn(getValues('email'), getValues('password'), c.tenantId)}
+                    >
+                      {c.name}
+                    </Button>
+                  ))}
                 </div>
               )}
 
