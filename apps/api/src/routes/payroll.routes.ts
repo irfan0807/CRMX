@@ -1,10 +1,12 @@
+import { Types } from 'mongoose';
 import { Router } from 'express';
 import { body, query } from 'express-validator';
 import dayjs from 'dayjs';
 import { db, paginate } from '../config/database';
 import { validate } from '../middleware/validate';
-import { authenticate, requirePermissions, AuthRequest } from '../middleware/auth';
-import { NotFoundError, BadRequestError } from '../middleware/errorHandler';
+import { authenticate, requirePermissions, AuthRequest, hasPermission } from '../middleware/auth';
+import { NotFoundError, BadRequestError, ForbiddenError, ConflictError } from '../middleware/errorHandler';
+import { calculatePayslip } from '../services/payroll-calc';
 
 const router: ReturnType<typeof Router> = Router();
 
@@ -71,15 +73,26 @@ router.put(
     const config = await db.PayrollConfig.findByIdAndUpdate(
       existing._id,
       {
-        ...req.body,
+        ...pickFields(req.body, PAYROLL_CONFIG_FIELDS),
         updatedAt: new Date(),
       },
-      { new: true }
+      { new: true, runValidators: true }
     );
 
     res.json(config);
   },
 );
+
+const PAYROLL_CONFIG_FIELDS = [
+  'name', 'country', 'currency', 'payFrequency', 'payDay', 'overtimeMultiplier',
+  'overtimeEnabled', 'workingDaysPerWeek', 'workingHoursPerDay', 'effectiveFrom', 'effectiveTo',
+  'statutory',
+];
+function pickFields(source: any, fields: string[]) {
+  const out: Record<string, any> = {};
+  for (const f of fields) if (source && source[f] !== undefined) out[f] = source[f];
+  return out;
+}
 
 // ============ Salary Records ============
 
@@ -170,22 +183,26 @@ router.post(
       throw new NotFoundError('Employee not found');
     }
 
-    // End previous salary record
+    // End the previous salary record the day before the new one starts
     await db.SalaryRecord.updateMany(
       {
+        tenantId: req.user!.tenantId,
         employeeId,
-        effectiveTo: null,
+        effectiveFrom: { $lt: new Date(effectiveFrom) },
+        $or: [{ effectiveTo: null }, { effectiveTo: { $gte: new Date(effectiveFrom) } }],
       },
       {
         effectiveTo: dayjs(effectiveFrom).subtract(1, 'day').toDate(),
+        status: 'SUPERSEDED',
       }
     );
+    const payrollConfig: any = await db.PayrollConfig.findOne({ tenantId: req.user!.tenantId }).select('currency').lean();
 
     const salaryRecord = await db.SalaryRecord.create({
       tenantId: req.user!.tenantId,
       employeeId,
       basicSalary,
-      currency: 'USD',
+      currency: req.body.currency || payrollConfig?.currency || 'USD',
       components: components || [],
       effectiveFrom: new Date(effectiveFrom),
       effectiveTo: effectiveTo ? new Date(effectiveTo) : null,
@@ -283,100 +300,56 @@ router.post(
   ]),
   async (req: AuthRequest, res) => {
     const { employeeId, payPeriodStart, payPeriodEnd } = req.body;
+    const tenantId = req.user!.tenantId;
 
-    // Get employee with salary record
-    const employee = await db.Employee.findOne({
-      _id: employeeId,
-      tenantId: req.user!.tenantId,
-      status: 'ACTIVE',
-    });
+    if (dayjs(payPeriodEnd).isBefore(dayjs(payPeriodStart))) {
+      throw new BadRequestError('Pay period end must be after its start');
+    }
 
+    // Anyone on the roll during the period, including people who joined or left in it.
+    const employee = await db.Employee.findOne({ _id: employeeId, tenantId, deletedAt: null }).lean();
     if (!employee) {
       throw new NotFoundError('Employee not found');
     }
 
-    // Get latest salary record
-    const salaryRecord = await db.SalaryRecord.findOne({
-      employeeId,
-      effectiveFrom: { $lte: new Date(payPeriodStart) },
-      $or: [
-        { effectiveTo: null },
-        { effectiveTo: { $gte: new Date(payPeriodEnd) } },
-      ],
-    }).sort({ effectiveFrom: -1 });
-
-    if (!salaryRecord) {
-      throw new BadRequestError('No active salary record found for this employee');
-    }
-
-    // Get payroll config
-    const config = await db.PayrollConfig.findOne({
-      tenantId: req.user!.tenantId,
-    });
-
-    // Get attendance for period
-    const attendance = await db.AttendanceRecord.find({
-      employeeId,
-      date: {
-        $gte: new Date(payPeriodStart),
-        $lte: new Date(payPeriodEnd),
-      },
-    });
-
-    const workingDays = dayjs(payPeriodEnd).diff(dayjs(payPeriodStart), 'day') + 1;
-    const presentDays = attendance.filter((a: any) => a.status === 'PRESENT').length;
-    const leaveDays = attendance.filter((a: any) => a.status === 'ON_LEAVE').length;
-    const absentDays = Math.max(0, workingDays - presentDays - leaveDays);
-    const totalOvertimeHours = attendance.reduce((sum: number, a: any) => sum + Number(a.overtime || 0), 0);
-
-    // Calculate earnings
-    const basicSalary = Number(salaryRecord.basicSalary);
-    const dailyRate = basicSalary / 30;
-    const proRatedBasic = dailyRate * (presentDays + leaveDays);
-    const overtimePay = (basicSalary / 30 / 8) * Number(config?.overtimeMultiplier || 1.5) * totalOvertimeHours;
-
-    // Calculate component-based earnings and deductions
-    const earnings: any[] = [
-      { name: 'Basic Salary', amount: proRatedBasic },
-      { name: 'Overtime', amount: overtimePay },
-    ];
-
-    const deductions: any[] = [];
-
-    // Add components from salary record
-    if (salaryRecord.components && Array.isArray(salaryRecord.components)) {
-      salaryRecord.components.forEach((comp: any) => {
-        if (comp.type === 'ALLOWANCE' || comp.type === 'EARNING') {
-          earnings.push({ name: comp.name, amount: Number(comp.amount || 0) });
-        } else if (comp.type === 'DEDUCTION') {
-          deductions.push({ name: comp.name, amount: Number(comp.amount || 0) });
-        }
-      });
-    }
-
-    // Deduct for unpaid leave
-    if (absentDays > 0) {
-      deductions.push({ name: 'Unpaid Leave', amount: dailyRate * absentDays });
-    }
-
-    const totalEarnings = earnings.reduce((sum, e) => sum + e.amount, 0);
-    const totalDeductions = deductions.reduce((sum, d) => sum + d.amount, 0);
-    const grossSalary = totalEarnings;
-    const netSalary = grossSalary - totalDeductions;
-
-    const payslip = await db.Payslip.create({
-      tenantId: req.user!.tenantId,
+    const existing = await db.Payslip.findOne({
+      tenantId,
       employeeId,
       payPeriodStart: new Date(payPeriodStart),
       payPeriodEnd: new Date(payPeriodEnd),
-      basicSalary: proRatedBasic,
-      grossSalary,
-      netSalary,
-      totalDeductions,
-      earnings,
-      deductions,
-      status: 'DRAFT',
-    });
+      status: { $ne: 'CANCELLED' },
+    }).select('_id status');
+    if (existing) {
+      throw new ConflictError(`A payslip for this period already exists (${existing.status})`);
+    }
+
+    const calc = await calculatePayslip(tenantId, employee, new Date(payPeriodStart), new Date(payPeriodEnd));
+    if (!calc) {
+      throw new BadRequestError('No salary record covers this period, or the employee was not on the roll');
+    }
+
+    let payslip;
+    try {
+      payslip = await db.Payslip.create({
+        tenantId,
+        employeeId,
+        payPeriodStart: new Date(payPeriodStart),
+        payPeriodEnd: new Date(payPeriodEnd),
+        basicSalary: calc.basic,
+        grossSalary: calc.gross,
+        netSalary: calc.net,
+        totalDeductions: calc.totalDeductions,
+        earnings: calc.earnings,
+        deductions: calc.deductions,
+        currency: calc.currency,
+        paidDays: calc.paidDays,
+        lossOfPayDays: calc.lossOfPayDays,
+        status: 'DRAFT',
+      });
+    } catch (e: any) {
+      if (e?.code === 11000) throw new ConflictError('A payslip for this period already exists');
+      throw e;
+    }
 
     // Populate employee data
     await db.Payslip.populate(payslip, {
@@ -399,12 +372,14 @@ router.post(
  *       - bearerAuth: []
  */
 router.get('/payslips/my', async (req: AuthRequest, res) => {
-  if (!req.user!.employeeId) {
-    throw new BadRequestError('No employee profile linked');
-  }
-
   const page = parseInt(req.query.page as string) || 1;
   const limit = parseInt(req.query.limit as string) || 12;
+
+  // Users without an employee profile (such as a system admin) have no payslips.
+  if (!req.user!.employeeId) {
+    res.json({ data: [], meta: { total: 0, page, limit, totalPages: 0, hasNext: false, hasPrev: false } });
+    return;
+  }
 
   const filter = {
     employeeId: req.user!.employeeId,
@@ -452,8 +427,8 @@ router.get('/payslips/:id', async (req: AuthRequest, res) => {
 
   // Only allow access to own payslip or with permission
   const payslipEmployeeId = (payslip.employeeId as any)?._id?.toString() || payslip.employeeId?.toString();
-  if (payslipEmployeeId !== req.user!.employeeId && !req.user!.role.permissions.includes('payroll:read')) {
-    throw new BadRequestError('Not authorized to view this payslip');
+  if (payslipEmployeeId !== String(req.user!.employeeId) && !hasPermission(req, 'payroll:read')) {
+    throw new ForbiddenError('Not authorized to view this payslip');
   }
 
   res.json(payslip);
@@ -545,7 +520,7 @@ router.get('/summary', requirePermissions('payroll:read'), async (req: AuthReque
   const monthlyData = await db.Payslip.aggregate([
     {
       $match: {
-        tenantId: req.user!.tenantId,
+        tenantId: new Types.ObjectId(req.user!.tenantId),
         status: 'PAID',
         payPeriodStart: {
           $gte: new Date(`${year}-01-01`),
@@ -569,7 +544,7 @@ router.get('/summary', requirePermissions('payroll:read'), async (req: AuthReque
   const totals = await db.Payslip.aggregate([
     {
       $match: {
-        tenantId: req.user!.tenantId,
+        tenantId: new Types.ObjectId(req.user!.tenantId),
         status: 'PAID',
         payPeriodStart: {
           $gte: new Date(`${year}-01-01`),

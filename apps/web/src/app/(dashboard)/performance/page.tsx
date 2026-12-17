@@ -2,6 +2,7 @@
 
 import { useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import { useAuthStore } from '@/store/auth.store';
 import {
   Target,
   Star,
@@ -64,13 +65,17 @@ export default function PerformancePage() {
   });
 
   // Fetch goals
+  // Goals live on the signed-in user's own reviews, so they need an employee profile.
+  const employeeId = useAuthStore((state) => state.user?.employee?.id);
   const { data: goalsData, isLoading: goalsLoading } = useQuery({
-    queryKey: ['performance', 'goals'],
-    queryFn: () => performanceApi.getGoals(),
+    queryKey: ['performance', 'goals', employeeId],
+    queryFn: () => performanceApi.getGoals(employeeId!),
+    enabled: Boolean(employeeId),
   });
 
-  const reviews = reviewsData?.data?.data || [];
-  const goals = goalsData?.data?.data || [];
+  const asList = (body: any) => (Array.isArray(body) ? body : body?.data || []);
+  const reviews = asList(reviewsData?.data);
+  const goals = asList(goalsData?.data);
 
   const getStatusBadge = (status: string) => {
     switch (status) {

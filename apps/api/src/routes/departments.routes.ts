@@ -242,6 +242,16 @@ router.put(
     const updateData = { ...req.body };
     delete updateData.code; // Don't allow code change
     delete updateData.tenantId;
+    delete updateData._id;
+    delete updateData.deletedAt;
+    delete updateData.createdAt;
+    for (const ref of ['parentId', 'headId'] as const) {
+      if (updateData[ref]) {
+        const Model: any = ref === 'parentId' ? Department : Employee;
+        const found = await Model.exists({ _id: updateData[ref], tenantId: req.user!.tenantId });
+        if (!found) throw new BadRequestError(`${ref} not found`);
+      }
+    }
 
     const updated = await Department.findByIdAndUpdate(req.params.id, updateData, {
       new: true,

@@ -48,16 +48,21 @@ app.use(cors({
   allowedHeaders: ['Content-Type', 'Authorization', 'X-Tenant-ID'],
 }));
 
-// Rate limiting
-const limiter = rateLimit({
+// Request logging (before rate limiting, so rejected requests are logged too)
+app.use(requestLogger);
+
+// Rate limiting. The general limit is generous so normal browsing never hits it;
+// sign-in and sign-up get a much stricter limit against password guessing.
+const limiterOptions = {
   windowMs: 15 * 60 * 1000, // 15 minutes
-  max: 100, // Limit each IP to 100 requests per windowMs
   skip: () => config.nodeEnv === 'test',
   message: { error: 'Too many requests, please try again later.' },
   standardHeaders: true,
   legacyHeaders: false,
-});
-app.use('/api', limiter);
+};
+const authLimiter = rateLimit({ ...limiterOptions, max: config.rateLimit.authMax });
+app.use(['/api/v1/auth/login', '/api/v1/auth/register'], authLimiter);
+app.use('/api', rateLimit({ ...limiterOptions, max: config.rateLimit.max }));
 
 // Body parsing
 app.use(express.json({ limit: '10mb' }));
@@ -65,8 +70,6 @@ app.use(express.urlencoded({ extended: true, limit: '10mb' }));
 app.use(cookieParser());
 app.use(compression());
 
-// Request logging
-app.use(requestLogger);
 
 // Health check
 app.get('/health', (req, res) => {

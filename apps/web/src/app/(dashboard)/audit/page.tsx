@@ -155,12 +155,27 @@ export default function AuditPage() {
   // Fetch audit logs
   const { data, isLoading } = useQuery({
     queryKey: ['audit-logs', categoryFilter, statusFilter, dateRange],
-    queryFn: () => auditApi.getLogs({ category: categoryFilter !== 'all' ? categoryFilter : undefined }),
+    queryFn: () => auditApi.getLogs({ limit: 100 }),
   });
 
-  const logs = data?.data?.data || sampleAuditLogs;
+  type AuditRow = (typeof sampleAuditLogs)[number];
+  const serverLogs: any[] | undefined = data?.data?.data;
+  const logs: AuditRow[] = serverLogs
+    ? serverLogs.map((log) => ({
+        id: log.id || log._id,
+        action: log.action,
+        category: String(log.entityType || 'SYSTEM').toUpperCase(),
+        description: log.description || `${log.action} ${log.entityType || ''}`.trim(),
+        user: log.user ? `${log.user.firstName ?? ''} ${log.user.lastName ?? ''}`.trim() || log.user.email : 'System',
+        ipAddress: log.ipAddress || '',
+        userAgent: log.userAgent || '',
+        timestamp: log.createdAt,
+        status: log.metadata?.status || 'SUCCESS',
+        details: log.metadata || {},
+      }))
+    : [];
 
-  const filteredLogs = sampleAuditLogs.filter((log) => {
+  const filteredLogs = logs.filter((log) => {
     const matchesCategory = categoryFilter === 'all' || log.category === categoryFilter;
     const matchesStatus = statusFilter === 'all' || log.status === statusFilter;
     const matchesSearch =
@@ -205,10 +220,10 @@ export default function AuditPage() {
 
   // Calculate stats
   const stats = {
-    total: sampleAuditLogs.length,
-    success: sampleAuditLogs.filter((l) => l.status === 'SUCCESS').length,
-    failed: sampleAuditLogs.filter((l) => l.status === 'FAILED').length,
-    warning: sampleAuditLogs.filter((l) => l.status === 'WARNING').length,
+    total: logs.length,
+    success: logs.filter((l) => l.status === 'SUCCESS').length,
+    failed: logs.filter((l) => l.status === 'FAILED').length,
+    warning: logs.filter((l) => l.status === 'WARNING').length,
   };
 
   return (
@@ -410,7 +425,7 @@ export default function AuditPage() {
               </CardHeader>
               <CardContent>
                 <div className="space-y-4">
-                  {sampleAuditLogs
+                  {logs
                     .filter((log) => log.category === 'AUTH')
                     .map((log) => (
                       <div
@@ -460,7 +475,7 @@ export default function AuditPage() {
               </CardHeader>
               <CardContent>
                 <div className="space-y-4">
-                  {sampleAuditLogs
+                  {logs
                     .filter((log) => ['EMPLOYEE', 'PAYROLL', 'DATA', 'DOCUMENT'].includes(log.category))
                     .map((log) => (
                       <div
@@ -504,7 +519,7 @@ export default function AuditPage() {
               </CardHeader>
               <CardContent>
                 <div className="space-y-4">
-                  {sampleAuditLogs
+                  {logs
                     .filter((log) => ['SYSTEM', 'USER'].includes(log.category))
                     .map((log) => (
                       <div

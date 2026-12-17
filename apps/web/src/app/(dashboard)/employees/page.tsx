@@ -83,6 +83,17 @@ export default function EmployeesPage() {
   const [departmentFilter, setDepartmentFilter] = useState<string>('all');
   const [page, setPage] = useState(1);
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
+  const emptyNewEmployee = {
+    employeeNumber: '',
+    firstName: '',
+    lastName: '',
+    email: '',
+    departmentId: '',
+    hireDate: new Date().toISOString().slice(0, 10),
+  };
+  const [newEmployee, setNewEmployee] = useState(emptyNewEmployee);
+  const setField = (field: keyof typeof emptyNewEmployee) =>
+    (e: React.ChangeEvent<HTMLInputElement>) => setNewEmployee({ ...newEmployee, [field]: e.target.value });
   const limit = 10;
 
   // Fetch employees
@@ -105,8 +116,32 @@ export default function EmployeesPage() {
   });
 
   const employees: Employee[] = employeesData?.data?.data || [];
-  const pagination = employeesData?.data?.pagination || { page: 1, limit: 10, total: 0, totalPages: 0 };
+  const pagination = employeesData?.data?.meta || employeesData?.data?.pagination || { page: 1, limit: 10, total: 0, totalPages: 0 };
   const departments = departmentsData?.data?.data || [];
+
+  // Create mutation
+  const createMutation = useMutation({
+    mutationFn: (data: typeof emptyNewEmployee) => employeesApi.create(data),
+    onSuccess: () => {
+      toast.success('Employee added');
+      queryClient.invalidateQueries({ queryKey: ['employees'] });
+      setIsAddModalOpen(false);
+      setNewEmployee(emptyNewEmployee);
+    },
+    onError: (error: any) => {
+      const data = error?.response?.data;
+      toast.error(data?.error || data?.message || 'Failed to add employee');
+    },
+  });
+
+  const handleAddEmployee = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newEmployee.departmentId) {
+      toast.error('Please select a department');
+      return;
+    }
+    createMutation.mutate(newEmployee);
+  };
 
   // Delete mutation
   const deleteMutation = useMutation({
@@ -158,6 +193,7 @@ export default function EmployeesPage() {
                 </Button>
               </DialogTrigger>
               <DialogContent className="max-w-2xl">
+                <form onSubmit={handleAddEmployee}>
                 <DialogHeader>
                   <DialogTitle>Add New Employee</DialogTitle>
                   <DialogDescription>
@@ -168,22 +204,31 @@ export default function EmployeesPage() {
                   <div className="grid grid-cols-2 gap-4">
                     <div className="space-y-2">
                       <Label htmlFor="firstName">First Name</Label>
-                      <Input id="firstName" placeholder="John" />
+                      <Input id="firstName" placeholder="John" required value={newEmployee.firstName} onChange={setField('firstName')} />
                     </div>
                     <div className="space-y-2">
                       <Label htmlFor="lastName">Last Name</Label>
-                      <Input id="lastName" placeholder="Doe" />
+                      <Input id="lastName" placeholder="Doe" required value={newEmployee.lastName} onChange={setField('lastName')} />
                     </div>
                   </div>
-                  <div className="space-y-2">
-                    <Label htmlFor="email">Email</Label>
-                    <Input id="email" type="email" placeholder="john.doe@company.com" />
+                  <div className="grid grid-cols-2 gap-4">
+                    <div className="space-y-2">
+                      <Label htmlFor="email">Email</Label>
+                      <Input id="email" type="email" placeholder="john.doe@company.com" required value={newEmployee.email} onChange={setField('email')} />
+                    </div>
+                    <div className="space-y-2">
+                      <Label htmlFor="employeeNumber">Employee Number</Label>
+                      <Input id="employeeNumber" placeholder="EMP010" required value={newEmployee.employeeNumber} onChange={setField('employeeNumber')} />
+                    </div>
                   </div>
                   <div className="grid grid-cols-2 gap-4">
                     <div className="space-y-2">
                       <Label htmlFor="department">Department</Label>
-                      <Select>
-                        <SelectTrigger>
+                      <Select
+                        value={newEmployee.departmentId}
+                        onValueChange={(value) => setNewEmployee({ ...newEmployee, departmentId: value })}
+                      >
+                        <SelectTrigger id="department">
                           <SelectValue placeholder="Select department" />
                         </SelectTrigger>
                         <SelectContent>
@@ -197,16 +242,19 @@ export default function EmployeesPage() {
                     </div>
                     <div className="space-y-2">
                       <Label htmlFor="hireDate">Hire Date</Label>
-                      <Input id="hireDate" type="date" />
+                      <Input id="hireDate" type="date" required value={newEmployee.hireDate} onChange={setField('hireDate')} />
                     </div>
                   </div>
                 </div>
                 <DialogFooter>
-                  <Button variant="outline" onClick={() => setIsAddModalOpen(false)}>
+                  <Button type="button" variant="outline" onClick={() => setIsAddModalOpen(false)}>
                     Cancel
                   </Button>
-                  <Button onClick={() => setIsAddModalOpen(false)}>Add Employee</Button>
+                  <Button type="submit" disabled={createMutation.isPending}>
+                    {createMutation.isPending ? 'Adding...' : 'Add Employee'}
+                  </Button>
                 </DialogFooter>
+                </form>
               </DialogContent>
             </Dialog>
           </div>

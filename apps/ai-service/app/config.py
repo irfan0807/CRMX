@@ -9,7 +9,7 @@ class Settings(BaseSettings):
     app_version: str = "1.0.0"
     environment: str = "development"
     host: str = "0.0.0.0"
-    port: int = 8001
+    port: int = 8000
     debug: bool = False
     log_level: str = "INFO"
     
@@ -20,7 +20,7 @@ class Settings(BaseSettings):
     redis_url: str = "redis://localhost:6379/0"
     
     # CORS
-    cors_origins: str = "http://localhost:3000"
+    cors_origins: str = "http://localhost:3000,http://localhost:3001"
     
     # LLM - OpenAI
     openai_api_key: str = ""

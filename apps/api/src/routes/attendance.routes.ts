@@ -298,10 +298,25 @@ router.post(
     const { records } = req.body;
     const results = { success: 0, failed: 0, errors: [] as any[] };
 
+    // Only employees of the caller's own company may be written.
+    const requestedIds = [...new Set(records.map((r: any) => String(r.employeeId)))]
+      .filter((id) => /^[a-f0-9]{24}$/i.test(id as string));
+    const ownEmployees = await db.Employee.find({
+      _id: { $in: requestedIds },
+      tenantId: req.user!.tenantId,
+    }).select('_id').lean();
+    const allowed = new Set(ownEmployees.map((e: any) => String(e._id)));
+
     for (const record of records) {
+      if (!allowed.has(String(record.employeeId))) {
+        results.failed++;
+        results.errors.push({ employeeId: record.employeeId, date: record.date, error: 'Employee not found' });
+        continue;
+      }
       try {
         await db.AttendanceRecord.findOneAndUpdate(
           {
+            tenantId: req.user!.tenantId,
             employeeId: record.employeeId,
             date: new Date(record.date),
           },
@@ -314,6 +329,7 @@ router.post(
               clockIn: record.clockIn ? new Date(record.clockIn) : undefined,
               clockOut: record.clockOut ? new Date(record.clockOut) : undefined,
               workHours: record.workHours,
+              ...((record.overtime ?? record.overtimeHours) !== undefined ? { overtime: record.overtime ?? record.overtimeHours } : {}),
               source: 'MANUAL',
             },
           },

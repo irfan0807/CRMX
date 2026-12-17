@@ -41,6 +41,8 @@ jobs:
           node-version: 20
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      - name: Build the packages the API imports
+        run: pnpm --filter "@super-crm/api^..." run build
       - name: API integration tests (tenant isolation, migrated routes)
         run: pnpm --filter @super-crm/api test
         env:

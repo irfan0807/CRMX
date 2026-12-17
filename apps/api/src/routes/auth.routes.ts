@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { body } from 'express-validator';
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
+import { randomUUID } from 'crypto';
 import { nanoid } from 'nanoid';
 import { db } from '../config/database';
 import { config } from '../config';
@@ -80,10 +81,12 @@ router.post(
 
     const accessToken = jwt.sign(payload, config.jwt.secret, {
       expiresIn: config.jwt.expiresIn,
+      jwtid: randomUUID(), // keeps tokens unique when one user signs in twice in the same second
     } as jwt.SignOptions);
 
     const refreshToken = jwt.sign(payload, config.jwt.secret, {
       expiresIn: config.jwt.refreshExpiresIn,
+      jwtid: randomUUID(), // keeps tokens unique when one user signs in twice in the same second
     } as jwt.SignOptions);
 
     // Create session
@@ -134,6 +137,7 @@ router.post(
         name: tenant.name,
         domain: tenant.domain,
       },
+      employee: user.employeeId ? { id: String(user.employeeId) } : undefined,
     };
 
     res.json({
@@ -157,20 +161,27 @@ router.post(
     body('email').isEmail().normalizeEmail(),
     body('password')
       .isLength({ min: 8 })
-      .matches(/^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[@$!%*?&])/),
+      .matches(/^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[^A-Za-z0-9])/),
     body('firstName').notEmpty().trim(),
     body('lastName').notEmpty().trim(),
-    body('tenantId').notEmpty(),
+    body('tenantId').optional().isMongoId(),
   ]),
   async (req, res) => {
-    const { email, password, firstName, lastName, tenantId } = req.body;
+    const { email, password, firstName, lastName } = req.body;
 
-    // Check tenant
-    const tenant = await db.Tenant.findById(tenantId);
+    // The sign-up form doesn't know the tenant id, so fall back to the
+    // organization whose domain matches the email address.
+    const emailDomain = String(email).split('@')[1]?.toLowerCase();
+    const tenant = req.body.tenantId
+      ? await db.Tenant.findById(req.body.tenantId)
+      : await db.Tenant.findOne({ domain: emailDomain, isActive: true });
 
     if (!tenant) {
-      throw new BadRequestError('Invalid tenant');
+      throw new BadRequestError(
+        'No organization is set up for this email domain. Ask your administrator for an invitation.',
+      );
     }
+    const tenantId = tenant._id;
 
     // Check existing user
     const existingUser = await db.User.findOne({ email, tenantId });
@@ -259,10 +270,12 @@ router.post(
 
       const newAccessToken = jwt.sign(payload, config.jwt.secret, {
         expiresIn: config.jwt.expiresIn,
+      jwtid: randomUUID(), // keeps tokens unique when one user signs in twice in the same second
       } as jwt.SignOptions);
 
       const newRefreshToken = jwt.sign(payload, config.jwt.secret, {
         expiresIn: config.jwt.refreshExpiresIn,
+      jwtid: randomUUID(), // keeps tokens unique when one user signs in twice in the same second
       } as jwt.SignOptions);
 
       await db.Session.updateOne(
@@ -374,6 +387,55 @@ router.get('/me', authenticate, async (req: AuthRequest, res) => {
 
 /**
  * @swagger
+ * /auth/profile:
+ *   patch:
+ *     tags: [Auth]
+ *     summary: Update the signed-in user's own name, phone and avatar
+ */
+router.patch(
+  '/profile',
+  authenticate,
+  validate([
+    body('firstName').optional().notEmpty().trim(),
+    body('lastName').optional().notEmpty().trim(),
+    body('phone').optional().trim(),
+    body('avatar').optional().trim(),
+  ]),
+  async (req: AuthRequest, res) => {
+    const updates: Record<string, string> = {};
+    for (const field of ['firstName', 'lastName', 'phone', 'avatar']) {
+      if (typeof req.body[field] === 'string') updates[field] = req.body[field];
+    }
+
+    const user = await db.User.findByIdAndUpdate(req.user!.id, updates, { new: true })
+      .populate('roleId')
+      .populate('tenantId');
+    if (!user) {
+      throw new UnauthorizedError('User not found');
+    }
+
+    const role = user.roleId as any;
+    const tenant = user.tenantId as any;
+    res.json({
+      user: {
+        id: user._id,
+        email: user.email,
+        firstName: user.firstName,
+        lastName: user.lastName,
+        avatar: user.avatar,
+        phone: user.phone,
+        status: user.status,
+        tenantId: tenant._id,
+        role: { id: role._id, name: role.name, permissions: role.permissions },
+        tenant: { id: tenant._id, name: tenant.name, domain: tenant.domain },
+        employee: user.employeeId ? { id: String(user.employeeId) } : undefined,
+      },
+    });
+  },
+);
+
+/**
+ * @swagger
  * /auth/forgot-password:
  *   post:
  *     tags: [Auth]
@@ -426,7 +488,7 @@ router.post(
     body('token').notEmpty(),
     body('password')
       .isLength({ min: 8 })
-      .matches(/^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[@$!%*?&])/),
+      .matches(/^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[^A-Za-z0-9])/),
   ]),
   async (req, res) => {
     const { token, password } = req.body;
@@ -481,7 +543,7 @@ router.post(
     body('currentPassword').notEmpty(),
     body('newPassword')
       .isLength({ min: 8 })
-      .matches(/^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[@$!%*?&])/),
+      .matches(/^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[^A-Za-z0-9])/),
   ]),
   async (req: AuthRequest, res) => {
     const { currentPassword, newPassword } = req.body;

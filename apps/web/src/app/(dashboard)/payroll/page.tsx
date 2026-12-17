@@ -37,10 +37,11 @@ export default function PayrollPage() {
   const canProcess = hasPermission('payroll:process');
   const canManage = hasPermission('payroll:manage');
 
-  // Fetch payroll runs
-  const { data: runsData, isLoading } = useQuery({
-    queryKey: ['payroll-runs'],
-    queryFn: () => payrollApi.getPayrollRuns(),
+  // Monthly payroll totals (one row per paid month)
+  const { data: summaryData, isLoading } = useQuery({
+    queryKey: ['payroll-summary'],
+    queryFn: () => payrollApi.getSummary(),
+    enabled: hasPermission('payroll:read'),
   });
 
   // Fetch my payslips
@@ -49,8 +50,23 @@ export default function PayrollPage() {
     queryFn: () => payrollApi.getMyPayslips(),
   });
 
-  const runs = runsData?.data?.data || [];
-  const payslips = myPayslips?.data?.data || [];
+  const summaryYear: number = summaryData?.data?.year ?? new Date().getFullYear();
+  const runs = (summaryData?.data?.monthlyData || [])
+    .map((m: { _id: number; totalNet: number; count: number }) => ({
+      period: new Date(summaryYear, m._id - 1, 1).toLocaleString('en-US', { month: 'long', year: 'numeric' }),
+      runDate: new Date(summaryYear, m._id, 0).toISOString(),
+      employees: m.count,
+      amount: m.totalNet,
+      status: 'COMPLETED',
+    }))
+    .reverse();
+  const payslips = (myPayslips?.data?.data || []).map((p: any) => ({
+    id: p.id,
+    period: new Date(p.payPeriodStart).toLocaleString('en-US', { month: 'long', year: 'numeric' }),
+    gross: p.grossSalary ?? 0,
+    deductions: p.totalDeductions ?? 0,
+    status: p.status,
+  }));
 
   const getStatusBadge = (status: string) => {
     switch (status) {
@@ -281,29 +297,14 @@ export default function PayrollPage() {
                     </tr>
                   </thead>
                   <tbody>
-                    {[
-                      {
-                        period: 'December 2023',
-                        runDate: '2023-12-25',
-                        employees: 148,
-                        amount: 485000,
-                        status: 'COMPLETED',
-                      },
-                      {
-                        period: 'November 2023',
-                        runDate: '2023-11-25',
-                        employees: 145,
-                        amount: 478000,
-                        status: 'COMPLETED',
-                      },
-                      {
-                        period: 'October 2023',
-                        runDate: '2023-10-25',
-                        employees: 142,
-                        amount: 465000,
-                        status: 'COMPLETED',
-                      },
-                    ].map((run, index) => (
+                    {runs.length === 0 && (
+                      <tr>
+                        <td colSpan={6} className="text-center py-8 text-muted-foreground">
+                          No paid payroll runs this year.
+                        </td>
+                      </tr>
+                    )}
+                    {runs.map((run: any, index: number) => (
                       <tr key={index}>
                         <td className="font-medium">{run.period}</td>
                         <td>{formatDate(run.runDate)}</td>
@@ -343,11 +344,14 @@ export default function PayrollPage() {
                     </tr>
                   </thead>
                   <tbody>
-                    {[
-                      { period: 'December 2023', gross: 5000, deductions: 850, status: 'PAID' },
-                      { period: 'November 2023', gross: 5000, deductions: 850, status: 'PAID' },
-                      { period: 'October 2023', gross: 5000, deductions: 850, status: 'PAID' },
-                    ].map((slip, index) => (
+                    {payslips.length === 0 && (
+                      <tr>
+                        <td colSpan={6} className="text-center py-8 text-muted-foreground">
+                          No payslips yet.
+                        </td>
+                      </tr>
+                    )}
+                    {payslips.map((slip: any, index: number) => (
                       <tr key={index}>
                         <td className="font-medium">{slip.period}</td>
                         <td>{formatCurrency(slip.gross)}</td>

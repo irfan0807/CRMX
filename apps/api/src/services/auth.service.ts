@@ -1,5 +1,6 @@
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
+import { randomUUID } from 'crypto';
 import { User, Session, AuditLog } from '@super-crm/database';
 import { config } from '../config';
 import { UnauthorizedError, BadRequestError } from '../middleware/errorHandler';
@@ -24,12 +25,14 @@ export class AuthService {
   static generateAccessToken(payload: TokenPayload): string {
     return jwt.sign(payload, config.jwt.secret, {
       expiresIn: config.jwt.expiresIn,
+      jwtid: randomUUID(), // keeps tokens unique when one user signs in twice in the same second
     } as jwt.SignOptions);
   }
 
   static generateRefreshToken(payload: TokenPayload): string {
     return jwt.sign(payload, config.jwt.secret, {
       expiresIn: config.jwt.refreshExpiresIn,
+      jwtid: randomUUID(), // keeps tokens unique when one user signs in twice in the same second
     } as jwt.SignOptions);
   }
 

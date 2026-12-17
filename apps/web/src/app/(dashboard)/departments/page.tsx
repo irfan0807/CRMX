@@ -65,6 +65,9 @@ interface Department {
   isExpanded?: boolean;
 }
 
+// Radix Select doesn't allow an empty string as an item value.
+const NO_PARENT = 'none';
+
 export default function DepartmentsPage() {
   const queryClient = useQueryClient();
   const [search, setSearch] = useState('');
@@ -124,7 +127,7 @@ export default function DepartmentsPage() {
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    createMutation.mutate(formData);
+    createMutation.mutate({ ...formData, parentId: formData.parentId || undefined });
   };
 
   const toggleExpand = (id: string) => {
@@ -142,7 +145,7 @@ export default function DepartmentsPage() {
   // Build department tree
   const buildTree = (depts: Department[], parentId: string | null = null): Department[] => {
     return depts
-      .filter((d) => d.parentId === parentId)
+      .filter((d) => (d.parentId ?? null) === parentId)
       .map((dept) => ({
         ...dept,
         children: buildTree(depts, dept.id),
@@ -333,16 +336,16 @@ export default function DepartmentsPage() {
                       <div className="grid gap-2">
                         <Label htmlFor="parentId">Parent Department</Label>
                         <Select
-                          value={formData.parentId}
+                          value={formData.parentId || NO_PARENT}
                           onValueChange={(value) =>
-                            setFormData({ ...formData, parentId: value })
+                            setFormData({ ...formData, parentId: value === NO_PARENT ? '' : value })
                           }
                         >
                           <SelectTrigger>
                             <SelectValue placeholder="Select parent (optional)" />
                           </SelectTrigger>
                           <SelectContent>
-                            <SelectItem value="">No Parent</SelectItem>
+                            <SelectItem value={NO_PARENT}>No Parent</SelectItem>
                             {departments.map((dept) => (
                               <SelectItem key={dept.id} value={dept.id}>
                                 {dept.name}

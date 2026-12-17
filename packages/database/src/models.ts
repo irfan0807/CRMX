@@ -353,6 +353,8 @@ export interface IPayrollConfig extends MongoDocument {
   payFrequency: typeof PayFrequency[number];
   payDay: number;
   overtimeMultiplier: number;
+  overtimeEnabled?: boolean;
+  statutory?: Record<string, any>;
   workingDaysPerWeek: number;
   workingHoursPerDay: number;
   effectiveFrom: Date;
@@ -389,6 +391,9 @@ export interface IPayslip extends MongoDocument {
   status: typeof PayslipStatus[number];
   paidAt?: Date;
   paymentReference?: string;
+  currency?: string;
+  paidDays?: number;
+  lossOfPayDays?: number;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -559,6 +564,56 @@ export interface IImportJob extends MongoDocument {
 // ============================================================================
 // SCHEMAS
 // ============================================================================
+
+// ============================================================================
+// AGGREGATE ID CASTING
+// find() turns an id string into an ObjectId by itself; aggregate() does not,
+// so a $match on tenantId: "<string>" quietly matches nothing. This plugin casts
+// id strings in the $match stages at the start of every pipeline (before any
+// stage that changes the shape of the documents).
+// ============================================================================
+const SHAPE_CHANGING = ['$group', '$project', '$lookup', '$unwind', '$replaceRoot', '$replaceWith', '$addFields', '$set', '$unset', '$bucket', '$bucketAuto', '$facet', '$graphLookup', '$unionWith', '$count', '$sortByCount'];
+const toId = (v: any) => (typeof v === 'string' && mongoose.isValidObjectId(v) && /^[a-f0-9]{24}$/i.test(v) ? new mongoose.Types.ObjectId(v) : v);
+function isIdPath(schema: Schema, path: string): boolean {
+  const t: any = schema.path(path);
+  if (!t) return path === '_id';
+  if (t.instance === 'ObjectId' || t.instance === 'ObjectID') return true;
+  return t.instance === 'Array' && (t.caster?.instance === 'ObjectId' || t.caster?.instance === 'ObjectID');
+}
+function castIdValue(v: any): any {
+  if (Array.isArray(v)) return v.map(toId);
+  if (v && typeof v === 'object' && !(v instanceof mongoose.Types.ObjectId) && !(v instanceof Date)) {
+    const out: any = {};
+    for (const [op, val] of Object.entries(v)) {
+      out[op] = ['$in', '$nin', '$all'].includes(op) && Array.isArray(val) ? val.map(toId)
+        : ['$eq', '$ne'].includes(op) ? toId(val)
+        : op === '$not' ? castIdValue(val)
+        : val;
+    }
+    return out;
+  }
+  return toId(v);
+}
+function castMatch(match: any, schema: Schema): any {
+  if (!match || typeof match !== 'object') return match;
+  const out: any = {};
+  for (const [key, val] of Object.entries(match)) {
+    if (['$and', '$or', '$nor'].includes(key) && Array.isArray(val)) out[key] = val.map((m) => castMatch(m, schema));
+    else if (!key.startsWith('$') && isIdPath(schema, key)) out[key] = castIdValue(val);
+    else out[key] = val;
+  }
+  return out;
+}
+export function aggregateIdCasting(schema: Schema) {
+  schema.pre('aggregate', function () {
+    const pipeline: any[] = (this as any).pipeline();
+    for (const stage of pipeline) {
+      if (Object.keys(stage).some((k) => SHAPE_CHANGING.includes(k))) break;
+      if (stage.$match) stage.$match = castMatch(stage.$match, schema);
+    }
+  });
+}
+mongoose.plugin(aggregateIdCasting);
 
 const TenantSchema = new Schema<ITenant>({
   name: { type: String, required: true },
@@ -756,9 +811,16 @@ const LeaveRequestSchema = new Schema<ILeaveRequest>({
   cancelReason: String,
   cancelledAt: Date,
 }, { timestamps: true });
+LeaveRequestSchema.virtual('employee', { ref: 'Employee', localField: 'employeeId', foreignField: '_id', justOne: true });
+LeaveRequestSchema.virtual('leaveType', { ref: 'LeaveType', localField: 'leaveTypeId', foreignField: '_id', justOne: true });
 LeaveRequestSchema.index({ tenantId: 1 });
 LeaveRequestSchema.index({ employeeId: 1 });
 LeaveRequestSchema.index({ status: 1 });
+// Two identical submits (a double click) can't both be live.
+LeaveRequestSchema.index(
+  { employeeId: 1, leaveTypeId: 1, startDate: 1, endDate: 1 },
+  { unique: true, partialFilterExpression: { status: { $in: ['PENDING', 'APPROVED'] } }, name: 'one_live_request_per_dates' },
+);
 
 const LeaveBalanceSchema = new Schema<ILeaveBalance>({
   tenantId: { type: Schema.Types.ObjectId, ref: 'Tenant', required: true },
@@ -771,6 +833,7 @@ const LeaveBalanceSchema = new Schema<ILeaveBalance>({
   carryForward: { type: Number, default: 0 },
 }, { timestamps: true });
 LeaveBalanceSchema.index({ employeeId: 1, leaveTypeId: 1, year: 1 }, { unique: true });
+LeaveBalanceSchema.virtual('leaveType', { ref: 'LeaveType', localField: 'leaveTypeId', foreignField: '_id', justOne: true });
 
 const AttendanceRecordSchema = new Schema<IAttendanceRecord>({
   tenantId: { type: Schema.Types.ObjectId, ref: 'Tenant', required: true },
@@ -800,6 +863,8 @@ const PayrollConfigSchema = new Schema<IPayrollConfig>({
   payFrequency: { type: String, enum: PayFrequency, default: 'MONTHLY' },
   payDay: { type: Number, default: 1 },
   overtimeMultiplier: { type: Number, default: 1.5 },
+  overtimeEnabled: { type: Boolean, default: false },
+  statutory: { type: Schema.Types.Mixed, default: {} },
   workingDaysPerWeek: { type: Number, default: 5 },
   workingHoursPerDay: { type: Number, default: 8 },
   effectiveFrom: { type: Date, required: true },
@@ -832,7 +897,16 @@ const PayslipSchema = new Schema<IPayslip>({
   status: { type: String, enum: PayslipStatus, default: 'DRAFT' },
   paidAt: Date,
   paymentReference: String,
+  currency: String,
+  paidDays: Number,
+  lossOfPayDays: Number,
 }, { timestamps: true });
+
+// One payslip per person per pay period.
+PayslipSchema.index(
+  { tenantId: 1, employeeId: 1, payPeriodStart: 1, payPeriodEnd: 1 },
+  { unique: true, partialFilterExpression: { status: { $in: ['DRAFT', 'GENERATED', 'APPROVED', 'PAID'] } }, name: 'one_payslip_per_period' },
+);
 
 const AssetCategorySchema = new Schema<IAssetCategory>({
   tenantId: { type: Schema.Types.ObjectId, ref: 'Tenant', required: true },

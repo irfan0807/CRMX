@@ -1,6 +1,6 @@
 import axios, { AxiosError, AxiosInstance, AxiosRequestConfig, InternalAxiosRequestConfig } from 'axios';
 
-const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3000';
+const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:4000';
 
 // Create axios instance
 export const api: AxiosInstance = axios.create({
@@ -119,7 +119,7 @@ export const authApi = {
     api.post('/auth/reset-password', { token, password }),
   changePassword: (currentPassword: string, newPassword: string) =>
     api.post('/auth/change-password', { currentPassword, newPassword }),
-  getProfile: () => api.get('/auth/profile'),
+  getProfile: () => api.get('/auth/me'),
   updateProfile: (data: Record<string, unknown>) =>
     api.patch('/auth/profile', data),
 };
@@ -131,7 +131,7 @@ export const usersApi = {
   getById: (id: string) => api.get(`/users/${id}`),
   create: (data: Record<string, unknown>) => api.post('/users', data),
   update: (id: string, data: Record<string, unknown>) =>
-    api.patch(`/users/${id}`, data),
+    api.put(`/users/${id}`, data),
   delete: (id: string) => api.delete(`/users/${id}`),
   updateStatus: (id: string, status: string) =>
     api.patch(`/users/${id}/status`, { status }),
@@ -144,12 +144,12 @@ export const employeesApi = {
   getById: (id: string) => api.get(`/employees/${id}`),
   create: (data: Record<string, unknown>) => api.post('/employees', data),
   update: (id: string, data: Record<string, unknown>) =>
-    api.patch(`/employees/${id}`, data),
+    api.put(`/employees/${id}`, data),
   delete: (id: string) => api.delete(`/employees/${id}`),
   getDocuments: (id: string) => api.get(`/employees/${id}/documents`),
   getSalaryHistory: (id: string) => api.get(`/employees/${id}/salary-history`),
   getLeaveBalances: (id: string) => api.get(`/employees/${id}/leave-balances`),
-  getOrgChart: () => api.get('/employees/org-chart'),
+  getOrgChart: (id: string) => api.get(`/employees/${id}/org-chart`),
 };
 
 // Departments API
@@ -159,7 +159,7 @@ export const departmentsApi = {
   getById: (id: string) => api.get(`/departments/${id}`),
   create: (data: Record<string, unknown>) => api.post('/departments', data),
   update: (id: string, data: Record<string, unknown>) =>
-    api.patch(`/departments/${id}`, data),
+    api.put(`/departments/${id}`, data),
   delete: (id: string) => api.delete(`/departments/${id}`),
   getTree: () => api.get('/departments/tree'),
 };
@@ -173,7 +173,7 @@ export const attendanceApi = {
   clockOut: (data?: Record<string, unknown>) =>
     api.post('/attendance/clock-out', data),
   getMyAttendance: (params?: Record<string, unknown>) =>
-    api.get('/attendance/me', { params }),
+    api.get('/attendance/my', { params }),
   bulkUpdate: (data: Record<string, unknown>[]) =>
     api.post('/attendance/bulk', data),
   getSummary: (params?: Record<string, unknown>) =>
@@ -185,55 +185,41 @@ export const leavesApi = {
   getTypes: () => api.get('/leaves/types'),
   createType: (data: Record<string, unknown>) =>
     api.post('/leaves/types', data),
-  updateType: (id: string, data: Record<string, unknown>) =>
-    api.patch(`/leaves/types/${id}`, data),
   getRequests: (params?: Record<string, unknown>) =>
     api.get('/leaves/requests', { params }),
   getMyRequests: (params?: Record<string, unknown>) =>
-    api.get('/leaves/requests/me', { params }),
+    api.get('/leaves/my', { params }),
   createRequest: (data: Record<string, unknown>) =>
-    api.post('/leaves/requests', data),
-  updateRequest: (id: string, data: Record<string, unknown>) =>
-    api.patch(`/leaves/requests/${id}`, data),
+    api.post('/leaves', data),
   cancelRequest: (id: string) =>
-    api.post(`/leaves/requests/${id}/cancel`),
+    api.post(`/leaves/${id}/cancel`),
   approveRequest: (id: string, data?: Record<string, unknown>) =>
-    api.post(`/leaves/requests/${id}/approve`, data),
+    api.post(`/leaves/${id}/approve`, data),
   rejectRequest: (id: string, data?: Record<string, unknown>) =>
-    api.post(`/leaves/requests/${id}/reject`, data),
-  getBalances: (employeeId?: string) =>
-    api.get('/leaves/balances', { params: { employeeId } }),
+    api.post(`/leaves/${id}/reject`, data),
+  getBalances: () => api.get('/leaves/my/balances'),
   getCalendar: (params?: Record<string, unknown>) =>
-    api.get('/leaves/calendar', { params }),
+    api.get('/leaves/calendar/view', { params }),
 };
 
 // Payroll API
 export const payrollApi = {
   getConfig: () => api.get('/payroll/config'),
   updateConfig: (data: Record<string, unknown>) =>
-    api.patch('/payroll/config', data),
-  getTaxRules: () => api.get('/payroll/tax-rules'),
-  createTaxRule: (data: Record<string, unknown>) =>
-    api.post('/payroll/tax-rules', data),
+    api.put('/payroll/config', data),
   getSalaryRecords: (params?: Record<string, unknown>) =>
     api.get('/payroll/salary-records', { params }),
   createSalaryRecord: (data: Record<string, unknown>) =>
     api.post('/payroll/salary-records', data),
-  updateSalaryRecord: (id: string, data: Record<string, unknown>) =>
-    api.patch(`/payroll/salary-records/${id}`, data),
-  getPayrollRuns: (params?: Record<string, unknown>) =>
-    api.get('/payroll/runs', { params }),
-  createPayrollRun: (data: Record<string, unknown>) =>
-    api.post('/payroll/runs', data),
-  processPayrollRun: (id: string) =>
-    api.post(`/payroll/runs/${id}/process`),
-  approvePayrollRun: (id: string) =>
-    api.post(`/payroll/runs/${id}/approve`),
+  getSummary: (year?: number) =>
+    api.get('/payroll/summary', { params: { year } }),
   getPayslips: (params?: Record<string, unknown>) =>
     api.get('/payroll/payslips', { params }),
-  getMyPayslips: () => api.get('/payroll/payslips/me'),
-  downloadPayslip: (id: string) =>
-    api.get(`/payroll/payslips/${id}/download`, { responseType: 'blob' }),
+  getMyPayslips: () => api.get('/payroll/payslips/my'),
+  generatePayslip: (data: Record<string, unknown>) =>
+    api.post('/payroll/payslips', data),
+  approvePayslip: (id: string) => api.post(`/payroll/payslips/${id}/approve`),
+  payPayslip: (id: string) => api.post(`/payroll/payslips/${id}/pay`),
 };
 
 // Performance API
@@ -241,24 +227,20 @@ export const performanceApi = {
   getReviews: (params?: Record<string, unknown>) =>
     api.get('/performance/reviews', { params }),
   getMyReviews: (params?: Record<string, unknown>) =>
-    api.get('/performance/reviews/me', { params }),
+    api.get('/performance/my-reviews', { params }),
   getReviewById: (id: string) => api.get(`/performance/reviews/${id}`),
   createReview: (data: Record<string, unknown>) =>
     api.post('/performance/reviews', data),
   updateReview: (id: string, data: Record<string, unknown>) =>
-    api.patch(`/performance/reviews/${id}`, data),
+    api.put(`/performance/reviews/${id}`, data),
   submitReview: (id: string) =>
     api.post(`/performance/reviews/${id}/submit`),
   acknowledgeReview: (id: string, data?: Record<string, unknown>) =>
     api.post(`/performance/reviews/${id}/acknowledge`, data),
   finalizeReview: (id: string) =>
     api.post(`/performance/reviews/${id}/finalize`),
-  getGoals: (params?: Record<string, unknown>) =>
-    api.get('/performance/goals', { params }),
-  createGoal: (data: Record<string, unknown>) =>
-    api.post('/performance/goals', data),
-  updateGoal: (id: string, data: Record<string, unknown>) =>
-    api.patch(`/performance/goals/${id}`, data),
+  getGoals: (employeeId: string) => api.get(`/performance/goals/${employeeId}`),
+  getStats: () => api.get('/performance/stats'),
 };
 
 // Documents API
@@ -267,21 +249,19 @@ export const documentsApi = {
     api.get('/documents', { params }),
   getById: (id: string) => api.get(`/documents/${id}`),
   upload: (data: FormData) =>
-    api.post('/documents/upload', data, {
+    api.post('/documents', data, {
       headers: { 'Content-Type': 'multipart/form-data' },
     }),
   bulkUpload: (data: FormData) =>
-    api.post('/documents/bulk-upload', data, {
+    api.post('/documents/bulk', data, {
       headers: { 'Content-Type': 'multipart/form-data' },
     }),
   update: (id: string, data: Record<string, unknown>) =>
-    api.patch(`/documents/${id}`, data),
+    api.put(`/documents/${id}`, data),
   delete: (id: string) => api.delete(`/documents/${id}`),
-  download: (id: string) =>
-    api.get(`/documents/${id}/download`, { responseType: 'blob' }),
-  getCategories: () => api.get('/documents/categories'),
+  getMy: () => api.get('/documents/my'),
   getExpiring: (days?: number) =>
-    api.get('/documents/expiring', { params: { days } }),
+    api.get('/documents/reports/expiring', { params: { days } }),
 };
 
 // Assets API
@@ -294,8 +274,7 @@ export const assetsApi = {
   getById: (id: string) => api.get(`/assets/${id}`),
   create: (data: Record<string, unknown>) => api.post('/assets', data),
   update: (id: string, data: Record<string, unknown>) =>
-    api.patch(`/assets/${id}`, data),
-  delete: (id: string) => api.delete(`/assets/${id}`),
+    api.put(`/assets/${id}`, data),
   assign: (id: string, data: Record<string, unknown>) =>
     api.post(`/assets/${id}/assign`, data),
   unassign: (id: string, data?: Record<string, unknown>) =>
@@ -308,16 +287,16 @@ export const assetsApi = {
 
 // Import API
 export const importApi = {
-  getTemplates: () => api.get('/import/templates'),
   downloadTemplate: (type: string) =>
-    api.get(`/import/templates/${type}/download`, { responseType: 'blob' }),
-  uploadFile: (data: FormData) =>
-    api.post('/import/upload', data, {
+    api.get(`/import/templates/${type}`, { responseType: 'blob' }),
+  previewFile: (data: FormData) =>
+    api.post('/import/preview', data, {
       headers: { 'Content-Type': 'multipart/form-data' },
     }),
-  previewFile: (jobId: string) => api.get(`/import/${jobId}/preview`),
-  confirmImport: (jobId: string, data?: Record<string, unknown>) =>
-    api.post(`/import/${jobId}/confirm`, data),
+  executeImport: (data: FormData) =>
+    api.post('/import/execute', data, {
+      headers: { 'Content-Type': 'multipart/form-data' },
+    }),
   getJobs: (params?: Record<string, unknown>) =>
     api.get('/import/jobs', { params }),
   getJobById: (id: string) => api.get(`/import/jobs/${id}`),
@@ -332,7 +311,7 @@ export const analyticsApi = {
     api.get('/analytics/attendance', { params }),
   getPayrollAnalytics: (params?: Record<string, unknown>) =>
     api.get('/analytics/payroll', { params }),
-  getInsights: () => api.get('/analytics/insights'),
+  getInsights: () => api.get('/analytics/ai/insights'),
   askAi: (query: string) =>
     api.post('/analytics/ai/query', { query }),
 };
@@ -345,20 +324,20 @@ export const announcementsApi = {
   createPolicy: (data: Record<string, unknown>) =>
     api.post('/announcements/policies', data),
   updatePolicy: (id: string, data: Record<string, unknown>) =>
-    api.patch(`/announcements/policies/${id}`, data),
-  acknowledgePolicy: (id: string) =>
-    api.post(`/announcements/policies/${id}/acknowledge`),
+    api.put(`/announcements/policies/${id}`, data),
   getAnnouncements: (params?: Record<string, unknown>) =>
     api.get('/announcements', { params }),
   createAnnouncement: (data: Record<string, unknown>) =>
     api.post('/announcements', data),
   updateAnnouncement: (id: string, data: Record<string, unknown>) =>
-    api.patch(`/announcements/${id}`, data),
+    api.put(`/announcements/${id}`, data),
+  acknowledgeAnnouncement: (id: string) =>
+    api.post(`/announcements/${id}/acknowledge`),
   deleteAnnouncement: (id: string) => api.delete(`/announcements/${id}`),
   getHolidays: (params?: Record<string, unknown>) =>
-    api.get('/announcements/holidays', { params }),
+    api.get('/announcements/calendar/holidays', { params }),
   createHoliday: (data: Record<string, unknown>) =>
-    api.post('/announcements/holidays', data),
+    api.post('/announcements/calendar/holidays', data),
 };
 
 // Workflows API
@@ -367,31 +346,31 @@ export const workflowsApi = {
     api.get('/workflows', { params }),
   getById: (id: string) => api.get(`/workflows/${id}`),
   create: (data: Record<string, unknown>) => api.post('/workflows', data),
-  update: (id: string, data: Record<string, unknown>) =>
-    api.patch(`/workflows/${id}`, data),
-  delete: (id: string) => api.delete(`/workflows/${id}`),
+  getMy: (params?: Record<string, unknown>) =>
+    api.get('/workflows/my', { params }),
   getMyApprovals: (params?: Record<string, unknown>) =>
-    api.get('/workflows/approvals/me', { params }),
-  approve: (approvalId: string, data?: Record<string, unknown>) =>
-    api.post(`/workflows/approvals/${approvalId}/approve`, data),
-  reject: (approvalId: string, data?: Record<string, unknown>) =>
-    api.post(`/workflows/approvals/${approvalId}/reject`, data),
+    api.get('/workflows/pending', { params }),
+  approve: (id: string, data?: Record<string, unknown>) =>
+    api.post(`/workflows/${id}/approve`, data),
+  reject: (id: string, data?: Record<string, unknown>) =>
+    api.post(`/workflows/${id}/reject`, data),
+  cancel: (id: string) => api.post(`/workflows/${id}/cancel`),
 };
 
 // Audit API
 export const auditApi = {
   getLogs: (params?: Record<string, unknown>) =>
-    api.get('/audit/logs', { params }),
+    api.get('/audit', { params }),
   getSecurityReport: (params?: Record<string, unknown>) =>
-    api.get('/audit/security-report', { params }),
+    api.get('/audit/reports/security', { params }),
   getNotifications: (params?: Record<string, unknown>) =>
     api.get('/audit/notifications', { params }),
   markNotificationRead: (id: string) =>
-    api.patch(`/audit/notifications/${id}/read`),
+    api.post(`/audit/notifications/${id}/read`),
   markAllNotificationsRead: () =>
     api.post('/audit/notifications/read-all'),
   exportLogs: (params?: Record<string, unknown>) =>
-    api.get('/audit/export', { params, responseType: 'blob' }),
+    api.get('/audit/reports/export', { params, responseType: 'blob' }),
 };
 
 // Integrations API
@@ -400,7 +379,7 @@ export const integrationsApi = {
   getById: (id: string) => api.get(`/integrations/${id}`),
   create: (data: Record<string, unknown>) => api.post('/integrations', data),
   update: (id: string, data: Record<string, unknown>) =>
-    api.patch(`/integrations/${id}`, data),
+    api.put(`/integrations/${id}`, data),
   delete: (id: string) => api.delete(`/integrations/${id}`),
   testConnection: (id: string) =>
     api.post(`/integrations/${id}/test`),

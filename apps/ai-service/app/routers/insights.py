@@ -1,7 +1,7 @@
 import uuid
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Body, Depends, HTTPException, status
 from motor.motor_asyncio import AsyncIOMotorDatabase
-from typing import Optional, List
+from typing import Any, Dict, Optional, List
 from datetime import datetime, timedelta
 import logging
 
@@ -153,6 +153,7 @@ async def get_dashboard_insights(
 async def ask_question(
     question: str,
     tenant_id: str,
+    context: Optional[Dict[str, Any]] = Body(None, embed=True),
     db: AsyncIOMotorDatabase = Depends(get_db),
 ):
     """
@@ -179,6 +180,11 @@ async def ask_question(
                 "payroll": await query_service.get_payroll_stats(db, tenant_id),
             }
         
+        # Figures the caller already computed (for example the API's HR summary) are
+        # passed alongside the stored data.
+        if context:
+            data = {"stored": data, "provided": context}
+        
         # Generate answer
         answer = await llm_service.answer_question(
             question=question,
@@ -190,7 +196,7 @@ async def ask_question(
             "question": question,
             "answer": answer,
             "category": category,
-            "data_sources": list(data.keys()) if isinstance(data, dict) else [category],
+            "data_sources": (list(data["stored"].keys()) if context and isinstance(data["stored"], dict) else list(data.keys()) if isinstance(data, dict) else [category]),
         }
         
     except Exception as e:
@@ -209,9 +215,19 @@ def _insight_category(category: Optional[str]) -> InsightCategory:
         return InsightCategory.GENERAL
 
 
-def parse_insights(raw_insights: str, category: Optional[str] = None) -> List[Insight]:
+def _as_text_lines(raw: Any) -> str:
+    """The LLM service returns a list of strings (or text); turn either into bullet lines."""
+    if isinstance(raw, dict):
+        raw = raw.get("insights") or raw.get("recommendations") or list(raw.values())
+    if isinstance(raw, (list, tuple)):
+        return "\n".join(f"- {item}" for item in raw if str(item).strip())
+    return str(raw or "")
+
+
+def parse_insights(raw_insights: Any, category: Optional[str] = None) -> List[Insight]:
     """Parse raw insight text into structured insights."""
     insights = []
+    raw_insights = _as_text_lines(raw_insights)
     
     # Split by common patterns
     lines = raw_insights.split('\n')
@@ -254,9 +270,10 @@ def parse_insights(raw_insights: str, category: Optional[str] = None) -> List[In
     return insights
 
 
-def parse_recommendations(raw_text: str, priority_level: Optional[str] = None) -> List[Recommendation]:
+def parse_recommendations(raw_text: Any, priority_level: Optional[str] = None) -> List[Recommendation]:
     """Parse raw recommendation text into structured recommendations."""
     recommendations = []
+    raw_text = _as_text_lines(raw_text)
     
     lines = raw_text.split('\n')
     
