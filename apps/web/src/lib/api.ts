@@ -220,7 +220,13 @@ export const payrollApi = {
     api.post('/payroll/payslips', data),
   approvePayslip: (id: string) => api.post(`/payroll/payslips/${id}/approve`),
   payPayslip: (id: string) => api.post(`/payroll/payslips/${id}/pay`),
+  getMonthSummary: (month?: string) =>
+    api.get('/payroll/month-summary', { params: { month } }),
+  runPayroll: (month: string) => api.post('/payroll/runs', { month }),
+  downloadPayslipPdf: (id: string) =>
+    api.get(`/payroll/payslips/${id}/pdf`, { responseType: 'blob' }),
 };
+
 
 // Performance API
 export const performanceApi = {
