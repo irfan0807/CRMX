@@ -1,0 +1,182 @@
+[
+ {
+  "area": "lists",
+  "name": "Kairos admin sees only their own company on every list and report",
+  "holds": true,
+  "detail": "25 lists and reports checked, nothing from the other company"
+ },
+ {
+  "area": "lists",
+  "name": "Supermology admin sees only their own company on every list and report",
+  "holds": true,
+  "detail": "25 lists and reports checked, nothing from the other company"
+ },
+ {
+  "area": "lists",
+  "name": "Kairos employee sees only their own company on every list and report",
+  "holds": true,
+  "detail": "9 lists and reports checked, nothing from the other company"
+ },
+ {
+  "area": "lists",
+  "name": "Supermology employee sees only their own company on every list and report",
+  "holds": true,
+  "detail": "9 lists and reports checked, nothing from the other company"
+ },
+ {
+  "area": "lists",
+  "name": "Kairos admin searching for a Supermology email finds nothing",
+  "holds": true,
+  "detail": "search returned 200, 0 results"
+ },
+ {
+  "area": "settings",
+  "name": "Kairos's own holiday (Foundation Day) stays out of Supermology's calendar",
+  "holds": true,
+  "detail": "Supermology holiday list 200, does not include it"
+ },
+ {
+  "area": "direct",
+  "name": "Kairos admin cannot open or change a Supermology record by its id",
+  "holds": true,
+  "detail": "21 read and write attempts refused or came back empty, nothing changed"
+ },
+ {
+  "area": "mixed",
+  "name": "Kairos admin cannot link: new Kairos employee placed in a Supermology department under a Supermology manager",
+  "holds": true,
+  "detail": "POST /employees -> 400"
+ },
+ {
+  "area": "mixed",
+  "name": "Kairos admin cannot link: Kairos employee given a Supermology manager",
+  "holds": true,
+  "detail": "PUT /employees/:id -> 400"
+ },
+ {
+  "area": "mixed",
+  "name": "Kairos admin cannot link: Kairos department headed by a Supermology person",
+  "holds": true,
+  "detail": "PUT /departments/:id -> 400"
+ },
+ {
+  "area": "mixed",
+  "name": "Kairos admin cannot link: salary record written for a Supermology employee",
+  "holds": true,
+  "detail": "POST /payroll/salary-records -> 422"
+ },
+ {
+  "area": "mixed",
+  "name": "Kairos admin cannot link: payslip made for a Supermology employee",
+  "holds": true,
+  "detail": "POST /payroll/payslips -> 422"
+ },
+ {
+  "area": "mixed",
+  "name": "Kairos admin cannot link: leave balance given to a Supermology employee",
+  "holds": false,
+  "detail": "POST /leaves/balances/opening -> 200, and the link to Supermology was stored"
+ },
+ {
+  "area": "mixed",
+  "name": "Kairos admin cannot link: tax opening written for a Supermology employee",
+  "holds": true,
+  "detail": "POST /payroll/tax-openings -> 422"
+ },
+ {
+  "area": "mixed",
+  "name": "Kairos admin cannot link: attendance marked for a Supermology employee",
+  "holds": false,
+  "detail": "POST /attendance/bulk -> 200, and the link to Supermology was stored"
+ },
+ {
+  "area": "settings",
+  "name": "Each company keeps its own working week and pay day",
+  "holds": true,
+  "detail": "Supermology 5-day week, pay day 30; Kairos 6-day week, pay day 7"
+ },
+ {
+  "area": "settings",
+  "name": "Kairos changing its own settings leaves Supermology's alone",
+  "holds": true,
+  "detail": "Kairos settings update 200; Supermology settings unchanged"
+ },
+ {
+  "area": "settings",
+  "name": "Each company keeps its own leave rules (same leave codes, different days)",
+  "holds": true,
+  "detail": "Casual leave: Supermology 12 days, Kairos 8 days"
+ },
+ {
+  "area": "shared-person",
+  "name": "The platform owner can make one consultant an admin in both companies",
+  "holds": true,
+  "detail": "Supermology 201, Kairos 201"
+ },
+ {
+  "area": "shared-person",
+  "name": "The consultant can sign in to either company from the normal sign-in page",
+  "holds": false,
+  "detail": "Supermology password -> 200 (Supermology); Kairos password -> 401"
+ },
+ {
+  "area": "shared-person",
+  "name": "Naming the company at sign-in works for both",
+  "holds": true,
+  "detail": "with company named: Supermology 200, Kairos 200 (the web sign-in page never sends a company)"
+ },
+ {
+  "area": "platform",
+  "name": "The platform owner sees both companies with plan and head count",
+  "holds": true,
+  "detail": "Supermology ENTERPRISE, 658 employees listed (646 current), limit 2000; Kairos PROFESSIONAL, 270 listed (261 current), limit 300"
+ },
+ {
+  "area": "platform",
+  "name": "The platform owner's head count matches the people still employed",
+  "holds": false,
+  "detail": "listed 658/270 vs current 646/261 (people who left are still counted if these differ)"
+ },
+ {
+  "area": "platform",
+  "name": "A company admin cannot see the list of all customers",
+  "holds": true,
+  "detail": "GET /tenants as Kairos admin"
+ },
+ {
+  "area": "platform",
+  "name": "The platform owner can upgrade a company or mark it unpaid",
+  "holds": false,
+  "detail": "PUT answered 200 but the plan is still PROFESSIONAL, limit 300, status ACTIVE"
+ },
+ {
+  "area": "platform",
+  "name": "Kairos cannot go past its 300-person plan",
+  "holds": false,
+  "detail": "started at 261, 44 more hired, 0 refused, now 305"
+ },
+ {
+  "area": "platform",
+  "name": "A switched-off company loses access",
+  "holds": false,
+  "detail": "after switching Kairos off: open session 200, new sign-in 200"
+ },
+ {
+  "area": "platform",
+  "name": "Switching one company off leaves the other working",
+  "holds": true,
+  "detail": "Supermology 200"
+ },
+ {
+  "area": "outsiders",
+  "name": "A stranger cannot add themselves to Kairos by knowing its id",
+  "holds": false,
+  "detail": "sign-up with Kairos's id answered 201, and a PENDING account now waits in Kairos's approval queue"
+ },
+ {
+  "area": "outsiders",
+  "name": "A Supermology address cannot sign up into Kairos",
+  "holds": true,
+  "detail": "answered 422"
+ }
+]

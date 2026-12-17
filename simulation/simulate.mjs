@@ -1,39 +1,51 @@
 #!/usr/bin/env node
 /**
- * Plays out Supermology Pvt Ltd's use of CRMX from 1 Oct to 16 Dec 2026 through the
+ * Plays out one customer company's use of CRMX from 1 Oct to 16 Dec 2026 through the
  * public API, the way the customer's people would: onboarding, daily leave requests and
  * approvals, weekly biometric attendance uploads, joiners, exits, moves, pay revisions,
  * quarterly reviews, month-end payroll, dashboards and AI calls, then a live 9:30 AM
  * clock-in rush and a set of permission and tenant-isolation probes.
  *
- *   node simulation/simulate.mjs            (needs the API, a fresh local DB and data/supermology.json)
+ *   node simulation/simulate.mjs            (needs the API, a local DB and data/<company>.json)
  *
- * Writes results/state.json (ids and outcomes) and results/metrics.json. Run verify.mjs next.
- * Environment: CRMX_API (default http://127.0.0.1:4000/api/v1), SIM_MONGODB_URI (local DB only).
+ * Writes <results>/state.json (ids and outcomes) and <results>/metrics.json. Run verify.mjs next.
+ * Environment: CRMX_API (default http://127.0.0.1:4000/api/v1), SIM_MONGODB_URI (local DB only),
+ * CRMX_PLATFORM_EMAIL and CRMX_PLATFORM_PASSWORD (the platform owner's sign-in),
+ * SIM_COMPANY (supermology or kairos), SIM_RESULTS (results folder, default results),
+ * SIM_RUSH_BARRIER and SIM_RUSH_PARTIES (to start the 9:30 AM rush together with other companies).
  */
-import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
+import { readFileSync, writeFileSync, mkdirSync, readdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
 import { Api, Metrics, pool } from './lib/client.mjs';
-import { addDays, eachDay, isWeekend, dow } from './lib/dates.mjs';
+import { addDays, eachDay, isOffDay, dow } from './lib/dates.mjs';
+import { runTarget, userPassword } from './lib/companies.mjs';
 import { monthlySplit } from './lib/salary.mjs';
 import { taxOpening } from './lib/tax.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(HERE, '..');
+const target = runTarget();
+const data = JSON.parse(readFileSync(join(HERE, target.dataFile), 'utf8'));
+const OUT = join(HERE, target.resultsDir);
+const SHORT = data.meta.company.split(' ')[0]; // Supermology, Kairos
 const cfg = {
+  company: target.company,
   api: process.env.CRMX_API || 'http://127.0.0.1:4000/api/v1',
   limitedApi: process.env.CRMX_API_LIMITED, // optional second API with production rate limits
   mongo: process.env.SIM_MONGODB_URI || 'mongodb://127.0.0.1:27017/crmx_sim',
-  platformEmail: 'admin@demo.crmx.com',
-  platformPassword: 'Admin@123',
-  password: 'Supermology@2026',
+  platformEmail: process.env.CRMX_PLATFORM_EMAIL || 'admin@demo.crmx.com',
+  platformPassword: process.env.CRMX_PLATFORM_PASSWORD,
+  password: userPassword(data.meta),
   conc: parseInt(process.env.SIM_CONCURRENCY || '24', 10),
+  rushBarrier: process.env.SIM_RUSH_BARRIER,
+  rushParties: parseInt(process.env.SIM_RUSH_PARTIES || '1', 10),
 };
 if (!/127\.0\.0\.1|localhost/.test(cfg.mongo)) { console.error('Refusing to run against a non-local database.'); process.exit(1); }
-
-const data = JSON.parse(readFileSync(join(HERE, 'data', 'supermology.json'), 'utf8'));
+if (!cfg.platformPassword) { console.error('Set CRMX_PLATFORM_PASSWORD (and CRMX_PLATFORM_EMAIL) to the platform owner sign-in.'); process.exit(1); }
+const WEEK = data.meta.workingDaysPerWeek || 5;
+const sub = data.meta.subscription || { tier: 'ENTERPRISE', maxEmployees: 2000, maxAdmins: 10 };
 const metrics = new Metrics();
 const api = new Api(cfg.api, metrics);
 const require = createRequire(join(ROOT, 'packages', 'database', 'package.json'));
@@ -48,7 +60,7 @@ const byKey = new Map(data.employees.map((e) => [e.key, e]));
 const S = { tenantId: null, demoTenantId: null, roles: {}, dept: {}, emp: {}, user: {}, tokens: {}, lt: {}, leaves: [], payslips: [], reviews: {}, clock: [], exits: [] };
 
 const hrHead = data.employees.find((e) => e.deptCode === 'HR' && e.level === 6);
-hrHead.role = 'Admin'; // the HR director is Supermology's CRMX administrator
+hrHead.role = 'Admin'; // the HR director is the company's CRMX administrator
 const ceo = data.employees.find((e) => e.level === 7);
 const isOnRoll = (e, d) => d >= e.hireDate && (!e.lastWorkingDay || d <= e.lastWorkingDay);
 const tok = (key) => S.tokens[key];
@@ -64,13 +76,13 @@ async function ensureLogin(e) { if (!S.tokens[e.key]) await login(e); return S.t
 // Phase 0: the product owner onboards the new customer
 // =====================================================================
 async function phaseOnboard() {
-  log('Phase 0: onboarding Supermology as a new tenant');
+  log(`Phase 0: onboarding ${data.meta.company} as a new tenant`);
   const p = await api.post('/auth/login', { body: { email: cfg.platformEmail, password: cfg.platformPassword } });
   if (!p.ok) throw new Error(`Platform admin login failed (${p.status}). Seed the DB first.`);
   const platform = p.data.accessToken;
   S.demoTenantId = String(p.data.user.tenantId);
 
-  const t = await api.post('/tenants', { token: platform, body: { name: data.meta.company, slug: data.meta.slug, domain: data.meta.domain, subscriptionTier: 'ENTERPRISE', maxEmployees: 2000, maxAdmins: 10, billingEmail: `billing@${data.meta.domain}` } });
+  const t = await api.post('/tenants', { token: platform, body: { name: data.meta.company, slug: data.meta.slug, domain: data.meta.domain, subscriptionTier: sub.tier, maxEmployees: sub.maxEmployees, maxAdmins: sub.maxAdmins, billingEmail: `billing@${data.meta.domain}` } });
   if (!t.ok) throw new Error(`Tenant create failed ${t.status} ${JSON.stringify(t.data)}`);
   S.tenantId = String(t.data._id);
   observe('onboard.tenant-created', true, `tenant ${S.tenantId}`);
@@ -86,7 +98,7 @@ async function phaseOnboard() {
 }
 
 // =====================================================================
-// Phase 1: Supermology's HR admin sets up the company
+// Phase 1: the company's HR admin sets up the company
 // =====================================================================
 async function phaseSetup() {
   log('Phase 1: company setup by the HR admin');
@@ -96,8 +108,8 @@ async function phaseSetup() {
   for (const r of roles.data) S.roles[r.name] = String(r._id);
 
   await api.get('/payroll/config', { token: A });
-  const pc = await api.put('/payroll/config', { token: A, body: { currency: 'INR', country: 'IN', payDay: 30, name: 'Supermology India payroll' } });
-  observe('setup.payroll-config-inr', pc.ok && pc.data.currency === 'INR', `currency=${pc.data?.currency}`);
+  const pc = await api.put('/payroll/config', { token: A, body: { currency: 'INR', country: 'IN', payDay: data.meta.payroll?.payDay ?? 30, name: data.meta.payroll?.name || `${SHORT} payroll`, workingDaysPerWeek: WEEK } });
+  observe('setup.payroll-config-inr', pc.ok && pc.data.currency === 'INR' && pc.data.workingDaysPerWeek === WEEK, `currency=${pc.data?.currency}, ${pc.data?.workingDaysPerWeek}-day week`);
 
   for (const d of data.departments.filter((x) => !x.parentCode)) {
     const r = await api.post('/departments', { token: A, body: { name: d.name, code: d.code } });
@@ -187,7 +199,8 @@ async function phaseRoleProbes() {
   }
   const accepted = asked.filter((a) => a.status === 201);
   const daysAccepted = accepted.reduce((x, a) => x + a.days, 0);
-  observe('leave.balance-enforced-without-allocation', daysAccepted <= 12, `${accepted.length} Casual Leave requests accepted for ${daysAccepted} days against a 12-day policy (no balance record exists)`);
+  const clDays = data.leaveTypes.find((t) => t.code === 'CL').defaultDays;
+  observe('leave.balance-enforced-without-allocation', daysAccepted <= clDays, `${accepted.length} Casual Leave requests accepted for ${daysAccepted} days against a ${clDays}-day policy (no balance record exists)`);
   for (const a of accepted) await api.post(`/leaves/${a.id}/cancel`, { token: tok(emp.key), body: { reason: 'probe cleanup' } });
 
   // The default roles for a new tenant should now work as they are.
@@ -219,7 +232,7 @@ async function phaseReplay() {
   let attendanceCursor = data.meta.simStart;
 
   for (const d of days) {
-    const weekend = isWeekend(d);
+    const weekend = isOffDay(d, WEEK);
     // 1. people events
     for (const ev of data.events.filter((x) => x.date === d)) await applyEvent(ev, A());
 
@@ -431,6 +444,7 @@ async function phaseLiveRush() {
   const today = data.meta.simEnd;
   const people = data.employees.filter((e) => S.emp[e.key] && isOnRoll(e, today));
   for (const e of people) delete S.tokens[e.key]; // fresh sign-in, as on a normal morning
+  await rushBarrier();
   const t0 = performance.now();
   const results = await pool(people, 100, async (e, i) => {
     const l = await login(e);
@@ -452,6 +466,19 @@ async function phaseLiveRush() {
   const A = tok(hrHead.key) || (await login(hrHead), tok(hrHead.key));
   await Promise.all([api.get('/analytics/dashboard', { token: A }), api.get('/attendance/summary', { token: A })]);
   await pool(people, 100, (e) => api.post('/attendance/clock-out', { token: tok(e.key), body: {} }));
+}
+
+/** Waits until every company in the run is ready, so their 9:30 AM rushes hit the API together. */
+async function rushBarrier() {
+  if (!cfg.rushBarrier || cfg.rushParties < 2) return;
+  mkdirSync(cfg.rushBarrier, { recursive: true });
+  writeFileSync(join(cfg.rushBarrier, `${cfg.company}.ready`), new Date().toISOString());
+  const until = Date.now() + 45 * 60e3;
+  while (readdirSync(cfg.rushBarrier).filter((f) => f.endsWith('.ready')).length < cfg.rushParties) {
+    if (Date.now() > until) { log('rush barrier: gave up waiting for the other companies'); return; }
+    await new Promise((r) => setTimeout(r, 500));
+  }
+  log('rush barrier: every company is ready, starting the rush together');
 }
 
 async function phaseRateLimitProbe() {
@@ -565,12 +592,12 @@ async function phaseProbes() {
 
   // ----- tenant isolation -----
   const tl = await api.get('/tenants', { token: A });
-  observe('tenant.customer-lists-other-tenants', !(tl.ok && (tl.data?.data || []).some((t) => String(t._id) !== S.tenantId)), `Supermology admin GET /tenants -> ${tl.status}, sees ${(tl.data?.data || []).map((t) => t.name).join(', ')}`);
+  observe('tenant.customer-lists-other-tenants', !(tl.ok && (tl.data?.data || []).some((t) => String(t._id) !== S.tenantId)), `${SHORT} admin GET /tenants -> ${tl.status}, sees ${(tl.data?.data || []).map((t) => t.name).join(', ')}`);
   const demo = await api.get(`/tenants/${S.demoTenantId}`, { token: A });
   const tw = await api.put(`/tenants/${S.demoTenantId}`, { token: A, body: { billingEmail: 'billing@demo.crmx.com' } });
-  observe('tenant.customer-edits-other-tenant', tw.status >= 400, `Supermology admin PUT another customer's tenant -> ${tw.status} (could change its name or sign-up domain)`);
+  observe('tenant.customer-edits-other-tenant', tw.status >= 400, `${SHORT} admin PUT another customer's tenant -> ${tw.status} (could change its name or sign-up domain)`);
   const tc = await api.post('/tenants', { token: A, body: { name: 'Shadow Co', slug: 'shadow-co' } });
-  observe('tenant.customer-creates-tenants', tc.status >= 400, `Supermology admin POST /tenants -> ${tc.status}`);
+  observe('tenant.customer-creates-tenants', tc.status >= 400, `${SHORT} admin POST /tenants -> ${tc.status}`);
 
   // bulk attendance with an id from another tenant (ids are not secret: they appear in URLs and exports)
   const db = mongoose.connection.db;
@@ -580,7 +607,7 @@ async function phaseProbes() {
     const r = await api.post('/attendance/bulk', { token: A, body: { records: [{ employeeId: String(victim._id), date: '2026-12-15', status: 'ABSENT' }] } });
     const rec = await db.collection('attendancerecords').findOne({ employeeId: victim._id, date: new Date('2026-12-15') });
     const wrote = !!rec;
-    observe('tenant.cross-tenant-attendance-write', !wrote, `Supermology HR bulk-uploads attendance for another customer's employee -> ${r.status}, record written: ${wrote}${rec ? ` (stored under tenant ${String(rec.tenantId) === S.tenantId ? 'Supermology' : 'the other customer'})` : ''}; records before ${before}`);
+    observe('tenant.cross-tenant-attendance-write', !wrote, `${SHORT} HR bulk-uploads attendance for another customer's employee -> ${r.status}, record written: ${wrote}${rec ? ` (stored under tenant ${String(rec.tenantId) === S.tenantId ? SHORT : 'the other customer'})` : ''}; records before ${before}`);
   }
   // payroll config: can the body move it?
   const pc = await api.put('/payroll/config', { token: A, body: { tenantId: S.demoTenantId } });
@@ -592,7 +619,7 @@ async function phaseProbes() {
 
 // =====================================================================
 async function main() {
-  mkdirSync(join(HERE, 'results'), { recursive: true });
+  mkdirSync(OUT, { recursive: true });
   const t0 = Date.now();
   try {
     await phaseOnboard();
@@ -604,8 +631,8 @@ async function main() {
     await phaseProbes();
   } finally {
     const m = metrics.summary();
-    writeFileSync(join(HERE, 'results', 'state.json'), JSON.stringify({ cfg: { ...cfg, platformPassword: undefined, password: undefined }, S: { ...S, tokens: undefined }, observations, workarounds, durationSec: Math.round((Date.now() - t0) / 1000), employeesWithLogin: Object.keys(S.user).length }, null, 1));
-    writeFileSync(join(HERE, 'results', 'metrics.json'), JSON.stringify(m, null, 1));
+    writeFileSync(join(OUT, 'state.json'), JSON.stringify({ cfg: { ...cfg, platformPassword: undefined, password: undefined }, S: { ...S, tokens: undefined }, observations, workarounds, durationSec: Math.round((Date.now() - t0) / 1000), employeesWithLogin: Object.keys(S.user).length }, null, 1));
+    writeFileSync(join(OUT, 'metrics.json'), JSON.stringify(m, null, 1));
     log(`Done in ${Math.round((Date.now() - t0) / 1000)} s: ${m.total} requests, ${m.server5xx} server errors, ${m.client4xx} refused`);
     await mongoose.disconnect().catch(() => {});
   }
