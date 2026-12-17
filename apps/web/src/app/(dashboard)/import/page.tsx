@@ -1,434 +1,332 @@
 'use client';
 
 import { useState } from 'react';
+import Link from 'next/link';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import {
-  Upload,
-  Download,
-  FileSpreadsheet,
-  Check,
-  X,
-  AlertCircle,
-  ChevronRight,
-  RefreshCw,
-  Eye,
-} from 'lucide-react';
+import { Upload, Download, FileSpreadsheet, AlertCircle, Loader2, Plug } from 'lucide-react';
 import { toast } from 'sonner';
 import { Header } from '@/components/layout/header';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
-import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select';
 import { importApi } from '@/lib/api';
-import { formatDate, formatRelativeTime } from '@/lib/utils';
+import { formatRelativeTime } from '@/lib/utils';
 
-const importTemplates = [
-  {
-    type: 'employees',
-    name: 'Employees',
-    description: 'Import employee data including personal info, department, and designation',
-    columns: ['firstName', 'lastName', 'email', 'phone', 'department', 'designation', 'hireDate'],
-  },
-  {
-    type: 'attendance',
-    name: 'Attendance',
-    description: 'Bulk upload attendance records',
-    columns: ['employeeId', 'date', 'clockIn', 'clockOut', 'status'],
-  },
-  {
-    type: 'salaries',
-    name: 'Salary Records',
-    description: 'Import salary information for employees',
-    columns: ['employeeId', 'basicSalary', 'allowances', 'deductions', 'effectiveFrom'],
-  },
-  {
-    type: 'leaves',
-    name: 'Leave Balances',
-    description: 'Set up initial leave balances',
-    columns: ['employeeId', 'leaveType', 'allocated', 'used', 'year'],
-  },
-  {
-    type: 'assets',
-    name: 'Assets',
-    description: 'Import asset inventory',
-    columns: ['name', 'category', 'serialNumber', 'purchaseDate', 'value', 'assignedTo'],
-  },
+const TYPES = [
+  { type: 'employees', name: 'Employees', description: 'Everyone in the company, with department, manager and joining date' },
+  { type: 'departments', name: 'Departments', description: 'Department names and codes' },
+  { type: 'attendance', name: 'Attendance', description: 'Past attendance records' },
+  { type: 'leaves', name: 'Leave history', description: 'Leave already taken' },
+  { type: 'assets', name: 'Assets', description: 'Laptops, phones and other company assets' },
 ];
+
+// What each column of an employee sheet can be matched to.
+const EMPLOYEE_FIELDS: Array<{ key: string; label: string }> = [
+  { key: 'employeeNumber', label: 'Employee number' },
+  { key: 'firstName', label: 'First name' },
+  { key: 'lastName', label: 'Last name' },
+  { key: 'fullName', label: 'Full name (split into first and last)' },
+  { key: 'email', label: 'Work email' },
+  { key: 'phone', label: 'Phone' },
+  { key: 'departmentName', label: 'Department name' },
+  { key: 'departmentCode', label: 'Department code' },
+  { key: 'jobTitle', label: 'Job title' },
+  { key: 'managerRef', label: 'Manager (number or email)' },
+  { key: 'hireDate', label: 'Joining date' },
+  { key: 'dateOfBirth', label: 'Date of birth' },
+  { key: 'gender', label: 'Gender' },
+  { key: 'employmentType', label: 'Employment type' },
+  { key: 'status', label: 'Status' },
+  { key: 'city', label: 'City' },
+  { key: 'country', label: 'Country' },
+];
+
+interface Preview {
+  importJobId: string;
+  fileName: string;
+  entity: string;
+  summary: { totalRows: number; previewedRows: number; validRows: number; invalidRows: number };
+  columns: string[];
+  suggestedMappings: Record<string, string>;
+  unmappedRequired: string[];
+  preview: Array<{ rowNumber: number; data: Record<string, unknown>; isValid: boolean; errors: string[]; warnings: string[] }>;
+}
+
+interface RunResult {
+  status?: string;
+  created?: number;
+  updated?: number;
+  unchanged?: number;
+  failed?: number;
+  departmentsCreated?: number;
+  managersLinked?: number;
+  errors?: Array<{ row: number; error: string; label?: string }>;
+  message?: string;
+}
+
+const statusTone: Record<string, 'success' | 'warning' | 'error' | 'outline'> = {
+  COMPLETED: 'success',
+  PARTIAL: 'warning',
+  FAILED: 'error',
+  PROCESSING: 'outline',
+  PENDING: 'outline',
+};
+
+type ApiErr = { response?: { data?: { error?: string; message?: string } } };
+const errText = (e: unknown, fallback: string) => (e as ApiErr).response?.data?.error || (e as ApiErr).response?.data?.message || fallback;
 
 export default function ImportPage() {
   const queryClient = useQueryClient();
-  const [selectedTemplate, setSelectedTemplate] = useState<string | null>(null);
-  const [uploadedFile, setUploadedFile] = useState<File | null>(null);
-  const [importStep, setImportStep] = useState<'select' | 'upload' | 'preview' | 'processing'>('select');
+  const [entity, setEntity] = useState('employees');
+  const [preview, setPreview] = useState<Preview | null>(null);
+  // field -> column in the uploaded sheet
+  const [mapping, setMapping] = useState<Record<string, string>>({});
+  const [result, setResult] = useState<RunResult | null>(null);
 
-  // Fetch import jobs
-  const { data: jobsData, isLoading } = useQuery({
-    queryKey: ['import-jobs'],
-    queryFn: () => importApi.getJobs(),
+  const { data: jobsData } = useQuery({ queryKey: ['import-jobs'], queryFn: () => importApi.getJobs({ limit: 10 }) });
+  const jobs: Array<{ _id: string; fileName: string; type: string; status: string; successRows?: number; failedRows?: number; createdAt: string }> =
+    jobsData?.data?.data || [];
+
+  const upload = useMutation({
+    mutationFn: (file: File) => {
+      const form = new FormData();
+      form.append('file', file);
+      form.append('entity', entity);
+      return importApi.previewFile(form);
+    },
+    onSuccess: (res) => {
+      setPreview(res.data);
+      setMapping(res.data.suggestedMappings || {});
+      setResult(null);
+    },
+    onError: (e) => toast.error(errText(e, "Couldn't read the file")),
   });
 
-  const jobs = jobsData?.data?.data || [];
+  const run = useMutation({
+    mutationFn: () => importApi.executeImport({ importJobId: preview!.importJobId, columnMappings: mapping }),
+    onSuccess: (res) => {
+      setResult(res.data);
+      setPreview(null);
+      queryClient.invalidateQueries({ queryKey: ['import-jobs'] });
+      queryClient.invalidateQueries({ queryKey: ['employees'] });
+    },
+    onError: (e) => {
+      setResult({ status: 'FAILED', message: errText(e, 'The import failed') });
+      setPreview(null);
+      queryClient.invalidateQueries({ queryKey: ['import-jobs'] });
+    },
+  });
 
-  const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (file) {
-      setUploadedFile(file);
-      setImportStep('preview');
-    }
-  };
-
-  const handleDownloadTemplate = async (type: string) => {
+  const downloadTemplate = async (type: string) => {
     try {
-      const response = await importApi.downloadTemplate(type);
-      const blob = new Blob([response.data], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
-      const url = window.URL.createObjectURL(blob);
-      const link = document.createElement('a');
-      link.href = url;
-      link.download = `${type}_template.xlsx`;
-      link.click();
-      window.URL.revokeObjectURL(url);
-      toast.success('Template downloaded successfully');
-    } catch (error) {
-      toast.error('Failed to download template');
+      const res = await importApi.downloadTemplate(type);
+      const url = URL.createObjectURL(res.data);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `${type}-template.xlsx`;
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch {
+      toast.error("Couldn't download the template");
     }
   };
 
-  const getStatusBadge = (status: string) => {
-    switch (status) {
-      case 'COMPLETED':
-        return (
-          <Badge variant="success" className="gap-1">
-            <Check className="h-3 w-3" /> Completed
-          </Badge>
-        );
-      case 'PROCESSING':
-        return (
-          <Badge variant="info" className="gap-1">
-            <RefreshCw className="h-3 w-3 animate-spin" /> Processing
-          </Badge>
-        );
-      case 'FAILED':
-        return (
-          <Badge variant="error" className="gap-1">
-            <X className="h-3 w-3" /> Failed
-          </Badge>
-        );
-      case 'PENDING':
-        return (
-          <Badge variant="warning" className="gap-1">
-            <AlertCircle className="h-3 w-3" /> Pending
-          </Badge>
-        );
-      default:
-        return <Badge variant="secondary">{status}</Badge>;
-    }
-  };
+  const setField = (field: string, column: string) =>
+    setMapping((m) => {
+      const next = { ...m };
+      if (column) next[field] = column;
+      else delete next[field];
+      return next;
+    });
+
+  const missingRequired: string[] =
+    entity === 'employees'
+      ? [
+          !mapping.email ? 'work email' : '',
+          !mapping.fullName && !mapping.firstName ? 'first name' : '',
+          !mapping.fullName && !mapping.lastName ? 'last name' : '',
+        ].filter(Boolean)
+      : preview?.unmappedRequired || [];
 
   return (
     <div className="flex flex-col">
-      <Header
-        title="Import Data"
-        subtitle="Bulk import data from Excel or CSV files"
-      />
+      <Header title="Bring in company data" subtitle="Upload an Excel or CSV file, or connect SAP SuccessFactors or Salesforce" />
 
       <div className="flex-1 space-y-6 p-6">
-        <Tabs defaultValue="import">
-          <TabsList>
-            <TabsTrigger value="import">New Import</TabsTrigger>
-            <TabsTrigger value="history">Import History</TabsTrigger>
-            <TabsTrigger value="templates">Templates</TabsTrigger>
-          </TabsList>
+        <Card>
+          <CardHeader>
+            <CardTitle>Connect your HR system instead</CardTitle>
+            <CardDescription>
+              SAP SuccessFactors and Salesforce can keep CRMX up to date, including people who join, move or leave.
+            </CardDescription>
+          </CardHeader>
+          <CardContent>
+            <Button variant="outline" asChild>
+              <Link href="/integrations"><Plug className="mr-2 h-4 w-4" />Set up SAP or Salesforce</Link>
+            </Button>
+          </CardContent>
+        </Card>
 
-          <TabsContent value="import" className="mt-6 space-y-6">
-            {/* Import Wizard */}
-            <Card>
-              <CardHeader>
-                <CardTitle>Import Wizard</CardTitle>
-                <CardDescription>
-                  Follow the steps to import your data
-                </CardDescription>
-              </CardHeader>
-              <CardContent>
-                {/* Progress Steps */}
-                <div className="flex items-center justify-between mb-8">
-                  {['Select Type', 'Upload File', 'Preview & Map', 'Process'].map((step, index) => (
-                    <div key={step} className="flex items-center">
-                      <div
-                        className={`flex items-center justify-center w-8 h-8 rounded-full border-2 ${
-                          index <= ['select', 'upload', 'preview', 'processing'].indexOf(importStep)
-                            ? 'bg-primary border-primary text-primary-foreground'
-                            : 'border-muted-foreground text-muted-foreground'
-                        }`}
+        <Card>
+          <CardHeader>
+            <CardTitle>Upload a file</CardTitle>
+            <CardDescription>
+              Your own HR export works: common column names like Employee ID, Official Email, Department and Date of Joining are matched for you.
+              Running the same file again updates people instead of adding them twice.
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-4">
+            <div className="grid gap-2 md:grid-cols-5">
+              {TYPES.map((t) => (
+                <button
+                  key={t.type}
+                  type="button"
+                  onClick={() => { setEntity(t.type); setPreview(null); setResult(null); }}
+                  className={`rounded-md border p-3 text-left text-sm ${entity === t.type ? 'border-primary bg-primary/5' : 'hover:bg-muted/50'}`}
+                >
+                  <div className="font-medium">{t.name}</div>
+                  <div className="text-xs text-muted-foreground">{t.description}</div>
+                </button>
+              ))}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-3">
+              <label className="inline-flex cursor-pointer items-center rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground">
+                {upload.isPending ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Upload className="mr-2 h-4 w-4" />}
+                Choose a file
+                <input
+                  type="file"
+                  accept=".xlsx,.xls,.csv"
+                  className="hidden"
+                  onChange={(e) => {
+                    const f = e.target.files?.[0];
+                    if (f) upload.mutate(f);
+                    e.target.value = '';
+                  }}
+                />
+              </label>
+              <Button variant="ghost" onClick={() => downloadTemplate(entity)}>
+                <Download className="mr-2 h-4 w-4" />Download a blank template
+              </Button>
+            </div>
+          </CardContent>
+        </Card>
+
+        {preview && (
+          <Card>
+            <CardHeader>
+              <CardTitle className="flex items-center gap-2"><FileSpreadsheet className="h-5 w-5" />{preview.fileName}</CardTitle>
+              <CardDescription>
+                {preview.summary.totalRows} rows. In the first {preview.summary.previewedRows}, {preview.summary.invalidRows} have a problem.
+                Check the column matches, then start the import.
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-4">
+              {entity === 'employees' && (
+                <div className="grid gap-2 md:grid-cols-2">
+                  {EMPLOYEE_FIELDS.map((f) => (
+                    <label key={f.key} className="flex items-center justify-between gap-2 text-sm">
+                      <span>{f.label}</span>
+                      <select
+                        className="w-56 rounded-md border bg-background px-2 py-1"
+                        value={mapping[f.key] || ''}
+                        onChange={(e) => setField(f.key, e.target.value)}
                       >
-                        {index + 1}
-                      </div>
-                      <span className="ml-2 text-sm hidden md:inline">{step}</span>
-                      {index < 3 && (
-                        <ChevronRight className="h-4 w-4 mx-4 text-muted-foreground" />
-                      )}
-                    </div>
+                        <option value="">Not in this file</option>
+                        {preview.columns.map((c) => <option key={c} value={c}>{c}</option>)}
+                      </select>
+                    </label>
                   ))}
                 </div>
+              )}
 
-                {/* Step Content */}
-                {importStep === 'select' && (
-                  <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
-                    {importTemplates.map((template) => (
-                      <Card
-                        key={template.type}
-                        className={`cursor-pointer transition-all hover:border-primary ${
-                          selectedTemplate === template.type ? 'border-primary bg-primary/5' : ''
-                        }`}
-                        onClick={() => {
-                          setSelectedTemplate(template.type);
-                          setImportStep('upload');
-                        }}
-                      >
-                        <CardHeader>
-                          <CardTitle className="text-lg flex items-center gap-2">
-                            <FileSpreadsheet className="h-5 w-5" />
-                            {template.name}
-                          </CardTitle>
-                          <CardDescription>{template.description}</CardDescription>
-                        </CardHeader>
-                        <CardContent>
-                          <div className="flex flex-wrap gap-1">
-                            {template.columns.slice(0, 4).map((col) => (
-                              <Badge key={col} variant="secondary" className="text-xs">
-                                {col}
-                              </Badge>
-                            ))}
-                            {template.columns.length > 4 && (
-                              <Badge variant="secondary" className="text-xs">
-                                +{template.columns.length - 4} more
-                              </Badge>
-                            )}
-                          </div>
-                        </CardContent>
-                      </Card>
-                    ))}
-                  </div>
-                )}
+              {missingRequired.length > 0 && (
+                <div className="flex items-center gap-2 rounded-md bg-destructive/10 p-3 text-sm text-destructive">
+                  <AlertCircle className="h-4 w-4" />Match a column for: {missingRequired.join(', ')}
+                </div>
+              )}
 
-                {importStep === 'upload' && (
-                  <div className="max-w-xl mx-auto">
-                    <div className="border-2 border-dashed rounded-lg p-8 text-center">
-                      <Upload className="h-12 w-12 mx-auto text-muted-foreground mb-4" />
-                      <h3 className="text-lg font-medium mb-2">
-                        Upload your {selectedTemplate} file
-                      </h3>
-                      <p className="text-sm text-muted-foreground mb-4">
-                        Drag and drop your Excel (.xlsx) or CSV file here, or click to browse
-                      </p>
-                      <input
-                        type="file"
-                        accept=".xlsx,.xls,.csv"
-                        onChange={handleFileUpload}
-                        className="hidden"
-                        id="file-upload"
-                      />
-                      <div className="flex items-center justify-center gap-4">
-                        <label htmlFor="file-upload">
-                          <Button asChild>
-                            <span>Choose File</span>
-                          </Button>
-                        </label>
-                        <Button
-                          variant="outline"
-                          onClick={() => handleDownloadTemplate(selectedTemplate!)}
-                        >
-                          <Download className="h-4 w-4 mr-2" />
-                          Download Template
-                        </Button>
-                      </div>
-                    </div>
-                    <div className="mt-4 flex justify-between">
-                      <Button variant="outline" onClick={() => setImportStep('select')}>
-                        Back
-                      </Button>
-                    </div>
-                  </div>
-                )}
-
-                {importStep === 'preview' && (
-                  <div className="space-y-6">
-                    <div className="flex items-center justify-between p-4 bg-muted/50 rounded-lg">
-                      <div className="flex items-center gap-3">
-                        <FileSpreadsheet className="h-8 w-8 text-green-600" />
-                        <div>
-                          <p className="font-medium">{uploadedFile?.name}</p>
-                          <p className="text-sm text-muted-foreground">
-                            {uploadedFile?.size ? `${(uploadedFile.size / 1024).toFixed(1)} KB` : ''}
-                          </p>
-                        </div>
-                      </div>
-                      <Badge variant="success">Ready for import</Badge>
-                    </div>
-
-                    {/* Preview Table */}
-                    <div className="border rounded-lg overflow-hidden">
-                      <table className="data-table">
-                        <thead className="table-header">
-                          <tr>
-                            <th>Column</th>
-                            <th>Sample Data</th>
-                            <th>Map To</th>
-                            <th>Status</th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {importTemplates
-                            .find((t) => t.type === selectedTemplate)
-                            ?.columns.map((col, index) => (
-                              <tr key={col}>
-                                <td className="font-medium">{col}</td>
-                                <td className="text-muted-foreground">Sample value {index + 1}</td>
-                                <td>
-                                  <Select defaultValue={col}>
-                                    <SelectTrigger className="w-[150px]">
-                                      <SelectValue />
-                                    </SelectTrigger>
-                                    <SelectContent>
-                                      <SelectItem value={col}>{col}</SelectItem>
-                                      <SelectItem value="skip">Skip</SelectItem>
-                                    </SelectContent>
-                                  </Select>
-                                </td>
-                                <td>
-                                  <Badge variant="success">
-                                    <Check className="h-3 w-3" />
-                                  </Badge>
-                                </td>
-                              </tr>
-                            ))}
-                        </tbody>
-                      </table>
-                    </div>
-
-                    <div className="flex justify-between">
-                      <Button variant="outline" onClick={() => setImportStep('upload')}>
-                        Back
-                      </Button>
-                      <Button onClick={() => {
-                        setImportStep('processing');
-                        // Simulate processing
-                        setTimeout(() => {
-                          toast.success('Import completed successfully!');
-                          setImportStep('select');
-                          setSelectedTemplate(null);
-                          setUploadedFile(null);
-                        }, 2000);
-                      }}>
-                        Start Import
-                      </Button>
-                    </div>
-                  </div>
-                )}
-
-                {importStep === 'processing' && (
-                  <div className="text-center py-12">
-                    <RefreshCw className="h-12 w-12 mx-auto text-primary animate-spin mb-4" />
-                    <h3 className="text-lg font-medium mb-2">Processing Import...</h3>
-                    <p className="text-sm text-muted-foreground">
-                      Please wait while we import your data. This may take a few moments.
-                    </p>
-                  </div>
-                )}
-              </CardContent>
-            </Card>
-          </TabsContent>
-
-          <TabsContent value="history" className="mt-6">
-            <Card>
-              <CardHeader>
-                <CardTitle>Import History</CardTitle>
-                <CardDescription>View past import jobs and their status</CardDescription>
-              </CardHeader>
-              <CardContent className="p-0">
-                <table className="data-table">
-                  <thead className="table-header">
+              <div className="max-h-72 overflow-auto rounded-md border">
+                <table className="w-full text-xs">
+                  <thead className="sticky top-0 bg-muted">
                     <tr>
-                      <th>Type</th>
-                      <th>File</th>
-                      <th>Records</th>
-                      <th>Status</th>
-                      <th>Date</th>
-                      <th>Actions</th>
+                      <th className="p-2 text-left">Row</th>
+                      {Object.keys(mapping).slice(0, 8).map((f) => <th key={f} className="p-2 text-left">{mapping[f]}</th>)}
+                      <th className="p-2 text-left">Problems</th>
                     </tr>
                   </thead>
                   <tbody>
-                    {[
-                      { type: 'Employees', file: 'employees_dec.xlsx', records: 45, success: 43, failed: 2, status: 'COMPLETED', date: '2024-01-10' },
-                      { type: 'Attendance', file: 'attendance_jan.csv', records: 500, success: 500, failed: 0, status: 'COMPLETED', date: '2024-01-08' },
-                      { type: 'Assets', file: 'assets_q4.xlsx', records: 120, success: 0, failed: 120, status: 'FAILED', date: '2024-01-05' },
-                    ].map((job, index) => (
-                      <tr key={index}>
-                        <td>
-                          <Badge variant="outline">{job.type}</Badge>
-                        </td>
-                        <td className="font-medium">{job.file}</td>
-                        <td>
-                          <span className="text-green-600">{job.success}</span>
-                          {job.failed > 0 && (
-                            <span className="text-red-600"> / {job.failed} failed</span>
-                          )}
-                        </td>
-                        <td>{getStatusBadge(job.status)}</td>
-                        <td className="text-muted-foreground">{formatDate(job.date)}</td>
-                        <td>
-                          <Button variant="ghost" size="sm">
-                            <Eye className="h-4 w-4 mr-2" />
-                            View Details
-                          </Button>
-                        </td>
+                    {preview.preview.slice(0, 25).map((r) => (
+                      <tr key={r.rowNumber} className={r.isValid ? '' : 'bg-destructive/5'}>
+                        <td className="p-2">{r.rowNumber}</td>
+                        {Object.keys(mapping).slice(0, 8).map((f) => {
+                          const v = r.data[f];
+                          return <td key={f} className="p-2">{v === undefined || v === null ? '' : String(v)}</td>;
+                        })}
+                        <td className="p-2 text-destructive">{[...r.errors, ...r.warnings].join('; ')}</td>
                       </tr>
                     ))}
                   </tbody>
                 </table>
-              </CardContent>
-            </Card>
-          </TabsContent>
+              </div>
 
-          <TabsContent value="templates" className="mt-6">
-            <Card>
-              <CardHeader>
-                <CardTitle>Download Templates</CardTitle>
-                <CardDescription>
-                  Get pre-formatted templates for bulk data import
-                </CardDescription>
-              </CardHeader>
+              <div className="flex gap-2">
+                <Button onClick={() => run.mutate()} disabled={run.isPending || missingRequired.length > 0}>
+                  {run.isPending && <Loader2 className="mr-2 h-4 w-4 animate-spin" />}
+                  Import {preview.summary.totalRows} rows
+                </Button>
+                <Button variant="ghost" onClick={() => setPreview(null)}>Cancel</Button>
+              </div>
+            </CardContent>
+          </Card>
+        )}
+
+        {result && (
+          <Card>
+            <CardHeader>
+              <CardTitle>{result.status === 'FAILED' ? 'Nothing was imported' : 'Import finished'}</CardTitle>
+              <CardDescription>
+                {result.created === undefined
+                  ? result.message
+                  : `${result.created} added, ${result.updated ?? 0} updated, ${result.unchanged ?? 0} unchanged, ${result.failed ?? 0} refused` +
+                    (result.departmentsCreated ? `, ${result.departmentsCreated} new departments` : '')}
+              </CardDescription>
+            </CardHeader>
+            {!!result.errors?.length && (
               <CardContent>
-                <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
-                  {importTemplates.map((template) => (
-                    <Card key={template.type}>
-                      <CardHeader>
-                        <CardTitle className="text-lg">{template.name}</CardTitle>
-                        <CardDescription>{template.description}</CardDescription>
-                      </CardHeader>
-                      <CardContent>
-                        <Button
-                          variant="outline"
-                          className="w-full"
-                          onClick={() => handleDownloadTemplate(template.type)}
-                        >
-                          <Download className="h-4 w-4 mr-2" />
-                          Download Template
-                        </Button>
-                      </CardContent>
-                    </Card>
+                <ul className="space-y-1 text-sm">
+                  {result.errors.slice(0, 50).map((e, i) => (
+                    <li key={i}>Row {e.row}{e.label ? ` (${e.label})` : ''}: {e.error}</li>
                   ))}
-                </div>
+                </ul>
               </CardContent>
-            </Card>
-          </TabsContent>
-        </Tabs>
+            )}
+          </Card>
+        )}
+
+        <Card>
+          <CardHeader>
+            <CardTitle>Recent imports</CardTitle>
+          </CardHeader>
+          <CardContent>
+            {jobs.length === 0 ? (
+              <p className="text-sm text-muted-foreground">No imports yet.</p>
+            ) : (
+              <ul className="divide-y text-sm">
+                {jobs.map((j) => (
+                  <li key={j._id} className="flex items-center justify-between py-2">
+                    <span>{j.fileName} <span className="text-muted-foreground">({j.type})</span></span>
+                    <span className="flex items-center gap-3">
+                      <span className="text-muted-foreground">{j.successRows ?? 0} ok, {j.failedRows ?? 0} refused</span>
+                      <Badge variant={statusTone[j.status] || 'outline'}>{j.status.toLowerCase()}</Badge>
+                      <span className="text-muted-foreground">{formatRelativeTime(j.createdAt)}</span>
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </CardContent>
+        </Card>
       </div>
     </div>
   );

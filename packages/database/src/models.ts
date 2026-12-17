@@ -30,7 +30,7 @@ export const AnnouncementType = ['GENERAL', 'URGENT', 'EVENT', 'UPDATE', 'CELEBR
 export const AnnouncementPriority = ['LOW', 'NORMAL', 'HIGH', 'URGENT'] as const;
 export const HolidayType = ['PUBLIC', 'COMPANY', 'OPTIONAL', 'RESTRICTED', 'REGIONAL'] as const;
 export const WorkflowStatus = ['PENDING', 'IN_PROGRESS', 'APPROVED', 'REJECTED', 'CANCELLED'] as const;
-export const ImportStatus = ['PENDING', 'PROCESSING', 'COMPLETED', 'FAILED', 'CANCELLED'] as const;
+export const ImportStatus = ['PENDING', 'PROCESSING', 'COMPLETED', 'PARTIAL', 'FAILED', 'CANCELLED'] as const;
 
 // ============================================================================
 // INTERFACES
@@ -161,7 +161,7 @@ export interface IPerformanceReview extends MongoDocument {
 
 export interface IIntegration extends MongoDocument {
   tenantId: mongoose.Types.ObjectId;
-  type: 'SAP' | 'QUICKBOOKS' | 'XERO' | 'SLACK' | 'TEAMS' | 'GOOGLE_WORKSPACE' | 'AZURE_AD' | 'CUSTOM_API';
+  type: 'SAP' | 'SALESFORCE' | 'QUICKBOOKS' | 'XERO' | 'SLACK' | 'TEAMS' | 'GOOGLE_WORKSPACE' | 'AZURE_AD' | 'CUSTOM_API';
   name: string;
   description?: string;
   credentials: Record<string, any>;
@@ -1193,7 +1193,7 @@ PerformanceReviewSchema.virtual('reviewer', { ref: 'Employee', localField: 'revi
 
 const IntegrationSchema = new Schema<IIntegration>({
   tenantId: { type: Schema.Types.ObjectId, ref: 'Tenant', required: true },
-  type: { type: String, enum: ['SAP', 'QUICKBOOKS', 'XERO', 'SLACK', 'TEAMS', 'GOOGLE_WORKSPACE', 'AZURE_AD', 'CUSTOM_API'], required: true },
+  type: { type: String, enum: ['SAP', 'SALESFORCE', 'QUICKBOOKS', 'XERO', 'SLACK', 'TEAMS', 'GOOGLE_WORKSPACE', 'AZURE_AD', 'CUSTOM_API'], required: true },
   name: { type: String, required: true },
   description: String,
   credentials: { type: Schema.Types.Mixed, default: {} },

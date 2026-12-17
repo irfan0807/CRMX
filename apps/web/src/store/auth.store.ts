@@ -30,9 +30,11 @@ interface AuthState {
   isAuthenticated: boolean;
   isLoading: boolean;
   error: string | null;
-  
+  // Set when the same email and password work at more than one company
+  companyChoices: Array<{ tenantId: string; name: string }> | null;
+
   // Actions
-  login: (email: string, password: string) => Promise<void>;
+  login: (email: string, password: string, tenantId?: string) => Promise<void>;
   logout: () => Promise<void>;
   register: (data: { email: string; password: string; firstName: string; lastName: string }) => Promise<string | undefined>;
   refreshAuth: () => Promise<void>;
@@ -53,11 +55,12 @@ export const useAuthStore = create<AuthState>()(
       isAuthenticated: false,
       isLoading: false,
       error: null,
+      companyChoices: null,
 
-      login: async (email: string, password: string) => {
-        set({ isLoading: true, error: null });
+      login: async (email: string, password: string, tenantId?: string) => {
+        set({ isLoading: true, error: null, companyChoices: null });
         try {
-          const response = await authApi.login(email, password);
+          const response = await authApi.login(email, password, tenantId);
           const { user, accessToken, refreshToken } = response.data;
 
           // Store tokens in localStorage for API interceptor
@@ -74,7 +77,11 @@ export const useAuthStore = create<AuthState>()(
             error: null,
           });
         } catch (error: unknown) {
-          const err = error as { response?: { data?: { message?: string; error?: string } } };
+          const err = error as { response?: { status?: number; data?: { message?: string; error?: string; code?: string; companies?: Array<{ tenantId: string; name: string }> } } };
+          if (err.response?.status === 409 && err.response.data?.code === 'CHOOSE_COMPANY') {
+            set({ isLoading: false, error: null, companyChoices: err.response.data.companies || [] });
+            throw error;
+          }
           set({
             isLoading: false,
             error: err.response?.data?.error || err.response?.data?.message || 'Login failed',
