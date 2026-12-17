@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 /**
  * Compares what CRMX stored and reports after the simulation with what the synthetic
- * company says should be true, and writes results/report.json and results/report.md.
+ * company says should be true, and writes <results>/report.json and <results>/report.md.
+ * Uses the same SIM_COMPANY and SIM_RESULTS as simulate.mjs.
  */
 import { readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -10,13 +11,16 @@ import { createRequire } from 'node:module';
 import { Api, Metrics } from './lib/client.mjs';
 import { expectedPayslip, onRoll } from './lib/expected.mjs';
 import { expectedTds } from './lib/tax.mjs';
+import { runTarget, userPassword } from './lib/companies.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const require = createRequire(join(HERE, '..', 'packages', 'database', 'package.json'));
 const mongoose = require('mongoose');
-const data = JSON.parse(readFileSync(join(HERE, 'data', 'supermology.json'), 'utf8'));
-const { S, observations, workarounds, durationSec, cfg } = JSON.parse(readFileSync(join(HERE, 'results', 'state.json'), 'utf8'));
-const metrics = JSON.parse(readFileSync(join(HERE, 'results', 'metrics.json'), 'utf8'));
+const target = runTarget();
+const OUT = join(HERE, target.resultsDir);
+const data = JSON.parse(readFileSync(join(HERE, target.dataFile), 'utf8'));
+const { S, observations, workarounds, durationSec, cfg } = JSON.parse(readFileSync(join(OUT, 'state.json'), 'utf8'));
+const metrics = JSON.parse(readFileSync(join(OUT, 'metrics.json'), 'utf8'));
 const oid = (x) => new mongoose.Types.ObjectId(x);
 const byKey = new Map(data.employees.map((e) => [e.key, e]));
 const keyByEmp = new Map(Object.entries(S.emp).map(([k, v]) => [v, k]));
@@ -166,7 +170,7 @@ const cfgDoc = await db.collection('payrollconfigs').findOne({ tenantId: T });
 // ---------- reports, as the HR admin sees them ----------
 const api = new Api(cfg.api, new Metrics());
 const hr = data.employees.find((e) => e.deptCode === 'HR' && e.level === 6);
-const lg = await api.post('/auth/login', { body: { email: hr.email, password: 'Supermology@2026' } });
+const lg = await api.post('/auth/login', { body: { email: hr.email, password: userPassword(data.meta) } });
 const A = lg.data?.accessToken;
 const reports = {};
 for (const p of ['/analytics/dashboard', '/analytics/hr', '/analytics/attendance', '/analytics/payroll', '/attendance/summary', '/employees/stats/overview', '/payroll/summary', '/leaves/balances', '/tenants/current/roles', '/tenants/current']) {
@@ -185,10 +189,10 @@ await mongoose.disconnect();
 const top = metrics.rows.filter((r) => r.requests >= 5).slice(0, 8);
 const errorRate = ((metrics.server5xx / metrics.total) * 100).toFixed(2);
 const out = { durationSec, people: Object.keys(S.emp).length, logins: Object.keys(S.user).length, requests: metrics.total, server5xx: metrics.server5xx, client4xx: metrics.client4xx, errorRatePct: Number(errorRate), awayApprovals, extraBalancesCreatedByCrmx: extraBal, payroll: pay, checks, observations, workarounds, slowest: top, errorSamples: metrics.errorSamples, reports, truth, payrollConfigCurrency: cfgDoc?.currency, samplePayslipCurrency: slipDocs[0]?.currency };
-writeFileSync(join(HERE, 'results', 'report.json'), JSON.stringify(out, null, 1));
+writeFileSync(join(OUT, 'report.json'), JSON.stringify(out, null, 1));
 
 const md = [];
-md.push(`# Supermology simulation results\n`);
+md.push(`# ${data.meta.company} simulation results\n`);
 md.push(`- People simulated: ${out.people} employees (${out.logins} with logins), 1 Oct to 16 Dec 2026, run in ${Math.round(durationSec / 60)} min`);
 md.push(`- API requests: ${out.requests}, server errors ${out.server5xx} (${errorRate}%), refused ${out.client4xx}`);
 md.push(`- AI answers came from a stand-in service with canned replies (no AI key).\n`);
@@ -200,5 +204,5 @@ md.push(`\n## Slowest endpoints (p95)\n`);
 for (const r of top) md.push(`- ${r.route}: p95 ${r.p95} ms, max ${r.max} ms, ${r.requests} calls, ${r.server5xx} server errors`);
 md.push(`\n## Workarounds the simulation had to use\n`);
 for (const w of workarounds) md.push(`- ${w}`);
-writeFileSync(join(HERE, 'results', 'report.md'), md.join('\n') + '\n');
-console.log(`\nWrote results/report.md and results/report.json`);
+writeFileSync(join(OUT, 'report.md'), md.join('\n') + '\n');
+console.log(`\nWrote ${target.resultsDir}/report.md and ${target.resultsDir}/report.json`);

@@ -12,6 +12,9 @@ export AI_SERVICE_URL=http://127.0.0.1:8001
 export AI_SERVICE_KEY=sim-only-internal-key
 export AI_MOCK_KEY=$AI_SERVICE_KEY
 export LOG_LEVEL=${LOG_LEVEL:-warn}
+export CRMX_PLATFORM_EMAIL=${CRMX_PLATFORM_EMAIL:-admin@demo.crmx.com}
+# the demo platform admin the local seed creates; set CRMX_PLATFORM_PASSWORD to use another
+export CRMX_PLATFORM_PASSWORD=${CRMX_PLATFORM_PASSWORD:-$(grep -o "Admin@[0-9]*" packages/database/src/seed.ts | head -1)}
 
 if ! (echo > /dev/tcp/127.0.0.1/27017) 2>/dev/null; then
   docker run -d --rm --name sim-mongo -p 127.0.0.1:27017:27017 mongo:7 >/dev/null

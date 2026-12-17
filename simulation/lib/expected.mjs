@@ -14,9 +14,11 @@ export function salaryOn(e, d, revisions) {
 export function professionalTax(city, gross) {
   switch (city) {
     case 'Bengaluru': return gross >= 25000 ? 200 : 0; // Karnataka
-    case 'Pune': return gross > 10000 ? 200 : gross > 7500 ? 175 : 0; // Maharashtra (300 in February)
+    case 'Pune':
+    case 'Mumbai': return gross > 10000 ? 200 : gross > 7500 ? 175 : 0; // Maharashtra (300 in February)
     case 'Hyderabad': return gross > 20000 ? 200 : gross > 15000 ? 150 : 0; // Telangana
     case 'Chennai': return gross > 75000 ? 208 : gross > 45000 ? 171 : 0; // Tamil Nadu, half-yearly spread monthly
+    case 'Kolkata': return gross > 40000 ? 200 : gross > 25000 ? 150 : gross > 15000 ? 130 : gross > 10000 ? 110 : 0; // West Bengal
     default: return 0; // Gurugram: Haryana has no PT
   }
 }

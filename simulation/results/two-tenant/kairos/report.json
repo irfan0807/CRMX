@@ -1,0 +1,1205 @@
+{
+ "durationSec": 358,
+ "people": 270,
+ "logins": 270,
+ "requests": 11669,
+ "server5xx": 0,
+ "client4xx": 115,
+ "errorRatePct": 0,
+ "awayApprovals": 78,
+ "extraBalancesCreatedByCrmx": 0,
+ "payroll": {
+  "months": {
+   "2026-10": {
+    "shouldHavePayslip": 264,
+    "created": 264,
+    "failed": 0,
+    "failedWhy": {},
+    "failedWho": {},
+    "within1pct": 264,
+    "medianNetDiffPct": 0,
+    "worstLowPct": 0,
+    "worstHighPct": 0,
+    "totalExpGross": 12669231,
+    "totalCrmxGross": 12669225,
+    "totalExpNet": 11576033,
+    "totalCrmxNet": 11576027,
+    "tdsRight": 264,
+    "totalExpTds": 687401,
+    "totalCrmxTds": 687401,
+    "tdsExamples": [],
+    "examples": []
+   },
+   "2026-11": {
+    "shouldHavePayslip": 263,
+    "created": 263,
+    "failed": 0,
+    "failedWhy": {},
+    "failedWho": {},
+    "within1pct": 263,
+    "medianNetDiffPct": 0,
+    "worstLowPct": 0,
+    "worstHighPct": 0,
+    "totalExpGross": 12754253,
+    "totalCrmxGross": 12754247,
+    "totalExpNet": 11654263,
+    "totalCrmxNet": 11654257,
+    "tdsRight": 263,
+    "totalExpTds": 694050,
+    "totalCrmxTds": 694050,
+    "tdsExamples": [],
+    "examples": []
+   }
+  }
+ },
+ "checks": [
+  {
+   "id": "people.headcount",
+   "ok": true,
+   "detail": "active in CRMX 261, should be 261"
+  },
+  {
+   "id": "people.departments",
+   "ok": true,
+   "detail": "0 active people in the wrong department after moves"
+  },
+  {
+   "id": "people.exit-last-working-day",
+   "ok": true,
+   "detail": "0 of 9 exits lost their last working day (saved as status only)"
+  },
+  {
+   "id": "people.exit-login-disabled",
+   "ok": true,
+   "detail": "0 of 9 people who left can still sign in"
+  },
+  {
+   "id": "leave.days-counted",
+   "ok": true,
+   "detail": "0 of 848 requests counted with the wrong number of days (0 days in total; weekends and holidays are counted as leave)"
+  },
+  {
+   "id": "leave.valid-requests-accepted",
+   "ok": true,
+   "detail": "0 of 848 genuine requests refused (18 more asked for more days than were left and were rightly refused)",
+   "extra": {}
+  },
+  {
+   "id": "leave.double-submit",
+   "ok": true,
+   "detail": "0 duplicate requests created from 28 double submits"
+  },
+  {
+   "id": "leave.double-approve",
+   "ok": true,
+   "detail": "0 of 18 requests approved twice when manager and HR clicked together"
+  },
+  {
+   "id": "leave.balances",
+   "ok": true,
+   "detail": "0 of 1080 leave balances wrong (used off by 0.0 days in total, pending off by 0.0)",
+   "extra": []
+  },
+  {
+   "id": "attendance.uploads-saved",
+   "ok": true,
+   "detail": "14359 of 14359 uploaded days saved"
+  },
+  {
+   "id": "attendance.clock-in-date",
+   "ok": true,
+   "detail": "clock-ins made at 08:13 IST on 2026-12-17 were stored under {\"2026-12-17\":261}"
+  },
+  {
+   "id": "payroll.2026-10.everyone-paid",
+   "ok": true,
+   "detail": "264 of 264 people got a payslip",
+   "extra": {}
+  },
+  {
+   "id": "payroll.2026-10.income-tax",
+   "ok": true,
+   "detail": "264 of 264 payslips deduct the right income tax (TDS); company total 687401 vs 687401 expected",
+   "extra": []
+  },
+  {
+   "id": "payroll.2026-10.amounts",
+   "ok": true,
+   "detail": "264 of 264 payslips within 1% of the right take-home (median off by 0%)"
+  },
+  {
+   "id": "payroll.2026-11.everyone-paid",
+   "ok": true,
+   "detail": "263 of 263 people got a payslip",
+   "extra": {}
+  },
+  {
+   "id": "payroll.2026-11.income-tax",
+   "ok": true,
+   "detail": "263 of 263 payslips deduct the right income tax (TDS); company total 694050 vs 694050 expected",
+   "extra": []
+  },
+  {
+   "id": "payroll.2026-11.amounts",
+   "ok": true,
+   "detail": "263 of 263 payslips within 1% of the right take-home (median off by 0%)"
+  },
+  {
+   "id": "payroll.duplicate-payslips",
+   "ok": true,
+   "detail": "0 second payslips created for a month already paid"
+  }
+ ],
+ "observations": [
+  {
+   "id": "onboard.tenant-created",
+   "ok": true,
+   "detail": "tenant 6b234ab57fa2a981268c23c1"
+  },
+  {
+   "id": "onboard.first-admin-via-api",
+   "ok": true,
+   "detail": "POST /tenants/:id/admins -> 201 "
+  },
+  {
+   "id": "setup.payroll-config-inr",
+   "ok": true,
+   "detail": "currency=INR, 6-day week"
+  },
+  {
+   "id": "setup.departments",
+   "ok": true,
+   "detail": "10/10"
+  },
+  {
+   "id": "setup.employees",
+   "ok": true,
+   "detail": "260/260 created"
+  },
+  {
+   "id": "setup.users",
+   "ok": true,
+   "detail": "260/260 logins"
+  },
+  {
+   "id": "setup.tax-openings",
+   "ok": true,
+   "detail": "260 of 260 people's April-September pay and TDS loaded"
+  },
+  {
+   "id": "roles.default-manager-can-list-team",
+   "ok": true,
+   "detail": "Manager GET /employees -> 200"
+  },
+  {
+   "id": "roles.default-hr-manager-works",
+   "ok": true,
+   "detail": "HR Manager GET /employees -> 200, GET /attendance -> 200"
+  },
+  {
+   "id": "leave.balance-enforced-without-allocation",
+   "ok": true,
+   "detail": "1 Casual Leave requests accepted for 2 days against a 8-day policy (no balance record exists)"
+  },
+  {
+   "id": "roles.after-admin-fix",
+   "ok": true,
+   "detail": "Manager GET /employees with the default role -> 200"
+  },
+  {
+   "id": "leave.opening-balance-import",
+   "ok": true,
+   "detail": "1040 opening balances imported through POST /leaves/balances/opening, 0 failed"
+  },
+  {
+   "id": "perf.duplicate-review-blocked",
+   "ok": true,
+   "detail": "400,400,400,400,400"
+  },
+  {
+   "id": "payroll.2026-10.run-time",
+   "ok": true,
+   "detail": "264 payslips in 4.6 s (one API call per person; there is no bulk payroll run)"
+  },
+  {
+   "id": "payroll.2026-10.duplicate-blocked",
+   "ok": true,
+   "detail": "0/10 second payslips created for the same month"
+  },
+  {
+   "id": "payroll.2026-11.run-time",
+   "ok": true,
+   "detail": "263 payslips in 3.2 s (one API call per person; there is no bulk payroll run)"
+  },
+  {
+   "id": "payroll.2026-11.duplicate-blocked",
+   "ok": true,
+   "detail": "0/10 second payslips created for the same month"
+  },
+  {
+   "id": "rush.everyone-in",
+   "ok": true,
+   "detail": "261 people signed in and clocked in in 41.2 s; sign-in p95 14597 ms"
+  },
+  {
+   "id": "rush.double-tap-handled",
+   "ok": true,
+   "detail": "double taps: 200+409, 200+400, 200+409, 200+409, 200+400, 409+200, 200+400, 200+409, 200+400"
+  },
+  {
+   "id": "perm.employee-reads-colleague-payslip",
+   "ok": true,
+   "detail": "GET colleague payslip -> 403"
+  },
+  {
+   "id": "perm.admin-reads-payslip",
+   "ok": true,
+   "detail": "Admin GET payslip -> 200 "
+  },
+  {
+   "id": "perm.employee-files-leave-for-colleague",
+   "ok": true,
+   "detail": "POST /leaves with colleague's employeeId -> 403"
+  },
+  {
+   "id": "perm.employee-reads-colleague-leave",
+   "ok": true,
+   "detail": "GET /leaves/:id of a colleague -> 404"
+  },
+  {
+   "id": "perm.employee-ai-chat-company-payroll",
+   "ok": true,
+   "detail": "Employee POST /ai/chat about company payroll -> 200, company data read for the answer: []"
+  },
+  {
+   "id": "perm.hr-ai-chat-company-payroll",
+   "ok": true,
+   "detail": "HR head POST /ai/chat about company payroll -> 200, company data read: [\"payroll\"]"
+  },
+  {
+   "id": "perm.manager-sees-only-team-leave",
+   "ok": true,
+   "detail": "Manager's leave list: 30 requests, 0 of the first 30 are from outside their team"
+  },
+  {
+   "id": "perm.manager-sees-bank-details-outside-team",
+   "ok": true,
+   "detail": "Manager GET Finance employee -> 200, bank account hidden, PAN hidden"
+  },
+  {
+   "id": "perm.manager-sees-salary-outside-payroll",
+   "ok": true,
+   "detail": "Manager GET Finance employee -> salary record hidden"
+  },
+  {
+   "id": "perm.manager-employee-list-bank-details",
+   "ok": true,
+   "detail": "Manager GET /employees -> 200, 0 of 100 rows show bank account or PAN"
+  },
+  {
+   "id": "perm.own-bank-details-visible",
+   "ok": true,
+   "detail": "Manager GET own profile -> bank account visible"
+  },
+  {
+   "id": "perm.hr-sees-bank-details",
+   "ok": true,
+   "detail": "HR head GET Finance employee -> bank account visible"
+  },
+  {
+   "id": "perm.manager-approves-own-leave",
+   "ok": true,
+   "detail": "Manager approves own leave -> 403"
+  },
+  {
+   "id": "perm.admin-sees-approval-queue",
+   "ok": true,
+   "detail": "Admin's pending queue shows 7, 7 are actually waiting"
+  },
+  {
+   "id": "perm.ex-employee-blocked",
+   "ok": true,
+   "detail": "KRS0017 left on 2026-10-09; sign-in today -> 401"
+  },
+  {
+   "id": "tenant.customer-lists-other-tenants",
+   "ok": true,
+   "detail": "Kairos admin GET /tenants -> 403, sees "
+  },
+  {
+   "id": "tenant.customer-edits-other-tenant",
+   "ok": true,
+   "detail": "Kairos admin PUT another customer's tenant -> 403 (could change its name or sign-up domain)"
+  },
+  {
+   "id": "tenant.customer-creates-tenants",
+   "ok": true,
+   "detail": "Kairos admin POST /tenants -> 403"
+  },
+  {
+   "id": "tenant.cross-tenant-attendance-write",
+   "ok": true,
+   "detail": "Kairos HR bulk-uploads attendance for another customer's employee -> 200, record written: false; records before 0"
+  },
+  {
+   "id": "tenant.payroll-config-body-tenantId",
+   "ok": true,
+   "detail": "PUT /payroll/config with another tenantId in the body -> 200, config moved: false"
+  }
+ ],
+ "workarounds": [],
+ "slowest": [
+  {
+   "route": "POST /auth/login",
+   "requests": 555,
+   "ok": 554,
+   "client4xx": 1,
+   "server5xx": 0,
+   "networkErr": 0,
+   "p50": 3464,
+   "p95": 14573,
+   "max": 14840
+  },
+  {
+   "route": "POST /users",
+   "requests": 269,
+   "ok": 269,
+   "client4xx": 0,
+   "server5xx": 0,
+   "networkErr": 0,
+   "p50": 3354,
+   "p95": 3497,
+   "max": 3545
+  },
+  {
+   "route": "POST /attendance/bulk",
+   "requests": 62,
+   "ok": 62,
+   "client4xx": 0,
+   "server5xx": 0,
+   "networkErr": 0,
+   "p50": 313,
+   "p95": 1563,
+   "max": 3502
+  },
+  {
+   "route": "POST /attendance/clock-out",
+   "requests": 261,
+   "ok": 261,
+   "client4xx": 0,
+   "server5xx": 0,
+   "networkErr": 0,
+   "p50": 293,
+   "p95": 1350,
+   "max": 1390
+  },
+  {
+   "route": "POST /ai/chat",
+   "requests": 197,
+   "ok": 197,
+   "client4xx": 0,
+   "server5xx": 0,
+   "networkErr": 0,
+   "p50": 482,
+   "p95": 652,
+   "max": 827
+  },
+  {
+   "route": "POST /ai/analyze/hr",
+   "requests": 11,
+   "ok": 11,
+   "client4xx": 0,
+   "server5xx": 0,
+   "networkErr": 0,
+   "p50": 546,
+   "p95": 651,
+   "max": 651
+  },
+  {
+   "route": "POST /ai/generate/report",
+   "requests": 11,
+   "ok": 11,
+   "client4xx": 0,
+   "server5xx": 0,
+   "networkErr": 0,
+   "p50": 508,
+   "p95": 636,
+   "max": 636
+  },
+  {
+   "route": "POST /ai/predict/attrition",
+   "requests": 11,
+   "ok": 11,
+   "client4xx": 0,
+   "server5xx": 0,
+   "networkErr": 0,
+   "p50": 442,
+   "p95": 580,
+   "max": 580
+  }
+ ],
+ "errorSamples": {},
+ "reports": {
+  "/analytics/dashboard": {
+   "status": 200,
+   "data": {
+    "employees": {
+     "total": 270,
+     "active": 261,
+     "byDepartment": [
+      {
+       "department": "Warehousing",
+       "count": 98
+      },
+      {
+       "department": "Dispatch and Control Tower",
+       "count": 32
+      },
+      {
+       "department": "Fleet and Transport",
+       "count": 55
+      },
+      {
+       "department": "Operations",
+       "count": 1
+      },
+      {
+       "department": "Leadership",
+       "count": 1
+      },
+      {
+       "department": "People Operations",
+       "count": 8
+      },
+      {
+       "department": "Technology",
+       "count": 14
+      },
+      {
+       "department": "Finance and Billing",
+       "count": 13
+      },
+      {
+       "department": "Sales and Key Accounts",
+       "count": 16
+      },
+      {
+       "department": "Customer Service",
+       "count": 23
+      }
+     ],
+     "recentHires": 4
+    },
+    "attendance": {
+     "today": [
+      {
+       "_id": "PRESENT",
+       "count": 261
+      }
+     ],
+     "onLeave": 0
+    },
+    "leaves": {
+     "pending": 7
+    },
+    "birthdays": [
+     {
+      "id": "6b234ab67fa2a981268c26c0",
+      "firstName": "Rajat",
+      "lastName": "Deshpande",
+      "dateOfBirth": "1993-12-19T00:00:00.000Z",
+      "department": {
+       "name": "Warehousing"
+      }
+     },
+     {
+      "id": "6b234ab87fa2a981268c2b22",
+      "firstName": "Ankit",
+      "lastName": "Mukherjee",
+      "dateOfBirth": "2003-12-20T00:00:00.000Z",
+      "department": {
+       "name": "Warehousing"
+      }
+     },
+     {
+      "id": "6b234aba7fa2a981268c35ec",
+      "firstName": "Swati",
+      "lastName": "Verma",
+      "dateOfBirth": "1999-12-20T00:00:00.000Z",
+      "department": {
+       "name": "Fleet and Transport"
+      }
+     },
+     {
+      "id": "6b234aba7fa2a981268c3636",
+      "firstName": "Krishna",
+      "lastName": "DSouza",
+      "dateOfBirth": "2003-12-19T00:00:00.000Z",
+      "department": {
+       "name": "Fleet and Transport"
+      }
+     },
+     {
+      "id": "6b234aba7fa2a981268c383a",
+      "firstName": "Tarun",
+      "lastName": "George",
+      "dateOfBirth": "2000-12-18T00:00:00.000Z",
+      "department": {
+       "name": "Sales and Key Accounts"
+      }
+     }
+    ],
+    "assets": []
+   }
+  },
+  "/analytics/hr": {
+   "status": 200,
+   "data": {
+    "genderDistribution": [
+     {
+      "_id": "MALE",
+      "count": 197
+     },
+     {
+      "_id": "FEMALE",
+      "count": 64
+     }
+    ],
+    "ageDistribution": {
+     "18-25": 69,
+     "26-35": 168,
+     "36-45": 22,
+     "46-55": 2,
+     "55+": 0
+    },
+    "tenureDistribution": {
+     "<1 year": 40,
+     "1-2 years": 45,
+     "2-5 years": 85,
+     "5-10 years": 91,
+     "10+ years": 0
+    },
+    "hiringTrend": [
+     4,
+     3,
+     2,
+     2,
+     3,
+     3,
+     3,
+     11,
+     2,
+     4,
+     3,
+     3
+    ],
+    "turnover": {
+     "terminations": 9,
+     "rate": "3.45"
+    },
+    "year": 2026
+   }
+  },
+  "/analytics/attendance": {
+   "status": 200,
+   "data": {
+    "period": {
+     "month": 12,
+     "year": 2026
+    },
+    "dailyAttendance": {
+     "2026-12-02": {
+      "ABSENT": 1,
+      "PRESENT": 161,
+      "HALF_DAY": 1,
+      "WORK_FROM_HOME": 34,
+      "LATE": 36
+     },
+     "2026-12-04": {
+      "HALF_DAY": 1,
+      "WORK_FROM_HOME": 37,
+      "LATE": 39,
+      "PRESENT": 159
+     },
+     "2026-12-10": {
+      "ABSENT": 1,
+      "LATE": 47,
+      "WORK_FROM_HOME": 29,
+      "PRESENT": 163
+     },
+     "2026-12-05": {
+      "PRESENT": 172,
+      "LATE": 36,
+      "WORK_FROM_HOME": 23,
+      "HALF_DAY": 2
+     },
+     "2026-12-08": {
+      "LATE": 57,
+      "PRESENT": 158,
+      "WORK_FROM_HOME": 22
+     },
+     "2026-12-01": {
+      "PRESENT": 145,
+      "HALF_DAY": 1,
+      "ABSENT": 1,
+      "LATE": 54,
+      "WORK_FROM_HOME": 29
+     },
+     "2026-12-07": {
+      "LATE": 42,
+      "PRESENT": 164,
+      "ABSENT": 2,
+      "WORK_FROM_HOME": 31
+     },
+     "2026-12-09": {
+      "LATE": 43,
+      "ABSENT": 1,
+      "WORK_FROM_HOME": 35,
+      "PRESENT": 160
+     },
+     "2026-12-11": {
+      "PRESENT": 155,
+      "ABSENT": 1,
+      "LATE": 46,
+      "WORK_FROM_HOME": 35
+     },
+     "2026-12-03": {
+      "HALF_DAY": 1,
+      "PRESENT": 154,
+      "WORK_FROM_HOME": 28,
+      "LATE": 44
+     },
+     "2026-12-14": {
+      "LATE": 43,
+      "PRESENT": 160,
+      "HALF_DAY": 1,
+      "ABSENT": 3,
+      "WORK_FROM_HOME": 27
+     },
+     "2026-12-15": {
+      "LATE": 37,
+      "WORK_FROM_HOME": 28,
+      "ABSENT": 1,
+      "PRESENT": 170
+     },
+     "2026-12-12": {
+      "WORK_FROM_HOME": 24,
+      "HALF_DAY": 1,
+      "PRESENT": 165,
+      "LATE": 49
+     },
+     "2026-12-17": {
+      "PRESENT": 261
+     }
+    },
+    "departmentAttendance": [
+     {
+      "departmentName": "People Operations",
+      "present": 77,
+      "absent": 1,
+      "total": 105
+     },
+     {
+      "departmentName": "Leadership",
+      "present": 12,
+      "absent": 0,
+      "total": 14
+     },
+     {
+      "departmentName": "Technology",
+      "present": 120,
+      "absent": 0,
+      "total": 187
+     },
+     {
+      "departmentName": "Warehousing",
+      "present": 891,
+      "absent": 6,
+      "total": 1239
+     },
+     {
+      "departmentName": "Operations",
+      "present": 12,
+      "absent": 0,
+      "total": 14
+     },
+     {
+      "departmentName": "Dispatch and Control Tower",
+      "present": 284,
+      "absent": 0,
+      "total": 396
+     },
+     {
+      "departmentName": "Finance and Billing",
+      "present": 112,
+      "absent": 0,
+      "total": 165
+     },
+     {
+      "departmentName": "Sales and Key Accounts",
+      "present": 160,
+      "absent": 0,
+      "total": 208
+     },
+     {
+      "departmentName": "Fleet and Transport",
+      "present": 482,
+      "absent": 3,
+      "total": 700
+     },
+     {
+      "departmentName": "Customer Service",
+      "present": 197,
+      "absent": 1,
+      "total": 293
+     }
+    ],
+    "summary": {
+     "lateArrivals": 0,
+     "earlyDepartures": 0,
+     "avgWorkHours": "8.29",
+     "totalOvertime": 0
+    }
+   }
+  },
+  "/analytics/payroll": {
+   "status": 200,
+   "data": {
+    "year": 2026,
+    "monthlyPayroll": [
+     {
+      "_id": 10,
+      "totalGross": 12669225,
+      "totalDeductions": 1093198,
+      "totalNet": 11576027,
+      "month": 10,
+      "totalEmployees": 264
+     },
+     {
+      "_id": 11,
+      "totalGross": 12754247,
+      "totalDeductions": 1099990,
+      "totalNet": 11654257,
+      "month": 11,
+      "totalEmployees": 263
+     }
+    ],
+    "departmentPayroll": [],
+    "salaryDistribution": {
+     "< 50K": 256,
+     "50K - 100K": 7,
+     "100K - 150K": 6,
+     "150K - 200K": 0,
+     "> 200K": 1
+    },
+    "ytdTotals": {
+     "totalGross": 25423472,
+     "totalDeductions": 2193188,
+     "totalNet": 23230284
+    }
+   }
+  },
+  "/attendance/summary": {
+   "status": 200,
+   "data": {
+    "totalRecords": 5346,
+    "statusCounts": {
+     "WORK_FROM_HOME": 611,
+     "LATE": 1036,
+     "PRESENT": 3634,
+     "HALF_DAY": 26,
+     "ABSENT": 39
+    },
+    "avgWorkHours": 8.981658187299793,
+    "period": {
+     "startDate": "2026-11-01",
+     "endDate": "2026-11-30"
+    }
+   }
+  },
+  "/employees/stats/overview": {
+   "status": 200,
+   "data": {
+    "totalEmployees": 270,
+    "activeEmployees": 261,
+    "onLeaveEmployees": 0,
+    "newHiresThisMonth": 3,
+    "byDepartment": [
+     {
+      "departmentId": "6b234ab67fa2a981268c2417",
+      "_count": 1
+     },
+     {
+      "departmentId": "6b234ab67fa2a981268c2490",
+      "_count": 104
+     },
+     {
+      "departmentId": "6b234ab67fa2a981268c2427",
+      "_count": 1
+     },
+     {
+      "departmentId": "6b234ab67fa2a981268c249c",
+      "_count": 55
+     },
+     {
+      "departmentId": "6b234ab67fa2a981268c249f",
+      "_count": 33
+     },
+     {
+      "departmentId": "6b234ab67fa2a981268c2468",
+      "_count": 8
+     },
+     {
+      "departmentId": "6b234ab67fa2a981268c2478",
+      "_count": 14
+     },
+     {
+      "departmentId": "6b234ab67fa2a981268c2458",
+      "_count": 14
+     },
+     {
+      "departmentId": "6b234ab67fa2a981268c2438",
+      "_count": 17
+     },
+     {
+      "departmentId": "6b234ab67fa2a981268c2448",
+      "_count": 23
+     }
+    ],
+    "byEmploymentType": [
+     {
+      "employmentType": "FULL_TIME",
+      "_count": 255
+     },
+     {
+      "employmentType": "INTERN",
+      "_count": 15
+     }
+    ],
+    "byStatus": [
+     {
+      "employmentStatus": "ACTIVE",
+      "_count": 261
+     },
+     {
+      "employmentStatus": "TERMINATED",
+      "_count": 9
+     }
+    ]
+   }
+  },
+  "/payroll/summary": {
+   "status": 200,
+   "data": {
+    "year": 2026,
+    "monthlyData": [
+     {
+      "_id": 10,
+      "totalGross": 12669225,
+      "totalDeductions": 1093198,
+      "totalNet": 11576027,
+      "count": 264
+     },
+     {
+      "_id": 11,
+      "totalGross": 12754247,
+      "totalDeductions": 1099990,
+      "totalNet": 11654257,
+      "count": 263
+     }
+    ],
+    "totals": {
+     "_id": null,
+     "totalGross": 25423472,
+     "totalDeductions": 2193188,
+     "totalNet": 23230284,
+     "count": 527,
+     "totalEmployees": 267
+    }
+   }
+  },
+  "/leaves/balances": {
+   "status": 200,
+   "data": [
+    {
+     "_id": "6b234ae68d90fe0b28260404",
+     "employeeId": "6b234ab67fa2a981268c2585",
+     "leaveTypeId": {
+      "_id": "6b234ab67fa2a981268c24ba",
+      "tenantId": "6b234ab57fa2a981268c23c1",
+      "name": "Casual Leave",
+      "code": "CL",
+      "defaultDays": 8,
+      "isPaid": true,
+      "requiresApproval": true,
+      "requiresDocument": false,
+      "minDaysNotice": 0,
+      "maxConsecutive": 2,
+      "allowCarryForward": false,
+      "allowEncashment": false,
+      "color": "#3B82F6",
+      "isActive": true,
+      "createdAt": "2026-12-17T02:36:38.460Z",
+      "updatedAt": "2026-12-17T02:36:38.460Z",
+      "__v": 0,
+      "id": "6b234ab67fa2a981268c24ba"
+     },
+     "year": 2026,
+     "__v": 0,
+     "allocated": 8,
+     "carryForward": 0,
+     "createdAt": "2026-12-17T02:37:26.282Z",
+     "pending": 0,
+     "tenantId": "6b234ab57fa2a981268c23c1",
+     "updatedAt": "2026-12-17T02:39:23.143Z",
+     "used": 2,
+     "id": "6b234ae68d90fe0b28260404"
+    },
+    {
+     "_id": "6b234ae68d90fe0b28260405",
+     "employeeId": "6b234ab67fa2a981268c2585",
+     "leaveTypeId": {
+      "_id": "6b234ab67fa2a981268c24c2",
+      "tenantId": "6b234ab57fa2a981268c23c1",
+      "name": "Sick Leave",
+      "code": "SL",
+      "defaultDays": 10,
+      "isPaid": true,
+      "requiresApproval": true,
+      "requiresDocument": false,
+      "minDaysNotice": 0,
+      "allowCarryForward": false,
+      "allowEncashment": false,
+      "color": "#3B82F6",
+      "isActive": true,
+      "createdAt": "2026-12-17T02:36:38.473Z",
+      "updatedAt": "2026-12-17T02:36:38.473Z",
+      "__v": 0,
+      "id": "6b234ab67fa2a981268c24c2"
+     },
+     "year": 2026,
+     "__v": 0,
+     "allocated": 10,
+     "carryForward": 0,
+     "createdAt": "2026-12-17T02:37:26.282Z",
+     "pending": 0,
+     "tenantId": "6b234ab57fa2a981268c23c1",
+     "updatedAt": "2026-12-17T02:39:43.183Z",
+     "used": 6,
+     "id": "6b234ae68d90fe0b28260405"
+    },
+    {
+     "_id": "6b234ae68d90fe0b28260407",
+     "employeeId": "6b234ab67fa2a981268c2585",
+     "leaveTypeId": {
+      "_id": "6b234ab67fa2a981268c24e4",
+      "tenantId": "6b234ab57fa2a981268c23c1",
+      "name": "Earned Leave",
+      "code": "EL",
+      "defaultDays": 15,
+      "isPaid": true,
+      "requiresApproval": true,
+      "requiresDocument": false,
+      "minDaysNotice": 0,
+      "allowCarryForward": true,
+      "maxCarryForward": 45,
+      "allowEncashment": false,
+      "color": "#3B82F6",
+      "isActive": true,
+      "createdAt": "2026-12-17T02:36:38.509Z",
+      "updatedAt": "2026-12-17T02:36:38.509Z",
+      "__v": 0,
+      "id": "6b234ab67fa2a981268c24e4"
+     },
+     "year": 2026,
+     "__v": 0,
+     "allocated": 15,
+     "carryForward": 0,
+     "createdAt": "2026-12-17T02:37:26.282Z",
+     "pending": 0,
+     "tenantId": "6b234ab57fa2a981268c23c1",
+     "updatedAt": "2026-12-17T02:37:50.394Z",
+     "used": 6,
+     "id": "6b234ae68d90fe0b28260407"
+    },
+    {
+     "_id": "6b234ae68d90fe0b28260408",
+     "year": 2026,
+     "leaveTypeId": {
+      "_id": "6b234ab67fa2a981268c2515",
+      "tenantId": "6b234ab57fa2a981268c23c1",
+      "name": "Paternity Leave",
+      "code": "PTL",
+      "defaultDays": 7,
+      "isPaid": true,
+      "requiresApproval": true,
+      "requiresDocument": false,
+      "minDaysNotice": 0,
+      "allowCarryForward": false,
+      "allowEncashment": false,
+      "applicableGender": "MALE",
+      "color": "#3B82F6",
+      "isActive": true,
+      "createdAt": "2026-12-17T02:36:38.568Z",
+      "updatedAt": "2026-12-17T02:36:38.568Z",
+      "__v": 0,
+      "id": "6b234ab67fa2a981268c2515"
+     },
+     "employeeId": "6b234ab67fa2a981268c2585",
+     "__v": 0,
+     "allocated": 7,
+     "carryForward": 0,
+     "createdAt": "2026-12-17T02:37:26.282Z",
+     "pending": 0,
+     "tenantId": "6b234ab57fa2a981268c23c1",
+     "updatedAt": "2026-12-17T02:37:26.282Z",
+     "used": 0,
+     "id": "6b234ae68d90fe0b28260408"
+    }
+   ]
+  },
+  "/tenants/current/roles": {
+   "status": 200,
+   "data": [
+    {
+     "_id": "6b234ab57fa2a981268c23c4",
+     "tenantId": "6b234ab57fa2a981268c23c1",
+     "name": "Admin",
+     "permissions": [
+      "*"
+     ],
+     "isSystem": true,
+     "__v": 0,
+     "createdAt": "2026-12-17T02:36:37.540Z",
+     "updatedAt": "2026-12-17T02:36:37.540Z",
+     "_count": {
+      "users": 2
+     }
+    },
+    {
+     "_id": "6b234ab57fa2a981268c23c7",
+     "tenantId": "6b234ab57fa2a981268c23c1",
+     "name": "Employee",
+     "permissions": [
+      "read:self",
+      "update:self",
+      "leaves:create"
+     ],
+     "isSystem": true,
+     "__v": 0,
+     "createdAt": "2026-12-17T02:36:37.541Z",
+     "updatedAt": "2026-12-17T02:36:37.541Z",
+     "_count": {
+      "users": 223
+     }
+    },
+    {
+     "_id": "6b234ab57fa2a981268c23c5",
+     "tenantId": "6b234ab57fa2a981268c23c1",
+     "name": "HR Manager",
+     "permissions": [
+      "employees:read",
+      "employees:write",
+      "departments:read",
+      "departments:write",
+      "attendance:read",
+      "attendance:write",
+      "attendance:approve",
+      "leaves:read",
+      "leaves:write",
+      "leaves:approve",
+      "leaves:manage",
+      "payroll:read",
+      "performance:read",
+      "performance:write",
+      "performance:manage",
+      "documents:read",
+      "documents:write",
+      "documents:manage",
+      "analytics:read",
+      "reports:read",
+      "announcements:manage",
+      "holidays:manage"
+     ],
+     "isSystem": true,
+     "__v": 0,
+     "createdAt": "2026-12-17T02:36:37.541Z",
+     "updatedAt": "2026-12-17T02:36:37.541Z",
+     "_count": {
+      "users": 7
+     }
+    },
+    {
+     "_id": "6b234ab57fa2a981268c23c6",
+     "tenantId": "6b234ab57fa2a981268c23c1",
+     "name": "Manager",
+     "permissions": [
+      "employees:read",
+      "departments:read",
+      "attendance:read",
+      "leaves:read",
+      "leaves:approve",
+      "performance:read",
+      "performance:write",
+      "reports:read"
+     ],
+     "isSystem": true,
+     "__v": 0,
+     "createdAt": "2026-12-17T02:36:37.541Z",
+     "updatedAt": "2026-12-17T02:36:37.541Z",
+     "_count": {
+      "users": 38
+     }
+    }
+   ]
+  },
+  "/tenants/current": {
+   "status": 200,
+   "data": {
+    "_id": "6b234ab57fa2a981268c23c1",
+    "name": "Kairos Logistics Pvt Ltd",
+    "slug": "kairos",
+    "domain": "kairoslogistics.in",
+    "subscriptionTier": "PROFESSIONAL",
+    "subscriptionStatus": "ACTIVE",
+    "maxEmployees": 300,
+    "maxAdmins": 3,
+    "billingEmail": "billing@kairoslogistics.in",
+    "isActive": true,
+    "createdAt": "2026-12-17T02:36:37.533Z",
+    "updatedAt": "2026-12-17T02:36:37.533Z",
+    "__v": 0,
+    "id": "6b234ab57fa2a981268c23c1",
+    "_count": {
+     "users": 270,
+     "employees": 270,
+     "departments": 10
+    }
+   }
+  }
+ },
+ "truth": {
+  "activeToday": 261,
+  "novAttendance": {
+   "PRESENT": 3634,
+   "HALF_DAY": 26,
+   "LATE": 1036,
+   "WORK_FROM_HOME": 611,
+   "ABSENT": 39
+  },
+  "byDept": {
+   "EXE": 1,
+   "OPS": 1,
+   "OPS-WH": 98,
+   "OPS-DSP": 32,
+   "OPS-FLT": 55,
+   "SAL": 16,
+   "CS": 23,
+   "FIN": 13,
+   "HR": 8,
+   "IT": 14
+  }
+ },
+ "payrollConfigCurrency": "INR",
+ "samplePayslipCurrency": "INR"
+}
