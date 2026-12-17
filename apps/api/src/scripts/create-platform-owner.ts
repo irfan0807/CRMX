@@ -62,4 +62,7 @@ main()
     console.error(err.message || err);
     process.exitCode = 1;
   })
-  .finally(() => mongoose.disconnect());
+  .finally(async () => {
+    await mongoose.disconnect();
+    process.exit();
+  });
