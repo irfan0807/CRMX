@@ -85,8 +85,9 @@ beforeAll(async () => {
     throw new Error(`Refusing to run: database "${dbName}" does not end in _test and would be dropped`);
   }
 
-  db = require('@super-crm/database');
-  app = require('../src/app').default;
+  // Loaded late: the settings above have to be in place first.
+  db = await import('@super-crm/database');
+  app = (await import('../src/app')).default;
 
   await mongoose.connect(process.env.MONGODB_URI!);
   await mongoose.connection.dropDatabase();
@@ -446,7 +447,7 @@ describe('forgot and reset password', () => {
   it('emails a link, sets the new password and signs out old sessions', async () => {
     const c = await seedTenant('c');
     const oldToken = await login('c', c.tenantId);
-    const { emailService } = require('../src/services/email.service');
+    const { emailService } = await import('../src/services/email.service');
     let sentToken = '';
     const spy = jest
       .spyOn(emailService, 'sendPasswordResetEmail')
