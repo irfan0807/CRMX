@@ -719,6 +719,7 @@ const DepartmentSchema = new Schema<IDepartment>({
   isActive: { type: Boolean, default: true },
 }, { timestamps: true });
 DepartmentSchema.index({ tenantId: 1, code: 1 }, { unique: true });
+DepartmentSchema.virtual('head', { ref: 'Employee', localField: 'headId', foreignField: '_id', justOne: true });
 DepartmentSchema.virtual('parent', { ref: 'Department', localField: 'parentId', foreignField: '_id', justOne: true });
 DepartmentSchema.virtual('children', { ref: 'Department', localField: '_id', foreignField: 'parentId' });
 DepartmentSchema.virtual('employees', { ref: 'Employee', localField: '_id', foreignField: 'departmentId' });
@@ -1145,6 +1146,36 @@ const AuditLogSchema = new Schema<IAuditLog>({
   userAgent: String,
   metadata: Schema.Types.Mixed,
 }, { timestamps: { createdAt: true, updatedAt: false } });
+// The log records that a bank, tax or sign-in detail changed, never the detail itself. Values are
+// removed as an entry is saved, and again when one is read, for entries written before this rule.
+const NEVER_LOGGED = new Set([
+  'bankAccountNumber', 'bankRoutingNumber', 'bankIban', 'bankSwift', 'taxId', 'pan',
+  'passwordHash', 'password', 'resetToken', 'mfaSecret', 'refreshToken', 'credentials',
+]);
+export const HIDDEN_VALUE = '[hidden]';
+export function withoutSecrets(value: any): any {
+  if (Array.isArray(value)) return value.map(withoutSecrets);
+  if (!value || typeof value !== 'object') return value;
+  const proto = Object.getPrototypeOf(value);
+  if (proto !== Object.prototype && proto !== null) return value; // dates, ids
+  const out: Record<string, any> = {};
+  for (const [k, v] of Object.entries(value)) {
+    out[k] = NEVER_LOGGED.has(k) ? (v === null || v === undefined || v === '' ? v : HIDDEN_VALUE) : withoutSecrets(v);
+  }
+  return out;
+}
+AuditLogSchema.pre('save', function () {
+  if (this.oldValues) this.oldValues = withoutSecrets(this.oldValues);
+  if (this.newValues) this.newValues = withoutSecrets(this.newValues);
+});
+AuditLogSchema.set('toJSON', {
+  virtuals: true,
+  transform: (_doc, out: any) => {
+    if (out.oldValues) out.oldValues = withoutSecrets(out.oldValues);
+    if (out.newValues) out.newValues = withoutSecrets(out.newValues);
+    return out;
+  },
+});
 AuditLogSchema.index({ tenantId: 1, createdAt: -1 });
 AuditLogSchema.virtual('user', { ref: 'User', localField: 'userId', foreignField: '_id', justOne: true });
 
@@ -1237,6 +1268,97 @@ const PolicySchema = new Schema<IPolicy>({
 }, { timestamps: true });
 PolicySchema.index({ tenantId: 1, category: 1 });
 
+/** A company's key figures on the day they were taken, kept so they can be compared later. */
+export interface IAnalyticsSnapshot extends MongoDocument {
+  tenantId: mongoose.Types.ObjectId;
+  period: string; // YYYY-MM
+  metrics: Record<string, any>;
+  createdById?: mongoose.Types.ObjectId;
+  createdAt: Date;
+}
+const AnalyticsSnapshotSchema = new Schema<IAnalyticsSnapshot>({
+  tenantId: { type: Schema.Types.ObjectId, ref: 'Tenant', required: true },
+  period: { type: String, required: true },
+  metrics: { type: Schema.Types.Mixed, default: {} },
+  createdById: { type: Schema.Types.ObjectId, ref: 'User' },
+}, { timestamps: { createdAt: true, updatedAt: false } });
+AnalyticsSnapshotSchema.index({ tenantId: 1, createdAt: -1 });
+
+/**
+ * 360-degree feedback: someone is asked what it is like to work with a colleague (or to assess
+ * themselves), and answers with a rating and comments.
+ */
+export const FeedbackType = ['PEER', 'SELF', 'MANAGER', 'UPWARD'] as const;
+export interface IFeedbackRequest extends MongoDocument {
+  tenantId: mongoose.Types.ObjectId;
+  employeeId: mongoose.Types.ObjectId; // who it is about
+  responderId: mongoose.Types.ObjectId; // who is asked
+  type: typeof FeedbackType[number];
+  dueDate: Date;
+  question?: string;
+  status: 'PENDING' | 'SUBMITTED' | 'CANCELLED';
+  rating?: number;
+  strengths?: string;
+  improvements?: string;
+  requestedById: mongoose.Types.ObjectId;
+  submittedAt?: Date;
+  createdAt: Date;
+  updatedAt: Date;
+}
+const FeedbackRequestSchema = new Schema<IFeedbackRequest>({
+  tenantId: { type: Schema.Types.ObjectId, ref: 'Tenant', required: true },
+  employeeId: { type: Schema.Types.ObjectId, ref: 'Employee', required: true },
+  responderId: { type: Schema.Types.ObjectId, ref: 'Employee', required: true },
+  type: { type: String, enum: FeedbackType, required: true },
+  dueDate: { type: Date, required: true },
+  question: String,
+  status: { type: String, enum: ['PENDING', 'SUBMITTED', 'CANCELLED'], default: 'PENDING' },
+  rating: Number,
+  strengths: String,
+  improvements: String,
+  requestedById: { type: Schema.Types.ObjectId, ref: 'User', required: true },
+  submittedAt: Date,
+}, { timestamps: true });
+FeedbackRequestSchema.index({ tenantId: 1, responderId: 1, status: 1 });
+FeedbackRequestSchema.index({ tenantId: 1, employeeId: 1 });
+FeedbackRequestSchema.virtual('employee', { ref: 'Employee', localField: 'employeeId', foreignField: '_id', justOne: true });
+FeedbackRequestSchema.virtual('responder', { ref: 'Employee', localField: 'responderId', foreignField: '_id', justOne: true });
+
+/** An objective set for one person, tracked on its own between reviews. */
+export const GoalPriority = ['LOW', 'MEDIUM', 'HIGH'] as const;
+export const GoalStatus = ['NOT_STARTED', 'IN_PROGRESS', 'COMPLETED', 'CANCELLED'] as const;
+export interface IGoal extends MongoDocument {
+  tenantId: mongoose.Types.ObjectId;
+  employeeId: mongoose.Types.ObjectId;
+  title: string;
+  description?: string;
+  dueDate: Date;
+  priority: typeof GoalPriority[number];
+  status: typeof GoalStatus[number];
+  progress: number;
+  completedAt?: Date | null;
+  createdById: mongoose.Types.ObjectId;
+  createdAt: Date;
+  updatedAt: Date;
+}
+const GoalSchema = new Schema<IGoal>({
+  tenantId: { type: Schema.Types.ObjectId, ref: 'Tenant', required: true },
+  employeeId: { type: Schema.Types.ObjectId, ref: 'Employee', required: true },
+  title: { type: String, required: true },
+  description: String,
+  dueDate: { type: Date, required: true },
+  priority: { type: String, enum: GoalPriority, default: 'MEDIUM' },
+  status: { type: String, enum: GoalStatus, default: 'NOT_STARTED' },
+  progress: { type: Number, default: 0, min: 0, max: 100 },
+  completedAt: Date,
+  createdById: { type: Schema.Types.ObjectId, ref: 'User', required: true },
+}, { timestamps: true });
+GoalSchema.index({ tenantId: 1, employeeId: 1, dueDate: 1 });
+GoalSchema.virtual('employee', { ref: 'Employee', localField: 'employeeId', foreignField: '_id', justOne: true });
+
+export const Goal: Model<IGoal> = (mongoose.models.Goal as Model<IGoal>) || mongoose.model<IGoal>('Goal', GoalSchema);
+export const AnalyticsSnapshot: Model<IAnalyticsSnapshot> = (mongoose.models.AnalyticsSnapshot as Model<IAnalyticsSnapshot>) || mongoose.model<IAnalyticsSnapshot>('AnalyticsSnapshot', AnalyticsSnapshotSchema);
+export const FeedbackRequest: Model<IFeedbackRequest> = (mongoose.models.FeedbackRequest as Model<IFeedbackRequest>) || mongoose.model<IFeedbackRequest>('FeedbackRequest', FeedbackRequestSchema);
 export const Tenant: Model<ITenant> = (mongoose.models.Tenant as Model<ITenant>) || mongoose.model<ITenant>('Tenant', TenantSchema);
 export const Role: Model<IRole> = (mongoose.models.Role as Model<IRole>) || mongoose.model<IRole>('Role', RoleSchema);
 export const User: Model<IUser> = (mongoose.models.User as Model<IUser>) || mongoose.model<IUser>('User', UserSchema);
