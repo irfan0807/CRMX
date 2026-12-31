@@ -14,18 +14,20 @@
     "test": "turbo run test",
     "test:e2e": "turbo run test:e2e",
     "db:seed": "pnpm --filter @super-crm/database seed",
-    "docker:up": "docker-compose up -d",
-    "docker:down": "docker-compose down",
+    "docker:up": "docker compose up -d",
+    "docker:down": "docker compose down",
     "clean": "turbo run clean && rm -rf node_modules",
     "ai:install": "cd apps/ai-service && pip install -r requirements.txt",
     "ai:dev": "cd apps/ai-service && uvicorn app.main:app --reload --host 0.0.0.0 --port 8001"
   },
   "devDependencies": {
     "@types/node": "^20.11.0",
-    "turbo": "^2.0.0",
-    "typescript": "^5.3.3",
+    "@typescript-eslint/eslint-plugin": "^6.18.0",
+    "@typescript-eslint/parser": "^6.18.0",
+    "eslint": "^8.56.0",
     "prettier": "^3.2.0",
-    "eslint": "^8.56.0"
+    "turbo": "^2.0.0",
+    "typescript": "^5.3.3"
   },
   "packageManager": "pnpm@8.14.0",
   "engines": {

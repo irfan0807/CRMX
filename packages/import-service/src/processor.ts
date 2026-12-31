@@ -5,7 +5,6 @@
 
 import { EventEmitter } from 'events';
 import PQueue from 'p-queue';
-import { v4 as uuidv4 } from 'uuid';
 import {
   ImportJob,
   ImportStatus,
@@ -13,10 +12,9 @@ import {
   ColumnMapping,
   ProcessingError,
   RollbackData,
-  ValidationError,
 } from './types';
 import { FileParser } from './parser';
-import { ImportValidator, ValidationResult } from './validator';
+import { ImportValidator } from './validator';
 
 export interface ProcessorOptions {
   batchSize?: number;

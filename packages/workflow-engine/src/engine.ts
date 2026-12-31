@@ -9,14 +9,11 @@ import {
   WorkflowDefinition,
   WorkflowInstance,
   WorkflowStep,
-  WorkflowStatus,
-  ApprovalAction,
   ApprovalRecord,
   ApprovalRequest,
   WorkflowCreateRequest,
   WorkflowResult,
   WorkflowEvent,
-  PendingApprover,
 } from './types';
 import { ConditionEvaluator } from './evaluator';
 import { ApproverResolver, ApproverResolverDependencies, OrganizationContext } from './resolver';
@@ -396,7 +393,7 @@ export class WorkflowEngine extends EventEmitter<Record<string, WorkflowEvent>> 
     currentStep: WorkflowStep,
     currentApproverId: string,
     request: ApprovalRequest,
-    context: OrganizationContext
+    _context: OrganizationContext
   ): Promise<WorkflowResult> {
     if (!request.delegateTo) {
       return { success: false, error: 'Delegate target not specified' };
@@ -457,7 +454,7 @@ export class WorkflowEngine extends EventEmitter<Record<string, WorkflowEvent>> 
    */
   private async handleHold(
     instance: WorkflowInstance,
-    record: ApprovalRecord
+    _record: ApprovalRecord
   ): Promise<WorkflowResult> {
     instance.status = 'ON_HOLD';
 
@@ -608,7 +605,7 @@ export class WorkflowEngine extends EventEmitter<Record<string, WorkflowEvent>> 
   private async findNextStep(
     definition: WorkflowDefinition,
     instance: WorkflowInstance,
-    context: OrganizationContext
+    _context: OrganizationContext
   ): Promise<WorkflowStep | null> {
     const remainingSteps = definition.steps
       .filter(s => !instance.completedSteps.includes(s.id))
@@ -654,7 +651,7 @@ export class WorkflowEngine extends EventEmitter<Record<string, WorkflowEvent>> 
     instance: WorkflowInstance,
     step: WorkflowStep,
     event: 'SUBMITTED' | 'APPROVED' | 'REJECTED' | 'ESCALATED' | 'REMINDER' | 'EXPIRED',
-    context: OrganizationContext
+    _context: OrganizationContext
   ): Promise<void> {
     if (!this.options.enableNotifications || !this.deps.sendNotification) return;
 

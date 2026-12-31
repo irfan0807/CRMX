@@ -14,11 +14,10 @@ import {
   PaymentInput,
   ExportOptions,
   BankAccount,
-  Beneficiary,
   PaymentInputSchema,
 } from './types';
 import { PaymentValidator } from './validator';
-import { FormatGenerator, GeneratorResult } from './generator';
+import { FormatGenerator } from './generator';
 
 export interface BankExportServiceOptions {
   defaultFormat?: PaymentFormat;

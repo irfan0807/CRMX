@@ -19,7 +19,6 @@ import {
   PayslipData,
   PayslipTemplateOptions,
   DEFAULT_TEMPLATE_OPTIONS,
-  COUNTRY_CONFIGS,
 } from './types';
 
 // Register Handlebars helpers

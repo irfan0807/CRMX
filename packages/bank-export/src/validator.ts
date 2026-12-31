@@ -2,7 +2,7 @@
  * Bank Account & Payment Validator
  */
 
-import { validateIBAN, validateBIC, isValidIBAN, isValidBIC } from 'ibantools';
+import { validateIBAN, validateBIC } from 'ibantools';
 import {
   Payment,
   BankAccount,
@@ -10,7 +10,6 @@ import {
   ValidationError,
   ValidationWarning,
   PaymentFormat,
-  COUNTRY_BANK_CONFIGS,
 } from './types';
 
 export class PaymentValidator {
@@ -408,7 +407,7 @@ export class PaymentValidator {
    */
   static sanitizeText(text: string, maxLength?: number, allowedChars?: RegExp): string {
     // Default allowed chars for most bank formats
-    const allowed = allowedChars || /[^a-zA-Z0-9\s\-\/\.\,]/g;
+    const allowed = allowedChars || /[^a-zA-Z0-9\s\-/.,]/g;
     let sanitized = text.replace(allowed, '');
     
     // Remove multiple spaces

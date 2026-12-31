@@ -99,7 +99,7 @@ export class DatabaseLogHandler implements LogHandler {
   async handle(entry: LogEntry): Promise<void> {
     // In production, this would insert into a database
     // For now, we just format the entry
-    const logRecord = {
+    const _logRecord = {
       timestamp: entry.timestamp,
       level: entry.level,
       message: entry.message,

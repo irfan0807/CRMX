@@ -3,14 +3,10 @@
  * Handles OData v2/v4 API calls to SAP systems
  */
 
-import axios, { AxiosInstance, AxiosRequestConfig, AxiosResponse } from 'axios';
-import { parseString } from 'xml2js';
-import { promisify } from 'util';
+import axios, { AxiosInstance } from 'axios';
 import pRetry from 'p-retry';
-import { SAPConnectionConfig, SAPAuthConfig, SyncError } from '../config/types';
+import { SAPConnectionConfig } from '../config/types';
 import { Logger } from '../utils/logger';
-
-const parseXml = promisify(parseString);
 
 export interface ODataResponse<T = any> {
   d?: {
@@ -363,7 +359,7 @@ export class SAPODataClient {
   private buildBatchBody(requests: BatchRequest[], boundary: string): string {
     const parts: string[] = [];
     
-    requests.forEach((request, index) => {
+    requests.forEach((request, _index) => {
       parts.push(`--${boundary}`);
       parts.push('Content-Type: application/http');
       parts.push('Content-Transfer-Encoding: binary');

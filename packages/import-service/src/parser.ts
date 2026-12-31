@@ -7,12 +7,8 @@ import * as XLSX from 'xlsx';
 import { parse as csvParse } from 'csv-parse/sync';
 import { format, parse, isValid } from 'date-fns';
 import {
-  ImportJob,
   ColumnMapping,
   FieldType,
-  ImportPreview,
-  ValidationError,
-  ValidationWarning,
 } from './types';
 
 export interface ParseOptions {
@@ -166,7 +162,7 @@ export class FileParser {
   private extractCellValue(cell: XLSX.CellObject): any {
     if (cell.t === 'n' && cell.v !== undefined) {
       // Number - check if it's a date
-      if (cell.t === 'n' && cell.w && /^\d{1,2}[\/\-\.]\d{1,2}[\/\-\.]\d{2,4}$/.test(cell.w)) {
+      if (cell.t === 'n' && cell.w && /^\d{1,2}[/\-.]\d{1,2}[/\-.]\d{2,4}$/.test(cell.w)) {
         return cell.w;
       }
       return cell.v;

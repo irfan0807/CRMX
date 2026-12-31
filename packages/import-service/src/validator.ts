@@ -5,8 +5,6 @@
 
 import { ZodSchema, ZodError } from 'zod';
 import {
-  ImportJob,
-  ColumnMapping,
   ValidationError,
   ValidationWarning,
   ImportTemplate,

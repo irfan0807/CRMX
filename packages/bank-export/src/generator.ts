@@ -3,16 +3,11 @@
  * Generates payment files in various formats (SEPA, ACH, BACS, etc.)
  */
 
-import { v4 as uuidv4 } from 'uuid';
 import { format as formatDate } from 'date-fns';
 import * as xml2js from 'xml2js';
 import {
   PaymentBatch,
-  Payment,
   ExportOptions,
-  SEPAConfig,
-  ACHConfig,
-  BACSConfig,
 } from './types';
 import { PaymentValidator } from './validator';
 
@@ -210,7 +205,7 @@ export class FormatGenerator {
 
       // Entry Detail Records (6)
       let entryHash = 0;
-      let totalDebits = 0;
+      const totalDebits = 0;
       let totalCredits = 0;
 
       batch.payments.forEach((payment, index) => {

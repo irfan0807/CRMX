@@ -6,10 +6,8 @@
 import { SAPODataClient, ODataQueryOptions } from '../clients/odata-client';
 import {
   SAPConnectionConfig,
-  FieldMappingConfig,
   SyncResult,
   SyncError,
-  SAPEntityType,
   ConflictResolutionStrategy,
 } from '../config/types';
 import { Logger } from '../utils/logger';
@@ -137,7 +135,7 @@ export class EmployeeSyncService {
       let skipped = 0;
 
       for (const batch of batches) {
-        const batchResults = await Promise.allSettled(
+        await Promise.allSettled(
           batch.map(async (sapEmp) => {
             try {
               const existingEmp = existingMap.get(sapEmp.Pernr);
@@ -570,25 +568,25 @@ export class EmployeeSyncService {
   }
 
   // Placeholder methods - would interact with actual CRM API/database
-  private async fetchCRMEmployees(tenantId: string): Promise<CRMEmployee[]> {
+  private async fetchCRMEmployees(_tenantId: string): Promise<CRMEmployee[]> {
     return [];
   }
 
-  private async fetchCRMEmployeesByIds(ids: string[], tenantId: string): Promise<CRMEmployee[]> {
+  private async fetchCRMEmployeesByIds(_ids: string[], _tenantId: string): Promise<CRMEmployee[]> {
     return [];
   }
 
-  private async fetchModifiedCRMEmployees(tenantId: string): Promise<CRMEmployee[]> {
+  private async fetchModifiedCRMEmployees(_tenantId: string): Promise<CRMEmployee[]> {
     return [];
   }
 
-  private async findCRMEmployeeBySapPernr(pernr: string, tenantId: string): Promise<CRMEmployee | null> {
+  private async findCRMEmployeeBySapPernr(_pernr: string, _tenantId: string): Promise<CRMEmployee | null> {
     return null;
   }
 
-  private async markEmployeeInactive(employeeId: string): Promise<void> {}
+  private async markEmployeeInactive(_employeeId: string): Promise<void> {}
 
-  private async updateCRMEmployeeSapId(employeeId: string, sapPernr: string): Promise<void> {}
+  private async updateCRMEmployeeSapId(_employeeId: string, _sapPernr: string): Promise<void> {}
 
-  private async queueForReview(sapEmployee: SAPEmployee, crmEmployee: CRMEmployee): Promise<void> {}
+  private async queueForReview(_sapEmployee: SAPEmployee, _crmEmployee: CRMEmployee): Promise<void> {}
 }
