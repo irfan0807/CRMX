@@ -2,7 +2,7 @@
 
 import { useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { Package, Plus, Search, Loader2, UserPlus, UserMinus, Archive, Laptop } from 'lucide-react';
+import { Package, Plus, Search, Loader2, UserPlus, UserMinus, Archive, Laptop, Download, Wrench } from 'lucide-react';
 import { toast } from 'sonner';
 import { Header } from '@/components/layout/header';
 import { Button } from '@/components/ui/button';
@@ -27,7 +27,10 @@ import {
 } from '@/components/ui/select';
 import { assetsApi, employeesApi } from '@/lib/api';
 import { formatCurrency, formatDate } from '@/lib/utils';
+import { companyToday } from '@/lib/company-time';
+import { downloadCsv, fetchAll } from '@/lib/csv';
 import { useAuthStore } from '@/store/auth.store';
+import { apiError } from '@/lib/errors';
 
 type Asset = {
   id: string;
@@ -55,7 +58,6 @@ type Stats = {
 
 const STATUSES = ['AVAILABLE', 'ASSIGNED', 'IN_USE', 'MAINTENANCE', 'RETIRED', 'LOST', 'DAMAGED'];
 const label = (v: string) => (v.charAt(0) + v.slice(1).toLowerCase()).replace('_', ' ');
-const errText = (err: any, fallback: string) => err?.response?.data?.message || fallback;
 const catId = (c: Category) => String(c._id || c.id);
 
 function statusBadge(status: string) {
@@ -67,9 +69,11 @@ function statusBadge(status: string) {
 const emptyAsset = { name: '', assetTag: '', categoryId: '', serialNumber: '', manufacturer: '', model: '', purchaseDate: '', purchasePrice: '', warrantyExpiry: '' };
 
 function MyAssets() {
+  const { user } = useAuthStore();
   const { data, isLoading } = useQuery({
     queryKey: ['assets', 'my'],
     queryFn: () => assetsApi.getMy().then((r) => r.data as Asset[]),
+    enabled: Boolean(user?.employee),
   });
   const assets = data || [];
   return (
@@ -108,7 +112,7 @@ function MyAssets() {
 
 export default function AssetsPage() {
   const queryClient = useQueryClient();
-  const { hasPermission } = useAuthStore();
+  const { user, hasPermission } = useAuthStore();
   const canRead = hasPermission('assets:read');
   const canManage = hasPermission('assets:manage');
 
@@ -124,6 +128,9 @@ export default function AssetsPage() {
   const [employeeSearch, setEmployeeSearch] = useState('');
   const [employeeId, setEmployeeId] = useState('');
   const [retireReason, setRetireReason] = useState('');
+  const [repairing, setRepairing] = useState<Asset | null>(null);
+  const [repair, setRepair] = useState({ description: '', cost: '' });
+  const [exporting, setExporting] = useState(false);
 
   const listQ = useQuery({
     queryKey: ['assets', 'list', search, status, page],
@@ -165,7 +172,7 @@ export default function AssetsPage() {
       setForm(emptyAsset);
       refresh();
     },
-    onError: (err) => toast.error(errText(err, 'The asset could not be added')),
+    onError: (err) => toast.error(apiError(err, 'The asset could not be added')),
   });
   const addCategory = useMutation({
     mutationFn: () => assetsApi.createCategory(category),
@@ -175,7 +182,7 @@ export default function AssetsPage() {
       setCategory({ name: '', code: '' });
       refresh();
     },
-    onError: (err) => toast.error(errText(err, 'The category could not be added')),
+    onError: (err) => toast.error(apiError(err, 'The category could not be added')),
   });
   const assign = useMutation({
     mutationFn: () => assetsApi.assign(assigning!.id, { employeeId }),
@@ -186,7 +193,7 @@ export default function AssetsPage() {
       setEmployeeSearch('');
       refresh();
     },
-    onError: (err) => toast.error(errText(err, 'The asset could not be assigned')),
+    onError: (err) => toast.error(apiError(err, 'The asset could not be assigned')),
   });
   const unassign = useMutation({
     mutationFn: (id: string) => assetsApi.unassign(id, {}),
@@ -194,7 +201,7 @@ export default function AssetsPage() {
       toast.success('Asset returned');
       refresh();
     },
-    onError: (err) => toast.error(errText(err, 'The asset could not be returned')),
+    onError: (err) => toast.error(apiError(err, 'The asset could not be returned')),
   });
   const retire = useMutation({
     mutationFn: () => assetsApi.retire(retiring!.id, { reason: retireReason }),
@@ -204,8 +211,39 @@ export default function AssetsPage() {
       setRetireReason('');
       refresh();
     },
-    onError: (err) => toast.error(errText(err, 'The asset could not be retired')),
+    onError: (err) => toast.error(apiError(err, 'The asset could not be retired')),
   });
+  // An asset in repair comes back with the same form, which then also takes the cost.
+  const comingBack = repairing?.status === 'MAINTENANCE';
+  const saveRepair = useMutation({
+    mutationFn: () =>
+      assetsApi.addMaintenance(repairing!.id, {
+        type: 'REPAIR',
+        description: repair.description,
+        ...(comingBack && { completedDate: companyToday(), cost: repair.cost || undefined }),
+      }),
+    onSuccess: () => {
+      toast.success(comingBack ? 'Asset is back from repair' : 'Asset sent for repair');
+      setRepairing(null);
+      setRepair({ description: '', cost: '' });
+      refresh();
+    },
+    onError: (err) => toast.error(apiError(err, 'The repair could not be saved')),
+  });
+  const exportCsv = async () => {
+    setExporting(true);
+    try {
+      const rows = await fetchAll<Asset>((p) => assetsApi.getAll({ page: p, limit: 100, search: search || undefined, status: status === 'ALL' ? undefined : status }));
+      if (rows.length === 0) return void toast.info('There are no assets to export for these filters');
+      downloadCsv(`assets-${companyToday()}.csv`, ['Tag', 'Name', 'Category', 'Serial number', 'Status', 'With', 'Price paid', 'Value now', 'Warranty ends'],
+        rows.map((a) => [a.assetTag, a.name, a.category?.name, a.serialNumber, label(a.status), a.assignedTo ? `${a.assignedTo.firstName} ${a.assignedTo.lastName}` : '', a.purchasePrice, a.currentValue, a.warrantyExpiry?.slice(0, 10)]));
+      toast.success(`Exported ${rows.length} assets`);
+    } catch (err) {
+      toast.error(apiError(err, 'The assets could not be exported'));
+    } finally {
+      setExporting(false);
+    }
+  };
 
   if (!canRead) {
     return (
@@ -286,14 +324,19 @@ export default function AssetsPage() {
                 </SelectContent>
               </Select>
             </div>
-            {canManage && (
-              <div className="flex gap-2">
-                <Button variant="outline" onClick={() => setCategoryOpen(true)}>New category</Button>
-                <Button onClick={() => setAddOpen(true)} disabled={categories.length === 0} title={categories.length === 0 ? 'Add a category first' : undefined}>
-                  <Plus className="mr-2 h-4 w-4" /> Add asset
-                </Button>
-              </div>
-            )}
+            <div className="flex flex-wrap gap-2">
+              <Button variant="outline" onClick={exportCsv} disabled={exporting}>
+                <Download className="mr-2 h-4 w-4" /> {exporting ? 'Exporting...' : 'Export'}
+              </Button>
+              {canManage && (
+                <>
+                  <Button variant="outline" onClick={() => setCategoryOpen(true)}>New category</Button>
+                  <Button onClick={() => setAddOpen(true)} disabled={categories.length === 0} title={categories.length === 0 ? 'Add a category first' : undefined}>
+                    <Plus className="mr-2 h-4 w-4" /> Add asset
+                  </Button>
+                </>
+              )}
+            </div>
           </CardHeader>
           <CardContent>
             {listQ.isLoading ? (
@@ -350,6 +393,11 @@ export default function AssetsPage() {
                                   <UserMinus className="mr-1 h-4 w-4" /> Take back
                                 </Button>
                               )}
+                              {a.status !== 'RETIRED' && a.status !== 'LOST' && (
+                                <Button size="sm" variant="ghost" onClick={() => setRepairing(a)}>
+                                  <Wrench className="mr-1 h-4 w-4" /> {a.status === 'MAINTENANCE' ? 'Back from repair' : 'Repair'}
+                                </Button>
+                              )}
                               {a.status !== 'RETIRED' && a.status !== 'ASSIGNED' && a.status !== 'IN_USE' && (
                                 <Button size="sm" variant="ghost" onClick={() => setRetiring(a)} aria-label="Retire asset">
                                   <Archive className="h-4 w-4" />
@@ -376,7 +424,7 @@ export default function AssetsPage() {
           </CardContent>
         </Card>
 
-        <MyAssets />
+        {user?.employee && <MyAssets />}
       </div>
 
       <Dialog open={addOpen} onOpenChange={setAddOpen}>
@@ -506,6 +554,35 @@ export default function AssetsPage() {
           <DialogFooter>
             <Button variant="outline" onClick={() => setRetiring(null)}>Cancel</Button>
             <Button variant="destructive" disabled={!retireReason.trim() || retire.isPending} onClick={() => retire.mutate()}>Retire</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={!!repairing} onOpenChange={(o) => !o && setRepairing(null)}>
+        <DialogContent className="max-w-sm">
+          <DialogHeader>
+            <DialogTitle>{comingBack ? `${repairing?.name} is back` : `Send ${repairing?.name} for repair`}</DialogTitle>
+            <DialogDescription>
+              {comingBack
+                ? repairing?.assignedTo ? 'It goes back to the person who had it.' : 'It becomes free to hand out again.'
+                : 'It cannot be handed out until it is marked as back.'}
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-4">
+            <div className="space-y-2">
+              <Label htmlFor="m-what">{comingBack ? 'What was done' : 'What is wrong'}</Label>
+              <Input id="m-what" value={repair.description} onChange={(e) => setRepair({ ...repair, description: e.target.value })} />
+            </div>
+            {comingBack && (
+              <div className="space-y-2">
+                <Label htmlFor="m-cost">Cost (₹, optional)</Label>
+                <Input id="m-cost" type="number" min="0" value={repair.cost} onChange={(e) => setRepair({ ...repair, cost: e.target.value })} />
+              </div>
+            )}
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setRepairing(null)}>Cancel</Button>
+            <Button disabled={!repair.description.trim() || saveRepair.isPending} onClick={() => saveRepair.mutate()}>{comingBack ? 'Mark as back' : 'Send for repair'}</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>

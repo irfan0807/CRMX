@@ -30,7 +30,7 @@ interface HeaderProps {
 export function Header({ title, subtitle, actions }: HeaderProps) {
   const { theme, setTheme } = useTheme();
   const { toggleSidebar } = useUIStore();
-  const { user } = useAuthStore();
+  const { user, hasPermission } = useAuthStore();
   const router = useRouter();
   const queryClient = useQueryClient();
   const [query, setQuery] = React.useState('');
@@ -70,7 +70,8 @@ export function Header({ title, subtitle, actions }: HeaderProps) {
         </div>
       )}
 
-      {/* Search */}
+      {/* Search. Only for people who may look others up. */}
+      {!hasPermission('employees:read') ? <div className="hidden flex-1 sm:block" /> : (
       <form
         className="hidden flex-1 sm:block md:max-w-md"
         role="search"
@@ -92,6 +93,7 @@ export function Header({ title, subtitle, actions }: HeaderProps) {
           />
         </div>
       </form>
+      )}
       <div className="flex-1 sm:hidden" />
 
       {/* Page actions: their own scrollable row under the title on phones */}

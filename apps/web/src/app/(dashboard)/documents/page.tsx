@@ -29,6 +29,7 @@ import {
 import { documentsApi, employeesApi } from '@/lib/api';
 import { downloadFile, formatDate } from '@/lib/utils';
 import { useAuthStore } from '@/store/auth.store';
+import { apiError } from '@/lib/errors';
 
 type Doc = {
   id: string;
@@ -51,7 +52,6 @@ type Stats = { totalDocuments: number; byCategory: { category: string; _count: n
 const CATEGORIES = ['PERSONAL', 'CONTRACT', 'CERTIFICATE', 'IDENTIFICATION', 'EDUCATION', 'MEDICAL', 'LEGAL', 'FINANCIAL', 'PERFORMANCE', 'TRAINING', 'OTHER'];
 const ACCEPT = '.pdf,.doc,.docx,.xls,.xlsx,.jpg,.jpeg,.png';
 const label = (v: string) => v.charAt(0) + v.slice(1).toLowerCase();
-const errText = (err: any, fallback: string) => err?.response?.data?.message || fallback;
 
 function fileSize(bytes?: number) {
   if (!bytes) return '–';
@@ -139,7 +139,7 @@ export default function DocumentsPage() {
       setFile(null);
       refresh();
     },
-    onError: (err) => toast.error(errText(err, 'The document could not be uploaded')),
+    onError: (err) => toast.error(apiError(err, 'The document could not be uploaded')),
   });
 
   const remove = useMutation({
@@ -148,7 +148,7 @@ export default function DocumentsPage() {
       toast.success('Document removed');
       refresh();
     },
-    onError: (err) => toast.error(errText(err, 'The document could not be removed')),
+    onError: (err) => toast.error(apiError(err, 'The document could not be removed')),
   });
 
   const download = async (doc: Doc) => {
@@ -156,7 +156,7 @@ export default function DocumentsPage() {
       const res = await documentsApi.downloadFile(doc.id);
       downloadFile(res.data, doc.fileName);
     } catch (err) {
-      toast.error(errText(err, 'The file could not be downloaded'));
+      toast.error(apiError(err, 'The file could not be downloaded'));
     }
   };
 

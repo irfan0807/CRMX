@@ -13,6 +13,9 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from '@/components/ui/card';
+import { PRIVACY_URL, TERMS_URL } from '@/lib/site';
+
+const HAS_TERMS = Boolean(TERMS_URL || PRIVACY_URL);
 
 const registerSchema = z
   .object({
@@ -64,7 +67,7 @@ export default function RegisterPage() {
       email: '',
       password: '',
       confirmPassword: '',
-      acceptTerms: false,
+      acceptTerms: !HAS_TERMS,
     },
   });
 
@@ -196,24 +199,23 @@ export default function RegisterPage() {
                 />
               </div>
 
-              <div className="flex items-start space-x-2">
-                <input
-                  type="checkbox"
-                  id="acceptTerms"
-                  {...register('acceptTerms')}
-                  className="mt-1 h-4 w-4 rounded border-gray-300"
-                />
-                <label htmlFor="acceptTerms" className="text-sm text-muted-foreground">
-                  I agree to the{' '}
-                  <Link href="/terms" className="text-primary hover:underline">
-                    Terms of Service
-                  </Link>{' '}
-                  and{' '}
-                  <Link href="/privacy" className="text-primary hover:underline">
-                    Privacy Policy
-                  </Link>
-                </label>
-              </div>
+              {/* Nobody is asked to agree to documents that have not been published. */}
+              {HAS_TERMS && (
+                <div className="flex items-start space-x-2">
+                  <input
+                    type="checkbox"
+                    id="acceptTerms"
+                    {...register('acceptTerms')}
+                    className="mt-1 h-4 w-4 rounded border-gray-300"
+                  />
+                  <label htmlFor="acceptTerms" className="text-sm text-muted-foreground">
+                    I agree to the{' '}
+                    {TERMS_URL && <Link href="/terms" className="text-primary hover:underline">Terms of Service</Link>}
+                    {TERMS_URL && PRIVACY_URL && ' and '}
+                    {PRIVACY_URL && <Link href="/privacy" className="text-primary hover:underline">Privacy Policy</Link>}
+                  </label>
+                </div>
+              )}
               {errors.acceptTerms && (
                 <p className="text-xs text-destructive">{errors.acceptTerms.message}</p>
               )}

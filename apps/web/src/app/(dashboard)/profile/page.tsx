@@ -14,6 +14,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { authApi, leavesApi } from '@/lib/api';
 import { useAuthStore } from '@/store/auth.store';
 import { formatDate } from '@/lib/utils';
+import { apiError } from '@/lib/errors';
 
 const PASSWORD_RULE = /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[^A-Za-z0-9]).{8,}$/;
 
@@ -90,7 +91,7 @@ export default function ProfilePage() {
       if (user) setUser({ ...user, firstName: form.firstName.trim(), lastName: form.lastName.trim() });
       queryClient.invalidateQueries({ queryKey: ['me'] });
     },
-    onError: (err: any) => toast.error(err?.response?.data?.message || 'Your details could not be saved'),
+    onError: (err) => toast.error(apiError(err, 'Your details could not be saved')),
   });
 
   const changePassword = useMutation({
@@ -105,8 +106,7 @@ export default function ProfilePage() {
       toast.success('Password changed. Other devices are signed out.');
       setPasswords({ currentPassword: '', newPassword: '', confirmPassword: '' });
     },
-    onError: (err: any) =>
-      toast.error(err?.response?.status === 401 || err?.response?.status === 400 ? 'Your current password is not right' : err?.response?.data?.message || 'The password could not be changed'),
+    onError: (err) => toast.error(apiError(err, 'The password could not be changed')),
   });
 
   const submitPassword = () => {

@@ -29,6 +29,7 @@ import {
 import { payrollApi } from '@/lib/api';
 import { downloadFile, formatCurrency, formatDate } from '@/lib/utils';
 import { useAuthStore } from '@/store/auth.store';
+import { apiError } from '@/lib/errors';
 
 type Line = { name: string; amount: number };
 type DeptRow = { name: string; employees: number; gross: number; deductions: number; net: number };
@@ -135,7 +136,7 @@ export default function PayrollPage() {
       queryClient.invalidateQueries({ queryKey: ['payroll-month'] });
       queryClient.invalidateQueries({ queryKey: ['payroll-summary'] });
     },
-    onError: (err: any) => toast.error(err?.response?.data?.message || 'Payroll could not be run'),
+    onError: (err) => toast.error(apiError(err, 'Payroll could not be run')),
   });
 
   const months = Array.from(new Set([...(summary?.months || []), ...(selectedMonth ? [selectedMonth] : [])])).sort().reverse();

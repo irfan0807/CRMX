@@ -1,418 +1,306 @@
 'use client';
 
 import { useState } from 'react';
-import { useQuery, useMutation } from '@tanstack/react-query';
-import {
-  BarChart3,
-  LineChart,
-  PieChart,
-  TrendingUp,
-  Users,
-  IndianRupee,
-  Clock,
-  Send,
-  Sparkles,
-  Download,
-  RefreshCw,
-} from 'lucide-react';
+import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import { Users, IndianRupee, Clock, Send, Sparkles, Download, RefreshCw, UserMinus } from 'lucide-react';
+import { toast } from 'sonner';
 import { Header } from '@/components/layout/header';
+import { BarList, ColumnChart } from '@/components/charts';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Input } from '@/components/ui/input';
-import { Badge } from '@/components/ui/badge';
-import { analyticsApi } from '@/lib/api';
-import { formatCurrency, formatNumber, formatPercentage } from '@/lib/utils';
+import { analyticsApi, performanceApi } from '@/lib/api';
+import { companyToday, formatDay } from '@/lib/company-time';
+import { downloadCsv } from '@/lib/csv';
+import { apiError } from '@/lib/errors';
+import { formatCompactCurrency, formatCurrency } from '@/lib/utils';
+
+interface HrData {
+  year: number;
+  genderDistribution: Array<{ _id: string | null; count: number }>;
+  ageDistribution: Record<string, number>;
+  tenureDistribution: Record<string, number>;
+  hiringTrend: number[];
+  turnover: { terminations: number; rate: number };
+  averageTenureYears: number | null;
+  headcount: Array<{ month: string; count: number }>;
+  departments: Array<{ label: string; value: number }>;
+}
+interface AttendanceData {
+  period: { month: number; year: number };
+  dailyAttendance: Record<string, Record<string, number>>;
+  departmentAttendance: Array<{ departmentName: string; present: number; absent: number; total: number }>;
+  summary: { lateArrivals: number; earlyDepartures: number; avgWorkHours: number; totalOvertime: number };
+}
+interface PayrollData {
+  year: number;
+  monthlyPayroll: Array<{ month: number; totalGross: number; totalDeductions: number; totalNet: number; totalEmployees: number }>;
+  departmentPayroll: Array<{ departmentName: string | null; totalGross: number; totalNet: number; avgSalary: number; headcount: number }>;
+  salaryDistribution: Record<string, number>;
+  ytdTotals: { totalGross: number; totalDeductions: number; totalNet: number };
+}
+interface PerformanceData {
+  totalReviews: number;
+  averageRating: string;
+  ratingDistribution: Record<string, number>;
+}
+interface Insight { type: string; title: string; description: string }
+interface Answer { answer: string; result: Array<{ label: string; value: string | number }> | null }
+
+const SAMPLE_QUESTIONS = [
+  'What is the average salary by department?',
+  'How many people have left this year?',
+  'Which department has the highest attendance?',
+  'What did the last payroll come to?',
+  'Who are the top performers?',
+];
+const GENDER: Record<string, string> = { MALE: 'Men', FEMALE: 'Women', OTHER: 'Other', PREFER_NOT_TO_SAY: 'Prefer not to say' };
+const RATINGS: Record<string, string> = { excellent: 'Excellent (4.5 and up)', good: 'Good (3.5 to 4.4)', satisfactory: 'Satisfactory (2.5 to 3.4)', needsImprovement: 'Needs improvement (1.5 to 2.4)', unsatisfactory: 'Unsatisfactory (below 1.5)' };
+const CAME = ['PRESENT', 'LATE', 'EARLY_LEAVE', 'HALF_DAY', 'WORK_FROM_HOME'];
+
+const monthName = (year: number, month: number) => formatDay(new Date(Date.UTC(year, month - 1, 1)), { month: 'short', year: 'numeric' });
+const rows = (data: Record<string, number>) => Object.entries(data).map(([label, value]) => ({ label, value }));
+
+function Panel({ title, description, children }: { title: string; description?: string; children: React.ReactNode }) {
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>{title}</CardTitle>
+        {description && <CardDescription>{description}</CardDescription>}
+      </CardHeader>
+      <CardContent>{children}</CardContent>
+    </Card>
+  );
+}
+
+function Stat({ title, value, note, icon: Icon }: { title: string; value: string; note?: string; icon?: React.ComponentType<{ className?: string }> }) {
+  return (
+    <Card>
+      <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
+        <CardTitle className="text-sm font-medium">{title}</CardTitle>
+        {Icon && <Icon className="h-4 w-4 text-muted-foreground" />}
+      </CardHeader>
+      <CardContent>
+        <div className="text-2xl font-bold">{value}</div>
+        {note && <p className="text-xs text-muted-foreground">{note}</p>}
+      </CardContent>
+    </Card>
+  );
+}
+
+function AskCard() {
+  const [question, setQuestion] = useState('');
+  const ask = useMutation({
+    mutationFn: (q: string) => analyticsApi.askAi(q).then((r) => r.data as Answer),
+    onError: (e) => toast.error(apiError(e, 'The question could not be answered')),
+  });
+  const submit = (q: string) => { if (q.trim()) ask.mutate(q.trim()); };
+  return (
+    <Card className="border-primary/20 bg-gradient-to-r from-primary/5 to-purple-500/5">
+      <CardHeader>
+        <CardTitle className="flex items-center gap-2"><Sparkles className="h-5 w-5 text-primary" />Ask about your company</CardTitle>
+        <CardDescription>Answers come straight from your own records</CardDescription>
+      </CardHeader>
+      <CardContent className="space-y-4">
+        <form className="flex gap-2" onSubmit={(e) => { e.preventDefault(); submit(question); }}>
+          <Input aria-label="Your question" maxLength={500} placeholder="Ask anything about your company data..." value={question} onChange={(e) => setQuestion(e.target.value)} className="flex-1" />
+          <Button type="submit" aria-label="Ask" disabled={ask.isPending || !question.trim()}>
+            {ask.isPending ? <RefreshCw className="h-4 w-4 animate-spin" /> : <Send className="h-4 w-4" />}
+          </Button>
+        </form>
+        <div className="flex flex-wrap gap-2">
+          {SAMPLE_QUESTIONS.map((q) => (
+            <Button key={q} type="button" variant="outline" size="sm" className="text-xs" onClick={() => { setQuestion(q); submit(q); }}>{q}</Button>
+          ))}
+        </div>
+        {ask.data && (
+          <div className="rounded-lg border bg-muted/50 p-4 text-sm" role="status">
+            <p className="font-medium">{ask.data.answer}</p>
+            {ask.data.result && ask.data.result.length > 0 && (
+              <dl className="mt-3 grid gap-x-6 gap-y-1 sm:grid-cols-2">
+                {ask.data.result.map((r) => (
+                  <div key={r.label} className="flex justify-between gap-2 border-b py-1"><dt className="text-muted-foreground">{r.label}</dt><dd>{r.value}</dd></div>
+                ))}
+              </dl>
+            )}
+          </div>
+        )}
+      </CardContent>
+    </Card>
+  );
+}
 
 export default function AnalyticsPage() {
-  const [activeTab, setActiveTab] = useState('dashboard');
-  const [aiQuery, setAiQuery] = useState('');
-  const [aiResponse, setAiResponse] = useState<string | null>(null);
+  const queryClient = useQueryClient();
+  const [tab, setTab] = useState('dashboard');
+  const dashboard = useQuery({ queryKey: ['analytics', 'dashboard'], queryFn: () => analyticsApi.getDashboard().then((r) => r.data) });
+  const hr = useQuery({ queryKey: ['analytics', 'hr'], queryFn: () => analyticsApi.getHrAnalytics().then((r) => r.data as HrData) });
+  const insights = useQuery({ queryKey: ['analytics', 'insights'], queryFn: () => analyticsApi.getInsights().then((r) => r.data as Insight[]) });
+  const attendance = useQuery({ queryKey: ['analytics', 'attendance'], queryFn: () => analyticsApi.getAttendanceAnalytics().then((r) => r.data as AttendanceData), enabled: tab === 'attendance' });
+  const payroll = useQuery({ queryKey: ['analytics', 'payroll'], queryFn: () => analyticsApi.getPayrollAnalytics().then((r) => r.data as PayrollData), enabled: tab === 'payroll' || tab === 'dashboard' });
+  const performance = useQuery({ queryKey: ['analytics', 'performance'], queryFn: () => performanceApi.getStats().then((r) => r.data as PerformanceData), enabled: tab === 'performance' });
+  const current = { dashboard, hr, attendance, payroll, performance }[tab]!;
 
-  // Fetch dashboard data
-  const { data: dashboardData, isLoading } = useQuery({
-    queryKey: ['analytics-dashboard'],
-    queryFn: () => analyticsApi.getDashboard(),
-  });
+  const days = Object.entries(attendance.data?.dailyAttendance || {}).sort(([a], [b]) => a.localeCompare(b)).map(([date, counts]) => {
+    const came = CAME.reduce((n, s) => n + (counts[s] || 0), 0);
+    const expected = came + (counts.ABSENT || 0);
+    return { date, came, expected };
+  }).filter((d) => d.expected > 0);
 
-  // Fetch HR analytics
-  const { data: hrData } = useQuery({
-    queryKey: ['analytics-hr'],
-    queryFn: () => analyticsApi.getHrAnalytics(),
-  });
-
-  // AI Query mutation
-  const aiMutation = useMutation({
-    mutationFn: (query: string) => analyticsApi.askAi(query),
-    onSuccess: (data) => {
-      setAiResponse(data.data?.response || 'No response generated.');
-    },
-  });
-
-  const handleAiQuery = () => {
-    if (aiQuery.trim()) {
-      aiMutation.mutate(aiQuery);
-    }
+  const refresh = async () => {
+    await queryClient.invalidateQueries({ queryKey: ['analytics'] });
+    toast.success('Figures refreshed');
   };
 
-  const sampleQueries = [
-    'What is the average salary by department?',
-    'Show me employee turnover trends',
-    'Which department has the highest attendance rate?',
-    'Predict next month payroll expenses',
-    'List top performers this quarter',
-  ];
+  const exportReport = () => {
+    const out: unknown[][] = [];
+    const add = (section: string, items: Array<{ label: string; value: unknown }>) => items.forEach((i) => out.push([section, i.label, i.value]));
+    if ((tab === 'dashboard' || tab === 'hr') && hr.data) {
+      add('Employees by department', hr.data.departments);
+      add('Employees at month end', hr.data.headcount.map((m) => ({ label: m.month, value: m.count })));
+      add(`People hired in ${hr.data.year}`, hr.data.hiringTrend.map((value, i) => ({ label: monthName(hr.data!.year, i + 1), value })));
+      add(`People who left in ${hr.data.year}`, [{ label: 'Total', value: hr.data.turnover.terminations }, { label: 'Share of staff %', value: hr.data.turnover.rate }]);
+      add('Age', rows(hr.data.ageDistribution));
+      add('Years with the company', rows(hr.data.tenureDistribution));
+      add('Gender', hr.data.genderDistribution.map((g) => ({ label: GENDER[g._id || ''] || 'Not recorded', value: g.count })));
+    }
+    if (tab === 'attendance' && attendance.data) {
+      add('Came in, by day', days.map((d) => ({ label: d.date, value: d.came })));
+      add('Expected in, by day', days.map((d) => ({ label: d.date, value: d.expected })));
+      add('Month', [{ label: 'Late arrivals', value: attendance.data.summary.lateArrivals }, { label: 'Left early', value: attendance.data.summary.earlyDepartures }, { label: 'Average hours a day', value: attendance.data.summary.avgWorkHours }, { label: 'Overtime hours', value: attendance.data.summary.totalOvertime }]);
+    }
+    if (tab === 'payroll' && payroll.data) {
+      add('Net pay by month', payroll.data.monthlyPayroll.map((m) => ({ label: monthName(payroll.data!.year, m.month), value: m.totalNet })));
+      add('Gross pay by department', payroll.data.departmentPayroll.map((d) => ({ label: d.departmentName || 'No department', value: d.totalGross })));
+      add('Employees by basic salary', rows(payroll.data.salaryDistribution));
+    }
+    if (tab === 'performance' && performance.data) add('Completed reviews', rows(performance.data.ratingDistribution).map((r) => ({ ...r, label: RATINGS[r.label] || r.label })));
+    if (out.length === 0) return void toast.info('There are no figures to export on this tab yet');
+    downloadCsv(`${tab}-report-${companyToday()}.csv`, ['Section', 'Item', 'Value'], out);
+    toast.success('Report exported');
+  };
+
+  const h = hr.data;
+  const p = payroll.data;
+  const lastPay = p?.monthlyPayroll[p.monthlyPayroll.length - 1];
+  const loading = <p className="py-12 text-center text-sm text-muted-foreground">Loading...</p>;
 
   return (
     <div className="flex flex-col">
       <Header
         title="Analytics & Insights"
-        subtitle="AI-powered business intelligence and reporting"
+        subtitle="Figures from your company's own records"
         actions={
           <div className="flex items-center gap-2">
-            <Button variant="outline" size="sm">
-              <Download className="h-4 w-4 mr-2" />
-              Export Report
-            </Button>
-            <Button variant="outline" size="sm">
-              <RefreshCw className="h-4 w-4 mr-2" />
-              Refresh
-            </Button>
+            <Button variant="outline" size="sm" onClick={exportReport} disabled={current.isLoading}><Download className="h-4 w-4 mr-2" />Export Report</Button>
+            <Button variant="outline" size="sm" onClick={refresh}><RefreshCw className="h-4 w-4 mr-2" />Refresh</Button>
           </div>
         }
       />
 
-      <div className="flex-1 space-y-6 p-6">
-        {/* AI Query Section */}
-        <Card className="border-primary/20 bg-gradient-to-r from-primary/5 to-purple-500/5">
-          <CardHeader>
-            <CardTitle className="flex items-center gap-2">
-              <Sparkles className="h-5 w-5 text-primary" />
-              AI Analytics Assistant
-            </CardTitle>
-            <CardDescription>
-              Ask questions about your data in natural language
-            </CardDescription>
-          </CardHeader>
-          <CardContent className="space-y-4">
-            <div className="flex gap-2">
-              <Input
-                placeholder="Ask anything about your company data..."
-                value={aiQuery}
-                onChange={(e) => setAiQuery(e.target.value)}
-                onKeyPress={(e) => e.key === 'Enter' && handleAiQuery()}
-                className="flex-1"
-              />
-              <Button onClick={handleAiQuery} disabled={aiMutation.isPending}>
-                {aiMutation.isPending ? (
-                  <RefreshCw className="h-4 w-4 animate-spin" />
-                ) : (
-                  <Send className="h-4 w-4" />
-                )}
-              </Button>
-            </div>
+      <div className="flex-1 space-y-6 p-4 md:p-6">
+        <AskCard />
 
-            {/* Sample queries */}
-            <div className="flex flex-wrap gap-2">
-              {sampleQueries.map((query, index) => (
-                <Button
-                  key={index}
-                  variant="outline"
-                  size="sm"
-                  className="text-xs"
-                  onClick={() => setAiQuery(query)}
-                >
-                  {query}
-                </Button>
-              ))}
-            </div>
-
-            {/* AI Response */}
-            {aiResponse && (
-              <div className="mt-4 p-4 rounded-lg bg-muted/50 border">
-                <p className="text-sm font-medium mb-2">AI Response:</p>
-                <p className="text-sm text-muted-foreground">{aiResponse}</p>
-              </div>
-            )}
-          </CardContent>
-        </Card>
-
-        {/* Main Analytics Tabs */}
-        <Tabs value={activeTab} onValueChange={setActiveTab}>
-          <TabsList>
+        <Tabs value={tab} onValueChange={setTab}>
+          <TabsList className="max-w-full justify-start overflow-x-auto">
             <TabsTrigger value="dashboard">Dashboard</TabsTrigger>
             <TabsTrigger value="hr">HR Analytics</TabsTrigger>
             <TabsTrigger value="attendance">Attendance</TabsTrigger>
             <TabsTrigger value="payroll">Payroll</TabsTrigger>
             <TabsTrigger value="performance">Performance</TabsTrigger>
           </TabsList>
+          {current.isError && <p className="mt-6 text-sm text-destructive">These figures could not be loaded. Press Refresh to try again.</p>}
 
           <TabsContent value="dashboard" className="mt-6 space-y-6">
-            {/* Key Metrics */}
             <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-4">
-              <Card>
-                <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
-                  <CardTitle className="text-sm font-medium">Total Employees</CardTitle>
-                  <Users className="h-4 w-4 text-muted-foreground" />
-                </CardHeader>
-                <CardContent>
-                  <div className="text-2xl font-bold">156</div>
-                  <div className="flex items-center gap-1 text-xs">
-                    <TrendingUp className="h-3 w-3 text-green-500" />
-                    <span className="text-green-500">+4.2%</span>
-                    <span className="text-muted-foreground">vs last month</span>
-                  </div>
-                </CardContent>
-              </Card>
-
-              <Card>
-                <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
-                  <CardTitle className="text-sm font-medium">Avg. Tenure</CardTitle>
-                  <Clock className="h-4 w-4 text-muted-foreground" />
-                </CardHeader>
-                <CardContent>
-                  <div className="text-2xl font-bold">2.4 yrs</div>
-                  <div className="text-xs text-muted-foreground">
-                    Industry avg: 2.1 years
-                  </div>
-                </CardContent>
-              </Card>
-
-              <Card>
-                <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
-                  <CardTitle className="text-sm font-medium">Avg. Salary</CardTitle>
-                  <IndianRupee className="h-4 w-4 text-muted-foreground" />
-                </CardHeader>
-                <CardContent>
-                  <div className="text-2xl font-bold">{formatCurrency(3277)}</div>
-                  <div className="flex items-center gap-1 text-xs">
-                    <TrendingUp className="h-3 w-3 text-green-500" />
-                    <span className="text-green-500">+5.2%</span>
-                    <span className="text-muted-foreground">YoY</span>
-                  </div>
-                </CardContent>
-              </Card>
-
-              <Card>
-                <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
-                  <CardTitle className="text-sm font-medium">Turnover Rate</CardTitle>
-                  <BarChart3 className="h-4 w-4 text-muted-foreground" />
-                </CardHeader>
-                <CardContent>
-                  <div className="text-2xl font-bold">8.5%</div>
-                  <div className="text-xs text-muted-foreground">
-                    Industry avg: 12%
-                  </div>
-                </CardContent>
-              </Card>
+              <Stat title="Total Employees" icon={Users} value={String(dashboard.data?.employees?.total ?? '-')} note={dashboard.data ? `${dashboard.data.employees.recentHires} joined in the last 30 days` : undefined} />
+              <Stat title="Avg. Tenure" icon={Clock} value={h?.averageTenureYears != null ? `${h.averageTenureYears} yrs` : '-'} note="Active employees" />
+              <Stat title="Latest payroll" icon={IndianRupee} value={lastPay ? formatCompactCurrency(lastPay.totalNet) : '-'} note={lastPay ? `Net, ${monthName(p!.year, lastPay.month)}, ${lastPay.totalEmployees} people paid` : 'No paid payslips this year'} />
+              <Stat title="Turnover" icon={UserMinus} value={h ? `${h.turnover.rate}%` : '-'} note={h ? `${h.turnover.terminations} left in ${h.year}` : undefined} />
             </div>
-
-            {/* Charts Grid */}
-            <div className="grid gap-6 lg:grid-cols-2">
-              {/* Employee Growth Chart */}
-              <Card>
-                <CardHeader>
-                  <CardTitle>Employee Growth</CardTitle>
-                  <CardDescription>Headcount over the last 12 months</CardDescription>
-                </CardHeader>
-                <CardContent>
-                  <div className="h-[300px] flex items-center justify-center bg-muted/20 rounded-lg">
-                    <div className="text-center">
-                      <LineChart className="h-12 w-12 mx-auto text-muted-foreground mb-2" />
-                      <p className="text-sm text-muted-foreground">
-                        Chart visualization would appear here
-                      </p>
-                      <p className="text-xs text-muted-foreground">
-                        (Recharts integration)
-                      </p>
-                    </div>
-                  </div>
-                </CardContent>
-              </Card>
-
-              {/* Department Distribution */}
-              <Card>
-                <CardHeader>
-                  <CardTitle>Department Distribution</CardTitle>
-                  <CardDescription>Employee count by department</CardDescription>
-                </CardHeader>
-                <CardContent>
-                  <div className="space-y-4">
-                    {[
-                      { name: 'Engineering', count: 45, percentage: 29, color: 'bg-blue-500' },
-                      { name: 'Sales', count: 35, percentage: 22, color: 'bg-green-500' },
-                      { name: 'Marketing', count: 28, percentage: 18, color: 'bg-purple-500' },
-                      { name: 'Finance', count: 18, percentage: 12, color: 'bg-yellow-500' },
-                      { name: 'HR', count: 12, percentage: 8, color: 'bg-pink-500' },
-                      { name: 'Others', count: 18, percentage: 11, color: 'bg-gray-500' },
-                    ].map((dept) => (
-                      <div key={dept.name} className="space-y-1">
-                        <div className="flex items-center justify-between text-sm">
-                          <span className="flex items-center gap-2">
-                            <span className={`h-3 w-3 rounded-full ${dept.color}`} />
-                            {dept.name}
-                          </span>
-                          <span className="text-muted-foreground">
-                            {dept.count} ({formatPercentage(dept.percentage, 0)})
-                          </span>
-                        </div>
-                        <div className="h-2 rounded-full bg-muted overflow-hidden">
-                          <div
-                            className={`h-full ${dept.color} rounded-full`}
-                            style={{ width: `${dept.percentage}%` }}
-                          />
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                </CardContent>
-              </Card>
-            </div>
-
-            {/* Additional Insights */}
-            <div className="grid gap-6 lg:grid-cols-3">
-              <Card>
-                <CardHeader>
-                  <CardTitle>Age Distribution</CardTitle>
-                </CardHeader>
-                <CardContent>
-                  <div className="space-y-3">
-                    {[
-                      { range: '18-25', count: 25 },
-                      { range: '26-35', count: 68 },
-                      { range: '36-45', count: 42 },
-                      { range: '46-55', count: 15 },
-                      { range: '55+', count: 6 },
-                    ].map((age) => (
-                      <div key={age.range} className="flex items-center justify-between">
-                        <span className="text-sm">{age.range}</span>
-                        <div className="flex items-center gap-2">
-                          <div className="h-2 w-24 rounded-full bg-muted overflow-hidden">
-                            <div
-                              className="h-full bg-primary rounded-full"
-                              style={{ width: `${(age.count / 68) * 100}%` }}
-                            />
-                          </div>
-                          <span className="text-sm text-muted-foreground w-8">{age.count}</span>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                </CardContent>
-              </Card>
-
-              <Card>
-                <CardHeader>
-                  <CardTitle>Gender Ratio</CardTitle>
-                </CardHeader>
-                <CardContent>
-                  <div className="flex items-center justify-center gap-8 py-4">
-                    <div className="text-center">
-                      <div className="text-3xl font-bold text-blue-500">58%</div>
-                      <p className="text-sm text-muted-foreground">Male</p>
-                    </div>
-                    <div className="h-16 w-px bg-border" />
-                    <div className="text-center">
-                      <div className="text-3xl font-bold text-pink-500">42%</div>
-                      <p className="text-sm text-muted-foreground">Female</p>
-                    </div>
-                  </div>
-                  <div className="h-4 rounded-full overflow-hidden flex">
-                    <div className="bg-blue-500" style={{ width: '58%' }} />
-                    <div className="bg-pink-500" style={{ width: '42%' }} />
-                  </div>
-                </CardContent>
-              </Card>
-
-              <Card>
-                <CardHeader>
-                  <CardTitle>Key Insights</CardTitle>
-                </CardHeader>
-                <CardContent>
-                  <div className="space-y-3">
-                    {[
-                      { text: 'Engineering has highest retention', type: 'success' },
-                      { text: '3 positions need to be filled', type: 'warning' },
-                      { text: 'Avg leave utilization at 65%', type: 'info' },
-                      { text: 'Performance reviews due next week', type: 'warning' },
-                    ].map((insight, index) => (
-                      <div
-                        key={index}
-                        className="flex items-center gap-2 p-2 rounded-lg bg-muted/50"
-                      >
-                        <Badge
-                          variant={
-                            insight.type === 'success'
-                              ? 'success'
-                              : insight.type === 'warning'
-                              ? 'warning'
-                              : 'info'
-                          }
-                          className="w-2 h-2 p-0 rounded-full"
-                        />
-                        <span className="text-sm">{insight.text}</span>
-                      </div>
-                    ))}
-                  </div>
-                </CardContent>
-              </Card>
-            </div>
+            {!h ? loading : (
+              <>
+                <div className="grid gap-6 lg:grid-cols-2">
+                  <Panel title="Employee Growth" description="People employed at the end of each month">
+                    <ColumnChart label="Employees by month" points={h.headcount.map((m) => ({ label: formatDay(`${m.month}-01`, { month: 'short', year: 'numeric' }), value: m.count }))} />
+                  </Panel>
+                  <Panel title="Department Distribution" description="Employees by department"><BarList rows={h.departments} /></Panel>
+                </div>
+                <Panel title="Key Insights">
+                  {(insights.data || []).length === 0 ? <p className="text-sm text-muted-foreground">{insights.isLoading ? 'Loading...' : 'Nothing stands out.'}</p> : (
+                    <ul className="space-y-3">
+                      {insights.data!.map((i) => <li key={i.title} className="rounded-lg bg-muted/50 p-3 text-sm"><p className="font-medium">{i.title}</p><p className="text-muted-foreground">{i.description}</p></li>)}
+                    </ul>
+                  )}
+                </Panel>
+              </>
+            )}
           </TabsContent>
 
           <TabsContent value="hr" className="mt-6">
-            <Card>
-              <CardHeader>
-                <CardTitle>HR Analytics</CardTitle>
-                <CardDescription>Detailed HR metrics and trends</CardDescription>
-              </CardHeader>
-              <CardContent>
-                <div className="h-[400px] flex items-center justify-center bg-muted/20 rounded-lg">
-                  <p className="text-muted-foreground">HR Analytics charts coming soon...</p>
-                </div>
-              </CardContent>
-            </Card>
+            {!h ? loading : (
+              <div className="grid gap-6 lg:grid-cols-2">
+                <Panel title="Hiring" description={`People who joined in ${h.year}, by month`}>
+                  <ColumnChart label={`People hired in ${h.year}`} empty="Nobody has joined this year." points={h.hiringTrend.map((value, i) => ({ label: monthName(h.year, i + 1), value }))} />
+                </Panel>
+                <Panel title="Years with the company"><BarList rows={rows(h.tenureDistribution)} /></Panel>
+                <Panel title="Age" description="People whose date of birth is on record"><BarList rows={rows(h.ageDistribution)} /></Panel>
+                <Panel title="Gender"><BarList rows={h.genderDistribution.map((g) => ({ label: GENDER[g._id || ''] || 'Not recorded', value: g.count }))} /></Panel>
+              </div>
+            )}
           </TabsContent>
 
-          <TabsContent value="attendance" className="mt-6">
-            <Card>
-              <CardHeader>
-                <CardTitle>Attendance Analytics</CardTitle>
-                <CardDescription>Track attendance patterns and trends</CardDescription>
-              </CardHeader>
-              <CardContent>
-                <div className="h-[400px] flex items-center justify-center bg-muted/20 rounded-lg">
-                  <p className="text-muted-foreground">Attendance Analytics coming soon...</p>
+          <TabsContent value="attendance" className="mt-6 space-y-6">
+            {!attendance.data ? loading : (
+              <>
+                <div className="grid gap-4 md:grid-cols-4">
+                  <Stat title="Late arrivals" value={String(attendance.data.summary.lateArrivals)} note="This month" />
+                  <Stat title="Left early" value={String(attendance.data.summary.earlyDepartures)} note="This month" />
+                  <Stat title="Average day" value={attendance.data.summary.avgWorkHours ? `${attendance.data.summary.avgWorkHours}h` : '-'} note="Days with a clock-out" />
+                  <Stat title="Overtime" value={`${Math.round(attendance.data.summary.totalOvertime * 10) / 10}h`} note="This month" />
                 </div>
-              </CardContent>
-            </Card>
+                <div className="grid gap-6 lg:grid-cols-2">
+                  <Panel title="Attendance by day" description={monthName(attendance.data.period.year, attendance.data.period.month)}>
+                    <ColumnChart label="Attendance by day" max={100} empty="No attendance recorded this month." points={days.map((d) => ({ label: formatDay(d.date, { day: 'numeric', month: 'short' }), value: Math.round((d.came / d.expected) * 100), text: `${d.came} of ${d.expected} came in` }))} />
+                  </Panel>
+                  <Panel title="Attendance by department">
+                    <BarList empty="No attendance recorded this month." rows={attendance.data.departmentAttendance.filter((d) => d.present + d.absent > 0).map((d) => { const rate = Math.round((d.present / (d.present + d.absent)) * 1000) / 10; return { label: d.departmentName, value: rate, text: `${rate}%` }; })} />
+                  </Panel>
+                </div>
+              </>
+            )}
           </TabsContent>
 
-          <TabsContent value="payroll" className="mt-6">
-            <Card>
-              <CardHeader>
-                <CardTitle>Payroll Analytics</CardTitle>
-                <CardDescription>Financial analysis and projections</CardDescription>
-              </CardHeader>
-              <CardContent>
-                <div className="h-[400px] flex items-center justify-center bg-muted/20 rounded-lg">
-                  <p className="text-muted-foreground">Payroll Analytics coming soon...</p>
+          <TabsContent value="payroll" className="mt-6 space-y-6">
+            {!p ? loading : (
+              <>
+                <div className="grid gap-4 md:grid-cols-3">
+                  <Stat title={`Gross pay, ${p.year}`} value={formatCompactCurrency(p.ytdTotals.totalGross)} note="Paid payslips" />
+                  <Stat title="Deductions" value={formatCompactCurrency(p.ytdTotals.totalDeductions)} />
+                  <Stat title="Net pay" value={formatCompactCurrency(p.ytdTotals.totalNet)} />
                 </div>
-              </CardContent>
-            </Card>
+                <div className="grid gap-6 lg:grid-cols-2">
+                  <Panel title="Net pay by month"><ColumnChart label="Net pay by month" empty="No payslips have been paid this year." points={p.monthlyPayroll.map((m) => ({ label: monthName(p.year, m.month), value: m.totalNet, text: formatCurrency(m.totalNet) }))} /></Panel>
+                  <Panel title="Gross pay by department"><BarList empty="No payslips have been paid this year." rows={p.departmentPayroll.map((d) => ({ label: d.departmentName || 'No department', value: d.totalGross, text: formatCurrency(d.totalGross) }))} /></Panel>
+                  <Panel title="Employees by basic salary" description="Monthly basic salary on record"><BarList rows={rows(p.salaryDistribution)} /></Panel>
+                </div>
+              </>
+            )}
           </TabsContent>
 
-          <TabsContent value="performance" className="mt-6">
-            <Card>
-              <CardHeader>
-                <CardTitle>Performance Analytics</CardTitle>
-                <CardDescription>Employee performance metrics and ratings</CardDescription>
-              </CardHeader>
-              <CardContent>
-                <div className="h-[400px] flex items-center justify-center bg-muted/20 rounded-lg">
-                  <p className="text-muted-foreground">Performance Analytics coming soon...</p>
+          <TabsContent value="performance" className="mt-6 space-y-6">
+            {!performance.data ? loading : (
+              <>
+                <div className="grid gap-4 md:grid-cols-2">
+                  <Stat title="Completed reviews" value={String(performance.data.totalReviews)} />
+                  <Stat title="Average rating" value={performance.data.totalReviews ? `${performance.data.averageRating} / 5` : '-'} />
                 </div>
-              </CardContent>
-            </Card>
+                <Panel title="Ratings" description="Completed reviews by rating">
+                  <BarList rows={performance.data.totalReviews ? rows(performance.data.ratingDistribution).map((r) => ({ ...r, label: RATINGS[r.label] || r.label })) : []} empty="No reviews have been completed yet." />
+                </Panel>
+              </>
+            )}
           </TabsContent>
         </Tabs>
       </div>

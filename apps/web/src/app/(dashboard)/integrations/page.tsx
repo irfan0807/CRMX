@@ -12,6 +12,7 @@ import { Label } from '@/components/ui/label';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { integrationsApi } from '@/lib/api';
 import { formatRelativeTime } from '@/lib/utils';
+import { apiError } from '@/lib/errors';
 
 // The HR systems CRMX can read people from. Fields follow each vendor's documented API.
 const SYSTEMS = {
@@ -47,8 +48,6 @@ interface Integration {
   _count?: { syncLogs: number };
 }
 
-type ApiErr = { response?: { data?: { error?: string; message?: string } } };
-const errText = (e: unknown, fallback: string) => (e as ApiErr).response?.data?.error || (e as ApiErr).response?.data?.message || fallback;
 
 function SyncHistory({ id }: { id: string }) {
   const { data } = useQuery({
@@ -90,13 +89,13 @@ export default function IntegrationsPage() {
       setForm({});
       queryClient.invalidateQueries({ queryKey: ['integrations'] });
     },
-    onError: (e) => toast.error(errText(e, "Couldn't save the connection")),
+    onError: (e) => toast.error(apiError(e, "Couldn't save the connection")),
   });
 
   const test = useMutation({
     mutationFn: (id: string) => integrationsApi.testConnection(id),
     onSuccess: (res) => (res.data.success ? toast.success(res.data.message) : toast.error(res.data.message)),
-    onError: (e) => toast.error(errText(e, 'The test failed')),
+    onError: (e) => toast.error(apiError(e, 'The test failed')),
   });
 
   const sync = useMutation({
@@ -105,7 +104,7 @@ export default function IntegrationsPage() {
       toast.success('Sync started');
       queryClient.invalidateQueries({ queryKey: ['integration-logs', id] });
     },
-    onError: (e) => toast.error(errText(e, "Couldn't start the sync")),
+    onError: (e) => toast.error(apiError(e, "Couldn't start the sync")),
   });
 
   return (

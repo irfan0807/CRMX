@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import { persist, createJSONStorage } from 'zustand/middleware';
-import { authApi } from '@/lib/api';
+import { authApi, clearSession } from '@/lib/api';
+import { grantsPermission } from '@/lib/permissions';
 
 export interface User {
   id: string;
@@ -38,6 +39,8 @@ interface AuthState {
   logout: () => Promise<void>;
   register: (data: { email: string; password: string; firstName: string; lastName: string }) => Promise<string | undefined>;
   refreshAuth: () => Promise<void>;
+  /** Reads the person's role and permissions again, in case an admin changed them. */
+  reloadUser: () => Promise<void>;
   updateProfile: (data: Partial<User>) => Promise<void>;
   clearError: () => void;
   setUser: (user: User) => void;
@@ -97,11 +100,7 @@ export const useAuthStore = create<AuthState>()(
         } catch {
           // Ignore logout errors
         } finally {
-          // Clear storage
-          localStorage.removeItem('accessToken');
-          localStorage.removeItem('refreshToken');
-          localStorage.removeItem('tenantId');
-          localStorage.removeItem('user');
+          clearSession();
 
           set({
             user: null,
@@ -153,6 +152,15 @@ export const useAuthStore = create<AuthState>()(
         }
       },
 
+      reloadUser: async () => {
+        try {
+          const { data } = await authApi.getProfile();
+          if (data?.id && get().isAuthenticated) set({ user: { ...get().user, ...data } });
+        } catch {
+          // Offline or signed out; the saved copy stays until the next request decides.
+        }
+      },
+
       updateProfile: async (data) => {
         set({ isLoading: true, error: null });
         try {
@@ -175,23 +183,11 @@ export const useAuthStore = create<AuthState>()(
 
       setUser: (user) => set({ user }),
 
-      hasPermission: (permission: string) => {
-        const { user } = get();
-        if (!user?.role?.permissions) return false;
-        return user.role.permissions.includes(permission);
-      },
+      hasPermission: (permission: string) => grantsPermission(get().user?.role?.permissions, permission),
 
-      hasAnyPermission: (permissions: string[]) => {
-        const { user } = get();
-        if (!user?.role?.permissions) return false;
-        return permissions.some((p) => user.role.permissions.includes(p));
-      },
+      hasAnyPermission: (permissions: string[]) => permissions.some((p) => get().hasPermission(p)),
 
-      hasAllPermissions: (permissions: string[]) => {
-        const { user } = get();
-        if (!user?.role?.permissions) return false;
-        return permissions.every((p) => user.role.permissions.includes(p));
-      },
+      hasAllPermissions: (permissions: string[]) => permissions.every((p) => get().hasPermission(p)),
     }),
     {
       name: 'auth-storage',

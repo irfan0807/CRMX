@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useState } from 'react';
+import Link from 'next/link';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Building2, Globe, Shield, IndianRupee, Save, Loader2 } from 'lucide-react';
 import { toast } from 'sonner';
@@ -13,6 +14,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { payrollApi, tenantsApi } from '@/lib/api';
 import { useAuthStore } from '@/store/auth.store';
+import { apiError } from '@/lib/errors';
 
 const TIME_ZONES = ['Asia/Kolkata', 'Asia/Dubai', 'Asia/Singapore', 'Europe/London', 'America/New_York', 'UTC'];
 const INDIAN_STATES = [
@@ -136,7 +138,7 @@ export default function SettingsPage() {
       toast.success('Company settings saved');
       queryClient.invalidateQueries({ queryKey: ['tenant-current'] });
     },
-    onError: (err: any) => toast.error(err?.response?.data?.message || 'Settings could not be saved'),
+    onError: (err) => toast.error(apiError(err, 'Settings could not be saved')),
   });
 
   const savePayroll = useMutation({
@@ -145,7 +147,7 @@ export default function SettingsPage() {
       toast.success('Payroll settings saved');
       queryClient.invalidateQueries({ queryKey: ['payroll-config'] });
     },
-    onError: (err: any) => toast.error(err?.response?.data?.message || 'Payroll settings could not be saved'),
+    onError: (err) => toast.error(apiError(err, 'Payroll settings could not be saved')),
   });
 
   const setAddr = (k: keyof Company['address'], v: string) => setCompany((c) => ({ ...c, address: { ...c.address, [k]: v } }));
@@ -160,6 +162,18 @@ export default function SettingsPage() {
       </Button>
     </div>
   );
+
+  if (!canEditCompany && !canReadPayroll) {
+    return (
+      <div className="flex flex-col">
+        <Header title="Settings" />
+        <p className="p-6 text-muted-foreground">
+          Company settings are for administrators. Your own details and password are in{' '}
+          <Link href="/profile" className="text-primary hover:underline">your profile</Link>.
+        </p>
+      </div>
+    );
+  }
 
   if (isLoading) {
     return (

@@ -41,6 +41,7 @@ import {
 import { announcementsApi } from '@/lib/api';
 import { formatDate, formatRelativeTime } from '@/lib/utils';
 import { useAuthStore } from '@/store/auth.store';
+import { apiError } from '@/lib/errors';
 
 type Announcement = {
   id: string;
@@ -66,7 +67,6 @@ const HOLIDAY_TYPES = ['PUBLIC', 'COMPANY', 'OPTIONAL', 'REGIONAL'];
 const POLICY_CATEGORIES = ['HR', 'FINANCE', 'IT', 'OPERATIONS', 'COMPLIANCE', 'SAFETY', 'GENERAL'];
 
 const label = (v: string) => v.charAt(0) + v.slice(1).toLowerCase();
-const errText = (err: any, fallback: string) => err?.response?.data?.message || fallback;
 
 function typeBadge(type: string) {
   const variant = type === 'URGENT' ? 'error' : type === 'POLICY' ? 'info' : type === 'CELEBRATION' || type === 'EVENT' ? 'success' : 'secondary';
@@ -132,7 +132,7 @@ export default function AnnouncementsPage() {
       setForm(emptyAnnouncement);
       refresh('announcements');
     },
-    onError: (err) => toast.error(errText(err, 'The announcement could not be posted')),
+    onError: (err) => toast.error(apiError(err, 'The announcement could not be posted')),
   });
 
   const deleteAnnouncement = useMutation({
@@ -141,7 +141,7 @@ export default function AnnouncementsPage() {
       toast.success('Announcement removed');
       refresh('announcements');
     },
-    onError: (err) => toast.error(errText(err, 'The announcement could not be removed')),
+    onError: (err) => toast.error(apiError(err, 'The announcement could not be removed')),
   });
 
   const acknowledge = useMutation({
@@ -150,7 +150,7 @@ export default function AnnouncementsPage() {
       toast.success('Marked as read');
       refresh('announcements');
     },
-    onError: (err) => toast.error(errText(err, 'Could not mark it as read')),
+    onError: (err) => toast.error(apiError(err, 'Could not mark it as read')),
   });
 
   const createHoliday = useMutation({
@@ -161,7 +161,7 @@ export default function AnnouncementsPage() {
       setHoliday({ name: '', date: '', type: 'PUBLIC' });
       refresh('holidays');
     },
-    onError: (err) => toast.error(errText(err, 'The holiday could not be added')),
+    onError: (err) => toast.error(apiError(err, 'The holiday could not be added')),
   });
 
   const deleteHoliday = useMutation({
@@ -170,7 +170,7 @@ export default function AnnouncementsPage() {
       toast.success('Holiday removed');
       refresh('holidays');
     },
-    onError: (err) => toast.error(errText(err, 'The holiday could not be removed')),
+    onError: (err) => toast.error(apiError(err, 'The holiday could not be removed')),
   });
 
   const createPolicy = useMutation({
@@ -181,7 +181,7 @@ export default function AnnouncementsPage() {
       setPolicy({ title: '', category: 'HR', version: '1.0', content: '' });
       refresh('policies');
     },
-    onError: (err) => toast.error(errText(err, 'The policy could not be published')),
+    onError: (err) => toast.error(apiError(err, 'The policy could not be published')),
   });
 
   const holidays = [...(holidaysQ.data || [])].sort((a, b) => a.date.localeCompare(b.date));

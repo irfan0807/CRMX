@@ -11,6 +11,7 @@ import { Badge } from '@/components/ui/badge';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { importApi } from '@/lib/api';
 import { formatRelativeTime } from '@/lib/utils';
+import { apiError } from '@/lib/errors';
 
 const TYPES = [
   { type: 'employees', name: 'Employees', description: 'Everyone in the company, with department, manager and joining date' },
@@ -72,8 +73,6 @@ const statusTone: Record<string, 'success' | 'warning' | 'error' | 'outline'> = 
   PENDING: 'outline',
 };
 
-type ApiErr = { response?: { data?: { error?: string; message?: string } } };
-const errText = (e: unknown, fallback: string) => (e as ApiErr).response?.data?.error || (e as ApiErr).response?.data?.message || fallback;
 
 export default function ImportPage() {
   const queryClient = useQueryClient();
@@ -99,7 +98,7 @@ export default function ImportPage() {
       setMapping(res.data.suggestedMappings || {});
       setResult(null);
     },
-    onError: (e) => toast.error(errText(e, "Couldn't read the file")),
+    onError: (e) => toast.error(apiError(e, "Couldn't read the file")),
   });
 
   const run = useMutation({
@@ -111,7 +110,7 @@ export default function ImportPage() {
       queryClient.invalidateQueries({ queryKey: ['employees'] });
     },
     onError: (e) => {
-      setResult({ status: 'FAILED', message: errText(e, 'The import failed') });
+      setResult({ status: 'FAILED', message: apiError(e, 'The import failed') });
       setPreview(null);
       queryClient.invalidateQueries({ queryKey: ['import-jobs'] });
     },
