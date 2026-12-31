@@ -25,6 +25,10 @@ import {
   Notification,
   AuditLog,
   ImportJob,
+  AnalyticsSnapshot,
+  FeedbackRequest,
+  Goal,
+  PerformanceReview,
 } from '@super-crm/database';
 
 
@@ -110,6 +114,10 @@ export const db = {
   importJob: ImportJob,
   TaxOpening,
   taxOpening: TaxOpening,
+  AnalyticsSnapshot,
+  FeedbackRequest,
+  Goal,
+  PerformanceReview,
 };
 
 // Pagination helper (Mongoose)

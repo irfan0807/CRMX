@@ -15,7 +15,8 @@ export AI_SERVICE_URL=http://127.0.0.1:8001
 export AI_SERVICE_KEY=sim-only-internal-key
 export LOG_LEVEL=${LOG_LEVEL:-warn}
 export CRMX_PLATFORM_EMAIL=${CRMX_PLATFORM_EMAIL:-admin@demo.crmx.com}
-export CRMX_PLATFORM_PASSWORD=${CRMX_PLATFORM_PASSWORD:-$(grep -o "Admin@[0-9]*" packages/database/src/seed.ts | head -1)}
+export CRMX_PLATFORM_PASSWORD=${CRMX_PLATFORM_PASSWORD:-"$(node -e "console.log(require('crypto').randomBytes(12).toString('base64url'))")a1!A"}
+export SEED_ADMIN_PASSWORD=$CRMX_PLATFORM_PASSWORD
 # Fresh logins for the SAP and Salesforce stand-ins on every run
 export MOCK_SF_COMPANY=SUPERMOLOGYP MOCK_SF_USER=crmx_api MOCK_SFDC_CLIENT=kairos.connected.app
 export MOCK_SF_SECRET=$(node -e "console.log(require('crypto').randomBytes(12).toString('base64url'))")

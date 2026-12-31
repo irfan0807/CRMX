@@ -1,9 +1,11 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import { useRouter } from 'next/navigation';
+import { usePathname, useRouter } from 'next/navigation';
 import { useAuthStore } from '@/store/auth.store';
 import { useUIStore } from '@/store/ui.store';
+import { Header } from '@/components/layout/header';
+import { mayOpen, navItemFor } from '@/components/layout/nav';
 import { Sidebar } from '@/components/layout/sidebar';
 import { cn } from '@/lib/utils';
 
@@ -13,7 +15,8 @@ export default function DashboardLayout({
   children: React.ReactNode;
 }) {
   const router = useRouter();
-  const { isAuthenticated, isLoading } = useAuthStore();
+  const pathname = usePathname();
+  const { user, isAuthenticated, isLoading, reloadUser } = useAuthStore();
   const { sidebarCollapsed } = useUIStore();
   // The saved session is read from localStorage after the first render.
   // Until that has happened, isAuthenticated is still its default (false).
@@ -32,6 +35,11 @@ export default function DashboardLayout({
     }
   }, [hasHydrated, isAuthenticated, isLoading, router]);
 
+  // The menu follows the role as it is now, not as it was at sign-in.
+  useEffect(() => {
+    if (hasHydrated && isAuthenticated) reloadUser();
+  }, [hasHydrated, isAuthenticated, reloadUser]);
+
   // Show loading state
   if (!hasHydrated || isLoading) {
     return (
@@ -49,16 +57,24 @@ export default function DashboardLayout({
     return null;
   }
 
+  const page = navItemFor(pathname);
+  const allowed = !page || mayOpen(page, user);
+
   return (
     <div className="min-h-screen bg-background">
       <Sidebar />
       <main
         className={cn(
-          'min-h-screen transition-all duration-300',
-          sidebarCollapsed ? 'ml-[70px]' : 'ml-64'
+          'min-h-screen min-w-0 transition-all duration-300',
+          sidebarCollapsed ? 'md:ml-[70px]' : 'md:ml-64'
         )}
       >
-        {children}
+        {allowed ? children : (
+          <>
+            <Header title={page?.title} />
+            <p className="p-6 text-muted-foreground">Your role does not include this page. If you need it, ask your company&apos;s administrator.</p>
+          </>
+        )}
       </main>
     </div>
   );

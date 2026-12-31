@@ -10,7 +10,6 @@ import rateLimit from 'express-rate-limit';
 import swaggerUi from 'swagger-ui-express';
 
 import { config } from './config';
-import { logger } from './utils/logger';
 import { errorHandler } from './middleware/errorHandler';
 import { requestLogger } from './middleware/requestLogger';
 import { swaggerSpec } from './config/swagger';
@@ -37,8 +36,9 @@ import aiRoutes from './routes/ai.routes';
 
 const app: ReturnType<typeof express> = express();
 
-// Trust proxy for rate limiting behind reverse proxy
-app.set('trust proxy', 1);
+// The visitor's address, used by the sign-in limits, is read from X-Forwarded-For only when TRUST_PROXY
+// says a proxy sits in front. Otherwise anyone could write that header and dodge the limits.
+app.set('trust proxy', config.trustProxy);
 
 // Security middleware
 app.use(helmet());
@@ -101,6 +101,10 @@ app.use(express.urlencoded({ extended: true, limit: '10mb' }));
 // The sign-in limits read the email from the body, so they run after body parsing.
 app.use('/api/v1/auth/login', loginAddressLimiter, loginAccountLimiter);
 app.use('/api/v1/auth/register', registerLimiter);
+// Password reset requests send email, so they share the strict sign-up limit.
+const resetLimiter = rateLimit({ ...limiterOptions, max: config.rateLimit.authMax });
+app.use('/api/v1/auth/forgot-password', resetLimiter);
+app.use('/api/v1/auth/reset-password', resetLimiter);
 app.use(cookieParser());
 app.use(compression());
 
@@ -110,12 +114,14 @@ app.get('/health', (req, res) => {
   res.json({ status: 'ok', timestamp: new Date().toISOString() });
 });
 
-// API Documentation
-app.use('/api/docs', swaggerUi.serve, swaggerUi.setup(swaggerSpec, {
-  explorer: true,
-  customCss: '.swagger-ui .topbar { display: none }',
-  customSiteTitle: 'Super CRM API Documentation',
-}));
+// API Documentation. Off in production unless API_DOCS=on, so customers' sites don't publish it.
+if (config.nodeEnv !== 'production' || process.env.API_DOCS === 'on') {
+  app.use('/api/docs', swaggerUi.serve, swaggerUi.setup(swaggerSpec, {
+    explorer: true,
+    customCss: '.swagger-ui .topbar { display: none }',
+    customSiteTitle: 'Super CRM API Documentation',
+  }));
+}
 
 // API Routes
 app.use('/api/v1/auth', authRoutes);

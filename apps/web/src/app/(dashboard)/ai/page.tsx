@@ -46,6 +46,8 @@ interface AIResponse {
 }
 
 interface AttritionPrediction {
+  riskScore?: number;
+  riskLevel?: string;
   predictions: Array<{
     id: string;
     name: string;
@@ -233,7 +235,7 @@ export default function AIInsightsPage() {
                       >
                         <p className="text-sm">{msg.content}</p>
                         <span className="text-xs opacity-70">
-                          {msg.timestamp.toLocaleTimeString()}
+                          {msg.timestamp.toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit' })}
                         </span>
                       </div>
                     </div>
@@ -400,10 +402,11 @@ export default function AIInsightsPage() {
                   <div className="space-y-4">
                     <div className="text-center">
                       <div className="text-4xl font-bold text-orange-500">
-                        {attritionQuery.data.highRiskCount}
+                        {attritionQuery.data.riskScore ?? 0}
+                        <span className="text-lg text-muted-foreground"> / 100</span>
                       </div>
                       <p className="text-sm text-muted-foreground">
-                        High Risk Employees
+                        {attritionQuery.data.riskLevel ? `${attritionQuery.data.riskLevel} risk across the company`.replace(/^./, (c) => c.toUpperCase()) : 'Company-wide risk'}
                       </p>
                     </div>
 
@@ -416,6 +419,9 @@ export default function AIInsightsPage() {
                             {factor}
                           </li>
                         ))}
+                        {attritionQuery.data.factors.length === 0 && (
+                          <li className="text-sm text-muted-foreground">Few people have left or given notice.</li>
+                        )}
                       </ul>
                     </div>
                   </div>
@@ -433,55 +439,15 @@ export default function AIInsightsPage() {
 
             <Card className="md:col-span-2">
               <CardHeader>
-                <CardTitle>High Risk Employees</CardTitle>
-                <CardDescription>
-                  Employees predicted to have elevated attrition risk
-                </CardDescription>
+                <CardTitle>How this is worked out</CardTitle>
               </CardHeader>
-              <CardContent>
-                {attritionQuery.isLoading ? (
-                  <div className="space-y-2">
-                    {[1, 2, 3].map((i) => (
-                      <Skeleton key={i} className="h-16" />
-                    ))}
-                  </div>
-                ) : attritionQuery.data?.predictions ? (
-                  <div className="space-y-3">
-                    {attritionQuery.data.predictions.slice(0, 5).map((emp) => (
-                      <div
-                        key={emp.id}
-                        className="flex items-center justify-between p-3 border rounded-lg"
-                      >
-                        <div>
-                          <p className="font-medium">{emp.name}</p>
-                          <p className="text-sm text-muted-foreground">
-                            {emp.department}
-                          </p>
-                        </div>
-                        <div className="text-right">
-                          <Badge
-                            variant={
-                              emp.riskScore > 0.7
-                                ? 'destructive'
-                                : emp.riskScore > 0.4
-                                ? 'secondary'
-                                : 'outline'
-                            }
-                          >
-                            {Math.round(emp.riskScore * 100)}% Risk
-                          </Badge>
-                          <p className="text-xs text-muted-foreground mt-1">
-                            {emp.factors[0]}
-                          </p>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                ) : (
-                  <p className="text-muted-foreground text-center py-8">
-                    No prediction data available
-                  </p>
-                )}
+              <CardContent className="space-y-3 text-sm text-muted-foreground">
+                <p>
+                  The score uses two figures from your own records: the share of people who left in the last
+                  12 months, and the share serving notice now. 100 means a quarter of the company left in a year
+                  and one in ten is on notice.
+                </p>
+                <p>CRMX scores the company as a whole. It does not label individual employees.</p>
               </CardContent>
             </Card>
           </div>

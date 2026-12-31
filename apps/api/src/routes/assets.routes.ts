@@ -1,11 +1,13 @@
 import { Router } from 'express';
 import { body, query } from 'express-validator';
 import { Types } from 'mongoose';
-import { AssetCategory, Asset, Employee, User, Notification, AuditLog } from '@super-crm/database';
+import { AssetCategory, Asset, AuditLog } from '@super-crm/database';
 import { paginate } from '../config/database';
 import { validate } from '../middleware/validate';
 import { authenticate, requirePermissions, AuthRequest } from '../middleware/auth';
 import { NotFoundError, BadRequestError } from '../middleware/errorHandler';
+import { assertInCompany } from '../services/access-scope';
+import { assignAsset } from '../services/asset-assignment';
 
 const router: ReturnType<typeof Router> = Router();
 
@@ -154,6 +156,7 @@ router.get('/my', async (req: AuthRequest, res) => {
   }
 
   const assets = await Asset.find({
+    tenantId: req.user!.tenantId,
     assignedToId: req.user!.employeeId,
     status: { $in: ['ASSIGNED', 'IN_USE'] },
   })
@@ -230,6 +233,8 @@ router.post(
       throw new BadRequestError('Asset tag already exists');
     }
 
+    await assertInCompany(AssetCategory, req.user!.tenantId, categoryId, 'Asset category', { isActive: true });
+
     const asset = await Asset.create({
       tenantId: req.user!.tenantId,
       name,
@@ -303,6 +308,14 @@ router.put(
       condition,
     } = req.body;
 
+    // Handing out and taking back go through assign and unassign, so the status always matches the holder.
+    if (status !== undefined && status !== asset.status) {
+      const needsHolder = status === 'ASSIGNED' || status === 'IN_USE';
+      if (needsHolder && !asset.assignedToId) throw new BadRequestError('Assign the asset to someone instead');
+      if ((status === 'AVAILABLE' || status === 'RETIRED') && asset.assignedToId) throw new BadRequestError('Unassign the asset first');
+      if (asset.status === 'RETIRED') throw new BadRequestError('A retired asset cannot be changed back');
+    }
+
     const oldValues = {
       name: asset.name,
       status: asset.status,
@@ -363,65 +376,10 @@ router.post(
     body('employeeId').notEmpty(),
   ]),
   async (req: AuthRequest, res) => {
-    const asset = await Asset.findOne({
-      _id: req.params.id,
-      tenantId: req.user!.tenantId,
-    });
-
-    if (!asset) {
-      throw new NotFoundError('Asset not found');
-    }
-
-    if (asset.status === 'ASSIGNED' || asset.status === 'IN_USE') {
-      throw new BadRequestError('Asset is already assigned');
-    }
-
     const { employeeId, notes } = req.body;
-
-    const employee = await Employee.findOne({ _id: employeeId, tenantId: req.user!.tenantId });
-
-    if (!employee) {
-      throw new NotFoundError('Employee not found');
-    }
-
-    const updated = await Asset.findByIdAndUpdate(
-      req.params.id,
-      {
-        assignedToId: employeeId,
-        assignedAt: new Date(),
-        status: 'ASSIGNED',
-        $push: {
-          assignmentHistory: {
-            employeeId,
-            employeeName: `${employee.firstName} ${employee.lastName}`,
-            assignedAt: new Date().toISOString(),
-            assignedBy: req.user!.id,
-            notes,
-          },
-        },
-      },
-      { new: true },
-    ).populate({ path: 'assignedTo', select: 'firstName lastName email' });
-
-    // Notify employee
-    const user = await User.findOne({ employeeId });
-
-    if (user) {
-      await Notification.create({
-        tenantId: req.user!.tenantId,
-        userId: user._id,
-        type: 'ASSET_ASSIGNED',
-        title: 'Asset Assigned',
-        message: `You have been assigned: ${asset.name} (${asset.assetTag})`,
-        data: {
-          entityType: 'asset',
-          entityId: asset._id,
-          channels: ['in_app', 'email'],
-        },
-      });
-    }
-
-    res.json(updated);
+    res.json(await assignAsset({
+      tenantId: req.user!.tenantId, assetId: req.params.id, employeeId: String(employeeId), assignedBy: req.user!.id, notes,
+    }));
   },
 );
 
@@ -465,7 +423,8 @@ router.post(
       {
         assignedToId: null,
         assignedAt: null,
-        status: 'AVAILABLE',
+        // Something being repaired, lost or damaged stays that way when it comes back.
+        status: ['MAINTENANCE', 'LOST', 'DAMAGED', 'RETIRED'].includes(asset.status) ? asset.status : 'AVAILABLE',
         assignmentHistory: history,
       },
       { new: true },
@@ -501,7 +460,12 @@ router.post(
       throw new NotFoundError('Asset not found');
     }
 
+    if (asset.status === 'RETIRED') {
+      throw new BadRequestError('Asset is retired');
+    }
+
     const { type, description, cost, vendor, scheduledDate, completedDate, notes } = req.body;
+    const backInUse = asset.status === 'MAINTENANCE' ? (asset.assignedToId ? 'ASSIGNED' : 'AVAILABLE') : asset.status;
 
     const updated = await Asset.findByIdAndUpdate(
       req.params.id,
@@ -520,7 +484,7 @@ router.post(
           },
         },
         lastMaintenanceDate: completedDate ? new Date(completedDate) : new Date(),
-        status: completedDate ? asset.status : 'MAINTENANCE',
+        status: completedDate ? backInUse : 'MAINTENANCE',
       },
       { new: true },
     );

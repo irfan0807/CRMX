@@ -2,7 +2,7 @@ import { Router } from 'express';
 import { body, query } from 'express-validator';
 import { Types } from 'mongoose';
 import axios from 'axios';
-import { Integration, SyncLog, Employee, AuditLog } from '@super-crm/database';
+import { Integration, SyncLog, AuditLog } from '@super-crm/database';
 import { paginate } from '../config/database';
 import { validate } from '../middleware/validate';
 import { authenticate, requirePermissions, AuthRequest } from '../middleware/auth';

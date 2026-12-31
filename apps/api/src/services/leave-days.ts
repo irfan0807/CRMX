@@ -49,6 +49,36 @@ export async function countLeaveDays(tenantId: any, start: Date, end: Date, empl
   return count;
 }
 
+/** Days a person gets in a year: the full allowance, or the months left for someone who joined in it. */
+function yearlyAllowance(employee: any, leaveType: any, year: number): number {
+  const allowance = Number(leaveType.defaultDays || 0);
+  const joined = employee.hireDate ? new Date(employee.hireDate) : null;
+  if (!joined || joined.getUTCFullYear() !== year) return allowance;
+  return Math.round((allowance * (12 - joined.getUTCMonth()) / 12) * 2) / 2;
+}
+
+/**
+ * Every paid leave type open to this person with its balance for the year. A type nobody has drawn on
+ * yet has no stored balance, so it is shown with the allowance the first request would create.
+ */
+export async function balancesFor(tenantId: any, employeeId: any, year: number): Promise<any[]> {
+  const [employee, types, stored]: [any, any[], any[]] = await Promise.all([
+    db.Employee.findOne({ _id: employeeId, tenantId }).select('hireDate gender').lean(),
+    db.LeaveType.find({ tenantId, isActive: true }).sort({ name: 1 }).lean(),
+    db.LeaveBalance.find({ tenantId, employeeId, year }).populate('leaveTypeId'),
+  ]);
+  if (!employee) return [];
+  const have = new Set(stored.map((b) => String(b.leaveTypeId?._id)));
+  const untouched = types
+    .filter((t) => t.isPaid !== false && !have.has(String(t._id)))
+    .filter((t) => !t.applicableGender || !employee.gender || t.applicableGender === employee.gender)
+    .map((t) => ({
+      tenantId, employeeId, leaveTypeId: t, year,
+      allocated: yearlyAllowance(employee, t, year), used: 0, pending: 0, carryForward: 0,
+    }));
+  return [...stored, ...untouched];
+}
+
 /**
  * Returns the employee's balance for a leave type and year, creating it from
  * the leave type's yearly allowance when none exists. Someone who joined during
@@ -57,12 +87,7 @@ export async function countLeaveDays(tenantId: any, start: Date, end: Date, empl
 export async function ensureBalance(tenantId: any, employee: any, leaveType: any, year: number) {
   const existing = await db.LeaveBalance.findOne({ employeeId: employee._id, leaveTypeId: leaveType._id, year });
   if (existing) return existing;
-  let allocated = Number(leaveType.defaultDays || 0);
-  const joined = employee.hireDate ? new Date(employee.hireDate) : null;
-  if (joined && joined.getUTCFullYear() === year) {
-    const monthsLeft = 12 - joined.getUTCMonth();
-    allocated = Math.round((allocated * monthsLeft / 12) * 2) / 2;
-  }
+  const allocated = yearlyAllowance(employee, leaveType, year);
   try {
     return await db.LeaveBalance.findOneAndUpdate(
       { employeeId: employee._id, leaveTypeId: leaveType._id, year },

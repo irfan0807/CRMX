@@ -75,36 +75,26 @@ async def predict_headcount(
     Predict future headcount based on historical trends.
     """
     try:
-        # Get historical employee data
-        employee_stats = await query_service.get_employee_stats(db, tenant_id)
-        
-        # Get current headcount
-        current_count = 0
-        if "total_employees" in employee_stats and employee_stats["total_employees"]:
-            current_count = employee_stats["total_employees"][0].get("count", 0)
-        
-        # Get recent hires for trend
-        recent_hires = 0
-        if "recent_hires" in employee_stats and employee_stats["recent_hires"]:
-            recent_hires = employee_stats["recent_hires"][0].get("count", 0)
-        
-        # Simple linear projection (in production, use ML models)
-        monthly_growth = recent_hires / 1 if recent_hires > 0 else 2  # Default growth
-        
+        movement = await query_service.get_headcount_movement(db, tenant_id)
+        current_count = movement["employed"]
+        monthly_growth = (movement["joined"] - movement["left"]) / movement["months"]
+
         predictions = []
         for month in range(1, months_ahead + 1):
-            predicted_count = current_count + (monthly_growth * month)
+            predicted_count = max(0, current_count + monthly_growth * month)
+            # The further out, the wider the range
+            spread = max(1, predicted_count * 0.02 * month) if current_count else 0
             predictions.append({
                 "month": month,
-                "date": (datetime.now() + timedelta(days=30*month)).strftime("%Y-%m"),
+                "date": month_after(month),
                 "predicted_headcount": round(predicted_count),
-                "lower_bound": round(predicted_count * 0.9),
-                "upper_bound": round(predicted_count * 1.1),
+                "lower_bound": max(0, round(predicted_count - spread)),
+                "upper_bound": round(predicted_count + spread),
             })
-        
+
         # AI analysis
         analysis = await llm_service.predict_trends(
-            historical_data={"current": current_count, "recent_hires": recent_hires},
+            historical_data=movement,
             prediction_horizon=months_ahead * 30,
             factors=["hiring trends", "market conditions", "company growth"],
         )
@@ -114,8 +104,8 @@ async def predict_headcount(
             "current_headcount": current_count,
             "predictions": predictions,
             "growth_rate": f"{(monthly_growth/current_count*100):.1f}%" if current_count > 0 else "N/A",
+            "based_on": {k: movement[k] for k in ("joined", "left", "months")},
             "analysis": analysis,
-            "confidence": 0.75,
         }
         
     except Exception as e:
@@ -137,22 +127,26 @@ async def predict_attrition(
     try:
         employee_stats = await query_service.get_employee_stats(db, tenant_id)
         
-        # Calculate risk factors
+        movement = await query_service.get_headcount_movement(db, tenant_id)
+        staff = movement["employed"]
+        left = movement["left_last_year"]
+        attrition_rate = left / (staff + left) if staff + left else 0
+        notice_rate = movement["on_notice"] / staff if staff else 0
+
         risk_factors = []
-        
-        # Check status distribution
-        if "by_status" in employee_stats:
-            status_data = {s.get("status"): s.get("count", 0) for s in employee_stats["by_status"]}
-            inactive = status_data.get("INACTIVE", 0) + status_data.get("ON_LEAVE", 0)
-            total = sum(status_data.values())
-            
-            if total > 0 and inactive / total > 0.1:
-                risk_factors.append({
-                    "factor": "High inactive/leave rate",
-                    "impact": "medium",
-                    "value": f"{inactive/total*100:.1f}%",
-                })
-        
+        if attrition_rate > 0.1:
+            risk_factors.append({
+                "factor": "People who left in the last 12 months",
+                "impact": "high" if attrition_rate > 0.2 else "medium",
+                "value": f"{attrition_rate * 100:.1f}%",
+            })
+        if movement["on_notice"]:
+            risk_factors.append({
+                "factor": "People serving notice now",
+                "impact": "high" if notice_rate > 0.05 else "medium",
+                "value": str(movement["on_notice"]),
+            })
+
         # Get AI risk assessment
         risk_analysis = await llm_service.predict_trends(
             historical_data=employee_stats,
@@ -160,15 +154,15 @@ async def predict_attrition(
             factors=["employee status", "department distribution", "tenure"],
         )
         
-        # Generate risk score (0-100)
-        risk_score = 25 + len(risk_factors) * 15  # Base score + factor penalties
-        risk_score = min(risk_score, 100)
-        
+        # 0-100 from the company's own figures: 25% leaving in a year, or 10% on notice, is already high risk
+        risk_score = round(min(100, attrition_rate / 0.25 * 70 + notice_rate / 0.10 * 30))
+
         return {
             "success": True,
             "risk_score": risk_score,
             "risk_level": "low" if risk_score < 40 else "medium" if risk_score < 70 else "high",
             "risk_factors": risk_factors,
+            "attrition_rate": round(attrition_rate * 100, 1),
             "analysis": risk_analysis,
             "recommendations": [
                 "Monitor employee engagement scores",
@@ -197,22 +191,15 @@ async def predict_payroll(
     try:
         payroll_stats = await query_service.get_payroll_stats(db, tenant_id)
         
-        # Get current total
-        current_payroll = 0
-        if "total_payroll" in payroll_stats and payroll_stats["total_payroll"]:
-            current_payroll = payroll_stats["total_payroll"][0].get("total_net", 0)
-        
-        # Get monthly trend
+        # Newest month first. The current, still open month is left out by looking at paid payslips only.
         monthly_data = payroll_stats.get("monthly_trend", [])
-        
-        # Calculate growth rate
-        growth_rate = 0.02  # Default 2% monthly growth
-        if len(monthly_data) >= 2:
-            latest = monthly_data[0].get("total_net", 0)
-            previous = monthly_data[1].get("total_net", 0)
-            if previous > 0:
-                growth_rate = (latest - previous) / previous
-        
+        current_payroll = monthly_data[0].get("total_net", 0) if monthly_data else 0
+
+        # Average month-on-month change over the last six months; flat until there are two months to compare
+        totals = [m.get("total_net", 0) for m in monthly_data[:7]]
+        changes = [(new - old) / old for new, old in zip(totals, totals[1:]) if old > 0]
+        growth_rate = sum(changes) / len(changes) if changes else 0
+
         # Generate predictions
         predictions = []
         projected = current_payroll
@@ -221,7 +208,7 @@ async def predict_payroll(
             projected = projected * (1 + growth_rate)
             predictions.append({
                 "month": month,
-                "date": (datetime.now() + timedelta(days=30*month)).strftime("%Y-%m"),
+                "date": month_after(month),
                 "predicted_payroll": round(projected, 2),
                 "lower_bound": round(projected * 0.95, 2),
                 "upper_bound": round(projected * 1.05, 2),
@@ -241,10 +228,7 @@ async def predict_payroll(
             "predictions": predictions,
             "analysis": analysis,
             "factors_considered": [
-                "Historical payroll trends",
-                "Expected new hires",
-                "Scheduled salary reviews",
-                "Market rate adjustments",
+                f"Net pay of the last {len(totals)} paid months" if len(changes) else "Not enough paid months for a trend, so the latest month is carried forward",
             ],
         }
         
@@ -267,22 +251,22 @@ async def predict_attendance(
     try:
         attendance_stats = await query_service.get_attendance_stats(db, tenant_id)
         
-        # Analyze patterns
+        weekdays = await query_service.get_weekday_absence(db, tenant_id)
+        records = sum(d["records"] for d in weekdays)
+        absence = sum(d["absent"] for d in weekdays) / records if records else None
+        late = sum(d["late"] for d in weekdays) / records if records else None
+
+        # Days clearly worse than the average, with enough records behind them to mean something
+        high_risk_days = [
+            d["day"] for d in weekdays
+            if absence and d["records"] >= 5 and d["absent"] / d["records"] > absence * 1.25
+        ]
         patterns = {
-            "peak_absence_probability": 0.15,
-            "expected_late_rate": 0.08,
-            "seasonal_factors": [],
+            "absence_rate": absence,
+            "expected_late_rate": late,
+            "by_weekday": weekdays,
         }
-        
-        # Get current rates
-        if "by_status" in attendance_stats:
-            status_data = {s.get("status"): s.get("count", 0) for s in attendance_stats["by_status"]}
-            total = sum(status_data.values())
-            
-            if total > 0:
-                patterns["expected_late_rate"] = status_data.get("LATE", 0) / total
-                patterns["peak_absence_probability"] = status_data.get("ABSENT", 0) / total
-        
+
         # AI predictions
         analysis = await llm_service.predict_trends(
             historical_data=attendance_stats,
@@ -293,17 +277,13 @@ async def predict_attendance(
         return {
             "success": True,
             "predictions": {
-                "next_week_attendance_rate": round((1 - patterns["peak_absence_probability"]) * 100, 1),
-                "expected_late_arrivals": round(patterns["expected_late_rate"] * 100, 1),
-                "high_risk_days": ["Monday", "Friday"],  # Common patterns
+                "next_week_attendance_rate": round((1 - absence) * 100, 1) if records else None,
+                "expected_late_arrivals": round(late * 100, 1) if records else None,
+                "high_risk_days": high_risk_days,
             },
             "patterns": patterns,
             "analysis": analysis,
-            "recommendations": [
-                "Monitor Monday attendance more closely",
-                "Consider flexible start times",
-                "Review holiday impact on attendance",
-            ],
+            "recommendations": [f"Look into absences on {', '.join(high_risk_days)}s"] if high_risk_days else [],
         }
         
     except Exception as e:
@@ -320,19 +300,11 @@ async def predict_performance(
     db: AsyncIOMotorDatabase = Depends(get_db),
 ):
     """
-    Predict performance review outcomes and identify high-potential employees.
+    Performance outlook from the ratings people received in their latest reviews.
     """
     try:
-        # In production, this would pull from performance_reviews table
-        # For now, return structured prediction template
-        
-        predictions = {
-            "expected_high_performers": 15,
-            "expected_improvement_needed": 8,
-            "trending_up_count": 12,
-            "trending_down_count": 5,
-        }
-        
+        predictions = await query_service.get_performance_outlook(db, tenant_id)
+
         analysis = await llm_service.predict_trends(
             historical_data=predictions,
             prediction_horizon=90,
@@ -342,16 +314,6 @@ async def predict_performance(
         return {
             "success": True,
             "predictions": predictions,
-            "high_potential_indicators": [
-                "Consistent goal completion",
-                "Positive peer feedback",
-                "Skills development engagement",
-            ],
-            "risk_indicators": [
-                "Missed deadlines",
-                "Declining engagement",
-                "Unmet development goals",
-            ],
             "analysis": analysis,
         }
         
@@ -361,6 +323,13 @@ async def predict_performance(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=str(e),
         )
+
+
+def month_after(months: int) -> str:
+    """The calendar month (YYYY-MM) this many months from now."""
+    now = datetime.utcnow()
+    total = now.year * 12 + now.month - 1 + months
+    return f"{total // 12}-{total % 12 + 1:02d}"
 
 
 def generate_forecast_data(

@@ -21,9 +21,6 @@ export default function HomePage() {
             <Link href="#modules" className="text-sm font-medium hover:text-primary">
               Modules
             </Link>
-            <Link href="#pricing" className="text-sm font-medium hover:text-primary">
-              Pricing
-            </Link>
           </nav>
           <div className="flex items-center gap-4">
             <Link href="/login">
@@ -53,11 +50,6 @@ export default function HomePage() {
           <Link href="/register">
             <Button size="xl" className="gap-2">
               Start Free Trial <ArrowRight className="h-4 w-4" />
-            </Button>
-          </Link>
-          <Link href="#demo">
-            <Button size="xl" variant="outline">
-              Watch Demo
             </Button>
           </Link>
         </div>
@@ -188,16 +180,11 @@ export default function HomePage() {
               <ul className="space-y-2 text-sm text-muted-foreground">
                 <li><Link href="#features" className="hover:text-foreground">Features</Link></li>
                 <li><Link href="#modules" className="hover:text-foreground">Modules</Link></li>
-                <li><Link href="#pricing" className="hover:text-foreground">Pricing</Link></li>
-                <li><Link href="/docs" className="hover:text-foreground">Documentation</Link></li>
               </ul>
             </div>
             <div>
-              <h4 className="font-semibold mb-4">Company</h4>
+              <h4 className="font-semibold mb-4">Support</h4>
               <ul className="space-y-2 text-sm text-muted-foreground">
-                <li><Link href="/about" className="hover:text-foreground">About</Link></li>
-                <li><Link href="/blog" className="hover:text-foreground">Blog</Link></li>
-                <li><Link href="/careers" className="hover:text-foreground">Careers</Link></li>
                 <li><Link href="/contact" className="hover:text-foreground">Contact</Link></li>
               </ul>
             </div>

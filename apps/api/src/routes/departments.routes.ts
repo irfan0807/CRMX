@@ -6,6 +6,8 @@ import { paginate } from '../config/database';
 import { validate } from '../middleware/validate';
 import { authenticate, requirePermissions, AuthRequest } from '../middleware/auth';
 import { NotFoundError, BadRequestError } from '../middleware/errorHandler';
+import { assertInCompany, assertNoLoop } from '../services/access-scope';
+import { forViewer } from '../services/employee-view';
 
 const router: ReturnType<typeof Router> = Router();
 
@@ -52,6 +54,7 @@ router.get(
       sort: { name: 1 },
       populate: [
         { path: 'parent', select: 'name code' },
+        { path: 'head', select: 'firstName lastName' },
         {
           path: 'children',
           match: includeInactive ? {} : { isActive: true },
@@ -88,20 +91,25 @@ router.get('/tree', requirePermissions('departments:read'), async (req: AuthRequ
 
   const counts = await employeeCountsByDepartment(tenantId);
 
-  // Build tree structure
-  const buildTree = (parentId: string | null): any[] => {
-    return departments
-      .filter((d) => (d.parentId ? String(d.parentId) : null) === parentId)
-      .map((d) => ({
-        id: String(d._id),
-        name: d.name,
-        code: d.code,
-        employeeCount: counts.get(String(d._id)) ?? 0,
-        children: buildTree(String(d._id)),
-      }));
+  // Build tree structure. Each department is placed once, so a loop in old data can't hide or repeat anyone.
+  const placed = new Set<string>();
+  const known = new Set(departments.map((d) => String(d._id)));
+  const node = (d: any): any => {
+    placed.add(String(d._id));
+    return {
+      id: String(d._id),
+      name: d.name,
+      code: d.code,
+      employeeCount: counts.get(String(d._id)) ?? 0,
+      children: departments
+        .filter((c) => String(c.parentId || '') === String(d._id) && !placed.has(String(c._id)))
+        .map((c) => (placed.has(String(c._id)) ? null : node(c)))
+        .filter(Boolean),
+    };
   };
-
-  const tree = buildTree(null);
+  const tree = departments.filter((d) => !d.parentId || !known.has(String(d.parentId))).map(node);
+  // Anything left sits in a loop: show it at the top so it can be corrected.
+  for (const d of departments) if (!placed.has(String(d._id))) tree.push(node(d));
   res.json(tree);
 });
 
@@ -126,7 +134,7 @@ router.get('/:id', requirePermissions('departments:read'), async (req: AuthReque
       match: { deletedAt: null },
       select: 'firstName lastName email avatar designationId',
       options: { limit: 10 },
-      populate: { path: 'designation', select: 'name' },
+      populate: { path: 'designation', select: 'name title' },
     });
 
   if (!department) {
@@ -177,14 +185,15 @@ router.post(
         throw new BadRequestError('Invalid parent department');
       }
     }
+    await assertInCompany(Employee, req.user!.tenantId, headId, 'Department head', { deletedAt: null });
 
     const department = await Department.create({
       tenantId: req.user!.tenantId,
       name,
       code,
       description,
-      parentId,
-      headId,
+      parentId: parentId || undefined,
+      headId: headId || undefined,
       costCenter,
       isActive: true,
     });
@@ -239,18 +248,17 @@ router.put(
       throw new BadRequestError('Department cannot be its own parent');
     }
 
-    const updateData = { ...req.body };
-    delete updateData.code; // Don't allow code change
-    delete updateData.tenantId;
-    delete updateData._id;
-    delete updateData.deletedAt;
-    delete updateData.createdAt;
-    for (const ref of ['parentId', 'headId'] as const) {
-      if (updateData[ref]) {
-        const Model: any = ref === 'parentId' ? Department : Employee;
-        const found = await Model.exists({ _id: updateData[ref], tenantId: req.user!.tenantId });
-        if (!found) throw new BadRequestError(`${ref} not found`);
-      }
+    // The code identifies the department in imports, so it doesn't change here.
+    const updateData: Record<string, any> = {};
+    for (const field of ['name', 'description', 'parentId', 'headId', 'costCenter', 'isActive']) {
+      if (req.body[field] !== undefined) updateData[field] = req.body[field];
+    }
+    for (const ref of ['parentId', 'headId']) if (updateData[ref] === '') updateData[ref] = null;
+    await assertInCompany(Department, req.user!.tenantId, updateData.parentId, 'Parent department');
+    await assertInCompany(Employee, req.user!.tenantId, updateData.headId, 'Department head', { deletedAt: null });
+    if (updateData.parentId) {
+      await assertNoLoop(Department, req.user!.tenantId, department._id, updateData.parentId, 'parentId',
+        'That department sits under this one, so it cannot be its parent');
     }
 
     const updated = await Department.findByIdAndUpdate(req.params.id, updateData, {
@@ -344,13 +352,13 @@ router.get('/:id/employees', requirePermissions('departments:read'), async (req:
     {
       sort: { firstName: 1 },
       populate: [
-        { path: 'designation', select: 'name' },
+        { path: 'designation', select: 'name title' },
         { path: 'manager', select: 'firstName lastName' },
       ],
     },
   );
 
-  res.json(result);
+  res.json({ ...result, data: result.data.map((e: any) => forViewer(req, e)) });
 });
 
 export default router;

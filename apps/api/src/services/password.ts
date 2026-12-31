@@ -37,7 +37,6 @@ function start() {
 
 function spawn() {
   const w = new Worker(workerFile);
-  w.unref();
   w.on('message', (msg: { id: number; result?: any; error?: string }) => {
     const job = busy.get(w);
     busy.delete(w);
@@ -45,6 +44,7 @@ function spawn() {
       if (msg.error) job.reject(new Error(msg.error));
       else job.resolve(msg.result);
     }
+    w.unref();
     idle.push(w);
     pump();
   });
@@ -58,6 +58,9 @@ function spawn() {
     spawn();
     pump();
   });
+  // Idle workers must not keep the process alive (a one-off script like
+  // create-platform-owner would never exit); busy ones must, or the answer is lost.
+  w.unref();
   idle.push(w);
 }
 
@@ -66,6 +69,7 @@ function pump() {
     const w = idle.pop()!;
     const job = queue.shift()!;
     busy.set(w, job);
+    w.ref();
     w.postMessage({ id: job.id, op: job.op, a: job.a, b: job.b });
   }
 }

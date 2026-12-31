@@ -5,15 +5,31 @@ export function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs));
 }
 
+/** CRMX is sold to Indian companies, so money shows in rupees with Indian digit grouping (12,34,567). */
+export const DEFAULT_CURRENCY = 'INR';
+export const DEFAULT_LOCALE = 'en-IN';
+
 export function formatCurrency(
   amount: number,
-  currency: string = 'USD',
-  locale: string = 'en-US'
+  currency: string = DEFAULT_CURRENCY,
+  locale: string = DEFAULT_LOCALE,
+  decimals: number = 0
 ): string {
   return new Intl.NumberFormat(locale, {
     style: 'currency',
     currency,
-  }).format(amount);
+    minimumFractionDigits: decimals,
+    maximumFractionDigits: decimals,
+  }).format(Number.isFinite(amount) ? amount : 0);
+}
+
+/** Short rupee amounts for summary cards: ₹6.44 Cr, ₹12.5 L, ₹45,000. */
+export function formatCompactCurrency(amount: number): string {
+  const n = Number.isFinite(amount) ? amount : 0;
+  const abs = Math.abs(n);
+  if (abs >= 1e7) return `₹${(n / 1e7).toFixed(2)} Cr`;
+  if (abs >= 1e5) return `₹${(n / 1e5).toFixed(1)} L`;
+  return formatCurrency(n);
 }
 
 export function formatDate(
@@ -25,7 +41,7 @@ export function formatDate(
   }
 ): string {
   const d = typeof date === 'string' ? new Date(date) : date;
-  return new Intl.DateTimeFormat('en-US', options).format(d);
+  return new Intl.DateTimeFormat('en-IN', options).format(d);
 }
 
 export function formatDateTime(date: Date | string): string {
@@ -55,7 +71,7 @@ export function formatRelativeTime(date: Date | string): string {
 }
 
 export function formatNumber(num: number, decimals: number = 0): string {
-  return new Intl.NumberFormat('en-US', {
+  return new Intl.NumberFormat('en-IN', {
     minimumFractionDigits: decimals,
     maximumFractionDigits: decimals,
   }).format(num);
@@ -184,7 +200,7 @@ export function buildQueryString(params: Record<string, string | number | boolea
 
 export function formatTime(date: Date | string): string {
   const d = typeof date === 'string' ? new Date(date) : date;
-  return new Intl.DateTimeFormat('en-US', {
+  return new Intl.DateTimeFormat('en-IN', {
     hour: '2-digit',
     minute: '2-digit',
     hour12: true,

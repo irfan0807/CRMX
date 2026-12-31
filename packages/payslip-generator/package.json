@@ -1,13 +1,17 @@
 {
   "name": "@super-crm/payslip-generator",
   "version": "1.0.0",
+  "files": [
+    "dist"
+  ],
   "description": "PDF Payslip Generator for Super CRM",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
   "scripts": {
     "dev": "tsx watch src/index.ts",
     "build": "tsup src/index.ts --format cjs,esm --external pdfkit --external handlebars --external date-fns --external lodash --external uuid --external numeral",
-    "test": "vitest"
+    "test": "vitest run",
+    "lint": "eslint src test --ext .ts"
   },
   "dependencies": {
     "pdfkit": "^0.14.0",

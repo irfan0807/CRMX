@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import {
   Plus,
@@ -58,8 +58,13 @@ import {
 } from '@/components/ui/select';
 import { Label } from '@/components/ui/label';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import { ConfirmDialog } from '@/components/confirm-dialog';
 import { employeesApi, departmentsApi } from '@/lib/api';
-import { formatDate, getInitials, formatCurrency } from '@/lib/utils';
+import { formatDay } from '@/lib/company-time';
+import { downloadCsv, fetchAll } from '@/lib/csv';
+import { apiError } from '@/lib/errors';
+import { useAuthStore } from '@/store/auth.store';
+import { getInitials } from '@/lib/utils';
 import Link from 'next/link';
 
 interface Employee {
@@ -78,7 +83,19 @@ interface Employee {
 
 export default function EmployeesPage() {
   const queryClient = useQueryClient();
+  const { hasPermission } = useAuthStore();
+  const canCreate = hasPermission('employees:create');
+  const canEdit = hasPermission('employees:update');
+  const canDelete = hasPermission('employees:delete');
+  const canImport = hasPermission('import:read');
+  const [deleting, setDeleting] = useState<Employee | null>(null);
+  const [exporting, setExporting] = useState(false);
   const [search, setSearch] = useState('');
+  // The search box at the top of every page sends people here with ?search=
+  useEffect(() => {
+    const q = new URLSearchParams(window.location.search).get('search');
+    if (q) setSearch(q);
+  }, []);
   const [statusFilter, setStatusFilter] = useState<string>('all');
   const [departmentFilter, setDepartmentFilter] = useState<string>('all');
   const [page, setPage] = useState(1);
@@ -97,27 +114,42 @@ export default function EmployeesPage() {
   const limit = 10;
 
   // Fetch employees
-  const { data: employeesData, isLoading } = useQuery({
+  const filters = {
+    search: search || undefined,
+    status: statusFilter !== 'all' ? statusFilter : undefined,
+    departmentId: departmentFilter !== 'all' ? departmentFilter : undefined,
+  };
+  const { data: employeesData, isLoading, isError } = useQuery({
     queryKey: ['employees', { search, status: statusFilter, department: departmentFilter, page, limit }],
     queryFn: () =>
-      employeesApi.getAll({
-        search,
-        status: statusFilter !== 'all' ? statusFilter : undefined,
-        departmentId: departmentFilter !== 'all' ? departmentFilter : undefined,
-        page,
-        limit,
-      }),
+      employeesApi.getAll({ ...filters, page, limit }),
   });
 
   // Fetch departments for filter
   const { data: departmentsData } = useQuery({
-    queryKey: ['departments'],
-    queryFn: () => departmentsApi.getAll(),
+    queryKey: ['departments', 'all'],
+    queryFn: () => fetchAll<{ id: string; name: string }>((p) => departmentsApi.getAll({ page: p, limit: 100 })),
+    enabled: hasPermission('departments:read'),
   });
 
   const employees: Employee[] = employeesData?.data?.data || [];
   const pagination = employeesData?.data?.meta || employeesData?.data?.pagination || { page: 1, limit: 10, total: 0, totalPages: 0 };
-  const departments = departmentsData?.data?.data || [];
+  const departments = departmentsData || [];
+
+  const exportCsv = async () => {
+    setExporting(true);
+    try {
+      const rows = await fetchAll<Employee>((p) => employeesApi.getAll({ ...filters, page: p, limit: 100 }));
+      if (rows.length === 0) return void toast.info('There are no employees to export for these filters');
+      downloadCsv('employees.csv', ['Employee number', 'First name', 'Last name', 'Email', 'Phone', 'Department', 'Designation', 'Hire date', 'Status'],
+        rows.map((e) => [e.employeeNumber, e.firstName, e.lastName, e.email, e.phone, e.department?.name, e.designation?.title, e.hireDate?.slice(0, 10), e.status]));
+      toast.success(`Exported ${rows.length} employees`);
+    } catch (error) {
+      toast.error(apiError(error, 'The employees could not be exported'));
+    } finally {
+      setExporting(false);
+    }
+  };
 
   // Create mutation
   const createMutation = useMutation({
@@ -128,10 +160,7 @@ export default function EmployeesPage() {
       setIsAddModalOpen(false);
       setNewEmployee(emptyNewEmployee);
     },
-    onError: (error: any) => {
-      const data = error?.response?.data;
-      toast.error(data?.error || data?.message || 'Failed to add employee');
-    },
+    onError: (error) => toast.error(apiError(error, 'Failed to add employee')),
   });
 
   const handleAddEmployee = (e: React.FormEvent) => {
@@ -149,9 +178,11 @@ export default function EmployeesPage() {
     onSuccess: () => {
       toast.success('Employee deleted successfully');
       queryClient.invalidateQueries({ queryKey: ['employees'] });
+      setDeleting(null);
     },
-    onError: () => {
-      toast.error('Failed to delete employee');
+    onError: (error) => {
+      toast.error(apiError(error, 'Failed to delete employee'));
+      setDeleting(null);
     },
   });
 
@@ -177,14 +208,19 @@ export default function EmployeesPage() {
         subtitle={`Manage your workforce • ${pagination.total} total employees`}
         actions={
           <div className="flex items-center gap-2">
-            <Button variant="outline" size="sm">
+            <Button variant="outline" size="sm" onClick={exportCsv} disabled={exporting}>
               <Download className="h-4 w-4 mr-2" />
-              Export
+              {exporting ? 'Exporting...' : 'Export'}
             </Button>
-            <Button variant="outline" size="sm">
-              <Upload className="h-4 w-4 mr-2" />
-              Import
-            </Button>
+            {canImport && (
+              <Button variant="outline" size="sm" asChild>
+                <Link href="/import">
+                  <Upload className="h-4 w-4 mr-2" />
+                  Import
+                </Link>
+              </Button>
+            )}
+            {canCreate && (
             <Dialog open={isAddModalOpen} onOpenChange={setIsAddModalOpen}>
               <DialogTrigger asChild>
                 <Button size="sm">
@@ -257,6 +293,7 @@ export default function EmployeesPage() {
                 </form>
               </DialogContent>
             </Dialog>
+            )}
           </div>
         }
       />
@@ -272,13 +309,13 @@ export default function EmployeesPage() {
                   <Input
                     placeholder="Search employees by name, email, or ID..."
                     value={search}
-                    onChange={(e) => setSearch(e.target.value)}
+                    onChange={(e) => { setSearch(e.target.value); setPage(1); }}
                     className="pl-9"
                   />
                 </div>
               </div>
               <div className="flex gap-2">
-                <Select value={statusFilter} onValueChange={setStatusFilter}>
+                <Select value={statusFilter} onValueChange={(v) => { setStatusFilter(v); setPage(1); }}>
                   <SelectTrigger className="w-[150px]">
                     <SelectValue placeholder="Status" />
                   </SelectTrigger>
@@ -287,10 +324,12 @@ export default function EmployeesPage() {
                     <SelectItem value="ACTIVE">Active</SelectItem>
                     <SelectItem value="ON_LEAVE">On Leave</SelectItem>
                     <SelectItem value="PROBATION">Probation</SelectItem>
+                    <SelectItem value="NOTICE_PERIOD">Notice period</SelectItem>
                     <SelectItem value="TERMINATED">Terminated</SelectItem>
+                    <SelectItem value="RESIGNED">Resigned</SelectItem>
                   </SelectContent>
                 </Select>
-                <Select value={departmentFilter} onValueChange={setDepartmentFilter}>
+                <Select value={departmentFilter} onValueChange={(v) => { setDepartmentFilter(v); setPage(1); }}>
                   <SelectTrigger className="w-[180px]">
                     <SelectValue placeholder="Department" />
                   </SelectTrigger>
@@ -337,7 +376,7 @@ export default function EmployeesPage() {
                   ) : employees.length === 0 ? (
                     <tr>
                       <td colSpan={7} className="text-center py-8 text-muted-foreground">
-                        No employees found. Try adjusting your filters.
+                        {isError ? 'The employees could not be loaded.' : 'No employees found. Try adjusting your filters.'}
                       </td>
                     </tr>
                   ) : (
@@ -385,14 +424,14 @@ export default function EmployeesPage() {
                         <td>
                           <div className="flex items-center gap-2">
                             <Calendar className="h-4 w-4 text-muted-foreground" />
-                            {formatDate(employee.hireDate)}
+                            {employee.hireDate ? formatDay(employee.hireDate) : '-'}
                           </div>
                         </td>
                         <td>{getStatusBadge(employee.status)}</td>
                         <td>
                           <DropdownMenu>
                             <DropdownMenuTrigger asChild>
-                              <Button variant="ghost" size="icon-sm">
+                              <Button variant="ghost" size="icon-sm" aria-label={`Actions for ${employee.firstName} ${employee.lastName}`}>
                                 <MoreHorizontal className="h-4 w-4" />
                               </Button>
                             </DropdownMenuTrigger>
@@ -405,24 +444,23 @@ export default function EmployeesPage() {
                                   View Profile
                                 </Link>
                               </DropdownMenuItem>
-                              <DropdownMenuItem asChild>
-                                <Link href={`/employees/${employee.id}/edit`}>
-                                  <Edit className="h-4 w-4 mr-2" />
-                                  Edit
-                                </Link>
-                              </DropdownMenuItem>
-                              <DropdownMenuSeparator />
-                              <DropdownMenuItem
-                                className="text-destructive"
-                                onClick={() => {
-                                  if (confirm('Are you sure you want to delete this employee?')) {
-                                    deleteMutation.mutate(employee.id);
-                                  }
-                                }}
-                              >
-                                <Trash2 className="h-4 w-4 mr-2" />
-                                Delete
-                              </DropdownMenuItem>
+                              {canEdit && (
+                                <DropdownMenuItem asChild>
+                                  <Link href={`/employees/${employee.id}/edit`}>
+                                    <Edit className="h-4 w-4 mr-2" />
+                                    Edit
+                                  </Link>
+                                </DropdownMenuItem>
+                              )}
+                              {canDelete && (
+                                <>
+                                  <DropdownMenuSeparator />
+                                  <DropdownMenuItem className="text-destructive" onClick={() => setDeleting(employee)}>
+                                    <Trash2 className="h-4 w-4 mr-2" />
+                                    Delete
+                                  </DropdownMenuItem>
+                                </>
+                              )}
                             </DropdownMenuContent>
                           </DropdownMenu>
                         </td>
@@ -452,7 +490,8 @@ export default function EmployeesPage() {
                   </Button>
                   <div className="flex items-center gap-1">
                     {Array.from({ length: Math.min(5, pagination.totalPages) }, (_, i) => {
-                      const pageNum = i + 1;
+                      const first = Math.max(1, Math.min(page - 2, pagination.totalPages - 4));
+                      const pageNum = first + i;
                       return (
                         <Button
                           key={pageNum}
@@ -481,6 +520,15 @@ export default function EmployeesPage() {
           </CardContent>
         </Card>
       </div>
+
+      <ConfirmDialog
+        open={!!deleting}
+        title={deleting ? `Delete ${deleting.firstName} ${deleting.lastName}?` : 'Delete employee?'}
+        description="Their record leaves every list and they can no longer sign in. If they have left the company, set their status to Resigned or Terminated instead, so their history stays."
+        pending={deleteMutation.isPending}
+        onConfirm={() => deleting && deleteMutation.mutate(deleting.id)}
+        onClose={() => setDeleting(null)}
+      />
     </div>
   );
 }

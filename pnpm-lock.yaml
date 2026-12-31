@@ -11,6 +11,12 @@ importers:
       '@types/node':
         specifier: ^20.11.0
         version: 20.19.32
+      '@typescript-eslint/eslint-plugin':
+        specifier: ^6.18.0
+        version: 6.21.0(@typescript-eslint/parser@6.21.0)(eslint@8.57.1)(typescript@5.9.3)
+      '@typescript-eslint/parser':
+        specifier: ^6.18.0
+        version: 6.21.0(eslint@8.57.1)(typescript@5.9.3)
       eslint:
         specifier: ^8.56.0
         version: 8.57.1
@@ -35,6 +41,9 @@ importers:
       '@super-crm/database':
         specifier: workspace:*
         version: link:../../packages/database
+      '@super-crm/payslip-generator':
+        specifier: workspace:*
+        version: link:../../packages/payslip-generator
       axios:
         specifier: ^1.6.5
         version: 1.13.4
@@ -435,6 +444,9 @@ importers:
       typescript:
         specifier: ^5.3.3
         version: 5.9.3
+      vitest:
+        specifier: ^1.2.0
+        version: 1.6.1(@types/node@20.19.32)
 
   packages/database:
     dependencies:
@@ -583,6 +595,9 @@ importers:
       typescript:
         specifier: ^5.3.3
         version: 5.9.3
+      vitest:
+        specifier: ^1.2.0
+        version: 1.6.1(@types/node@20.19.32)
 
 packages:
 

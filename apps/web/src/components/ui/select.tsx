@@ -5,7 +5,14 @@ import * as SelectPrimitive from '@radix-ui/react-select';
 import { Check, ChevronDown, ChevronUp } from 'lucide-react';
 import { cn } from '@/lib/utils';
 
-const Select = SelectPrimitive.Root;
+/**
+ * Inside a form, Radix reports an empty value when the chosen option isn't in the list yet, for
+ * example while the departments are still loading. An option can't be empty, so that is never
+ * someone's choice, and passing it on would wipe the field.
+ */
+const Select = ({ onValueChange, ...props }: React.ComponentPropsWithoutRef<typeof SelectPrimitive.Root>) => (
+  <SelectPrimitive.Root {...props} onValueChange={onValueChange && ((value) => { if (value !== '') onValueChange(value); })} />
+);
 
 const SelectGroup = SelectPrimitive.Group;
 

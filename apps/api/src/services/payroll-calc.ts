@@ -218,7 +218,7 @@ export async function calculatePayslip(
     onRollDays, paidDays, lossOfPayDays, periodDays, basic, earnings, deductions, gross, totalDeductions,
     incomeTax: deductions.find((d) => d.name === INCOME_TAX)?.amount || 0,
     net: gross - totalDeductions,
-    currency: config?.currency || records[records.length - 1].currency || 'USD',
+    currency: config?.currency || records[records.length - 1].currency || 'INR',
   };
 }
 

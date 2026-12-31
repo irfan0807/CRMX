@@ -60,7 +60,7 @@ export const errorHandler = (
   err: Error,
   req: Request,
   res: Response,
-  next: NextFunction,
+  _next: NextFunction,
 ) => {
   // Log error
   logger.error(err);
@@ -112,6 +112,19 @@ export const errorHandler = (
       error: 'Token expired',
       statusCode: 401,
     });
+  }
+
+  // A request the server could not read: malformed JSON, a body or file that is too big, a wrong file field
+  const status = Number((err as any).status ?? (err as any).statusCode);
+  if ((err as any).type === 'entity.parse.failed') {
+    return res.status(400).json({ error: 'The request body is not valid JSON', statusCode: 400 });
+  }
+  if (err.name === 'MulterError') {
+    const tooBig = (err as any).code === 'LIMIT_FILE_SIZE';
+    return res.status(tooBig ? 413 : 400).json({ error: tooBig ? 'The file is too large' : err.message, statusCode: tooBig ? 413 : 400 });
+  }
+  if ((err as any).expose === true && status >= 400 && status < 500) {
+    return res.status(status).json({ error: err.message, statusCode: status });
   }
 
   // Handle unknown errors

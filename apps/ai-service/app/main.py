@@ -14,9 +14,14 @@ from app.routers import (
 )
 
 
+def log_level(name: str) -> int:
+    """LOG_LEVEL in either case ("warn", "INFO"). Falls back to INFO rather than stopping the service."""
+    return logging.getLevelNamesMapping().get(name.strip().upper(), logging.INFO)
+
+
 # Configure logging
 logging.basicConfig(
-    level=getattr(logging, settings.log_level),
+    level=log_level(settings.log_level),
     format="%(asctime)s - %(name)s - %(levelname)s - %(message)s"
 )
 logger = logging.getLogger(__name__)

@@ -132,6 +132,7 @@ export default function LoginPage() {
                   <button
                     type="button"
                     onClick={() => setShowPassword(!showPassword)}
+                    aria-label={showPassword ? 'Hide password' : 'Show password'}
                     className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
                   >
                     {showPassword ? (
@@ -158,16 +159,6 @@ export default function LoginPage() {
           </form>
         </Card>
 
-        {/* Demo credentials */}
-        <div className="mt-6 rounded-lg border bg-card p-4">
-          <p className="text-sm font-medium mb-2">Demo Credentials:</p>
-          <p className="text-xs text-muted-foreground">
-            Email: <code className="bg-muted px-1 rounded">admin@demo.crmx.com</code>
-          </p>
-          <p className="text-xs text-muted-foreground">
-            Password: <code className="bg-muted px-1 rounded">Admin@123</code>
-          </p>
-        </div>
       </div>
     </div>
   );

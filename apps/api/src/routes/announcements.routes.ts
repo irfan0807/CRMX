@@ -1,9 +1,10 @@
 import { Router } from 'express';
 import { body, query } from 'express-validator';
-import { Policy, Announcement, Holiday, Employee, Notification, User } from '@super-crm/database';
+import { Policy, Announcement, Holiday, Employee, Notification, User, Department } from '@super-crm/database';
 import { paginate } from '../config/database';
 import { validate } from '../middleware/validate';
-import { authenticate, requirePermissions, AuthRequest } from '../middleware/auth';
+import { authenticate, requirePermissions, hasPermission, AuthRequest } from '../middleware/auth';
+import { assertInCompany } from '../services/access-scope';
 import { NotFoundError } from '../middleware/errorHandler';
 
 const router: ReturnType<typeof Router> = Router();
@@ -11,6 +12,32 @@ const router: ReturnType<typeof Router> = Router();
 router.use(authenticate);
 
 const AUTHOR_SUMMARY = { path: 'author', select: 'firstName lastName' };
+
+/**
+ * Which announcements someone sees: published, not expired, not taken down, and addressed to them.
+ * People who write announcements also see scheduled and expired ones. Deleted ones are gone for all.
+ */
+async function visibleAnnouncements(req: AuthRequest): Promise<Record<string, any>> {
+  const base: Record<string, any> = { tenantId: req.user!.tenantId, deletedAt: null };
+  if (hasPermission(req, 'announcements:manage')) return base;
+  const now = new Date();
+  const conditions: Record<string, any>[] = [
+    { $or: [{ publishAt: null }, { publishAt: { $lte: now } }] },
+    { $or: [{ expiresAt: null }, { expiresAt: { $gt: now } }] },
+  ];
+  const audience: Record<string, any>[] = [{ targetAudience: 'ALL' }];
+  const employee = req.user!.employeeId
+    ? await Employee.findOne({ _id: req.user!.employeeId, tenantId: req.user!.tenantId }).select('departmentId locationId').lean()
+    : null;
+  if (employee?.departmentId) audience.push({ targetDepartments: employee.departmentId });
+  if (employee?.locationId) audience.push({ targetLocations: employee.locationId });
+  conditions.push({ $or: audience });
+  return { ...base, isActive: true, $and: conditions };
+}
+
+async function assertDepartments(req: AuthRequest, ids: unknown) {
+  for (const id of Array.isArray(ids) ? ids : []) await assertInCompany(Department, req.user!.tenantId, id || 'none', 'Department');
+}
 
 // ============ Policies ============
 
@@ -171,39 +198,14 @@ router.get(
     const page = parseInt(req.query.page as string) || 1;
     const limit = parseInt(req.query.limit as string) || 20;
     const { type, priority, isActive } = req.query;
-    const now = new Date();
-
-    const conditions: Record<string, any>[] = [
-      { $or: [{ publishAt: null }, { publishAt: { $lte: now } }] },
-    ];
-
-    const where: Record<string, any> = {
-      tenantId: req.user!.tenantId,
-    };
+    const where = await visibleAnnouncements(req);
 
     if (type) where.type = type;
     if (priority) where.priority = priority;
-    if (isActive !== undefined) {
+    if (isActive !== undefined && where.isActive === undefined) {
       where.isActive = isActive === 'true';
-      if (isActive === 'true') {
-        conditions.push({ $or: [{ expiresAt: null }, { expiresAt: { $gt: now } }] });
-      }
+      if (isActive === 'true') where.$or = [{ expiresAt: null }, { expiresAt: { $gt: new Date() } }];
     }
-
-    // Filter by target audience
-    const employeeId = req.user!.employeeId;
-    if (employeeId) {
-      const employee = await Employee.findById(employeeId).select('departmentId locationId').lean();
-
-      if (employee) {
-        const audience: Record<string, any>[] = [{ targetAudience: 'ALL' }];
-        if (employee.departmentId) audience.push({ targetDepartments: employee.departmentId });
-        if (employee.locationId) audience.push({ targetLocations: employee.locationId });
-        conditions.push({ $or: audience });
-      }
-    }
-
-    where.$and = conditions;
 
     const result = await paginate(Announcement, where, page, limit, {
       sort: { isPinned: -1, publishAt: -1 },
@@ -226,7 +228,7 @@ router.get(
 router.get('/:id', async (req: AuthRequest, res) => {
   const announcement = await Announcement.findOne({
     _id: req.params.id,
-    tenantId: req.user!.tenantId,
+    ...(await visibleAnnouncements(req)),
   }).populate(AUTHOR_SUMMARY);
 
   if (!announcement) {
@@ -272,6 +274,8 @@ router.post(
       requireAcknowledgment,
     } = req.body;
 
+    await assertDepartments(req, targetDepartments);
+
     const announcement = await Announcement.create({
       tenantId: req.user!.tenantId,
       title,
@@ -294,7 +298,7 @@ router.post(
     if (type === 'URGENT' || priority === 'HIGH') {
       const targetUsers = await getTargetUsers(
         req.user!.tenantId,
-        targetAudience,
+        targetAudience || 'ALL',
         targetDepartments,
         targetLocations,
       );
@@ -340,6 +344,7 @@ router.put(
     const announcement = await Announcement.findOne({
       _id: req.params.id,
       tenantId: req.user!.tenantId,
+      deletedAt: null,
     });
 
     if (!announcement) {
@@ -361,6 +366,8 @@ router.put(
       requireAcknowledgment,
       isActive,
     } = req.body;
+
+    await assertDepartments(req, targetDepartments);
 
     const updated = await Announcement.findByIdAndUpdate(
       req.params.id,
@@ -402,6 +409,7 @@ router.delete(
     const announcement = await Announcement.findOne({
       _id: req.params.id,
       tenantId: req.user!.tenantId,
+      deletedAt: null,
     });
 
     if (!announcement) {
@@ -430,7 +438,7 @@ router.delete(
 router.post('/:id/acknowledge', async (req: AuthRequest, res) => {
   const announcement = await Announcement.findOne({
     _id: req.params.id,
-    tenantId: req.user!.tenantId,
+    ...(await visibleAnnouncements(req)),
     requireAcknowledgment: true,
   });
 
@@ -552,7 +560,7 @@ async function getTargetUsers(
   targetDepartments?: string[],
   targetLocations?: string[],
 ): Promise<string[]> {
-  const employeeFilter: Record<string, any> = { tenantId, status: 'ACTIVE' };
+  const employeeFilter: Record<string, any> = { tenantId, status: 'ACTIVE', deletedAt: null };
 
   if (targetAudience === 'ALL') {
     // No additional filters

@@ -1,6 +1,7 @@
 import axios, { AxiosError, AxiosInstance, AxiosRequestConfig, InternalAxiosRequestConfig } from 'axios';
 
-const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:4000';
+// Empty means the API is served from the same address as the web app (behind the proxy).
+const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:4000';
 
 // Create axios instance
 export const api: AxiosInstance = axios.create({
@@ -34,48 +35,54 @@ api.interceptors.request.use(
   }
 );
 
+/** Forgets the signed-in person on this device. */
+export function clearSession(): void {
+  for (const key of ['accessToken', 'refreshToken', 'tenantId', 'user', 'auth-storage']) localStorage.removeItem(key);
+}
+
+// A refresh token works once. Several requests often fail together when the access token runs out,
+// so they share one refresh instead of each spending the same token and signing the person out.
+let refreshing: Promise<string> | null = null;
+function refreshSession(): Promise<string> {
+  refreshing ??= axios
+    .post(`${API_BASE_URL}/api/v1/auth/refresh`, { refreshToken: localStorage.getItem('refreshToken') })
+    .then(({ data }) => {
+      localStorage.setItem('accessToken', data.accessToken);
+      localStorage.setItem('refreshToken', data.refreshToken);
+      return data.accessToken as string;
+    })
+    .finally(() => { refreshing = null; });
+  return refreshing;
+}
+
 // Response interceptor
 api.interceptors.response.use(
   (response) => response,
   async (error: AxiosError) => {
-    const originalRequest = error.config as AxiosRequestConfig & { _retry?: boolean };
+    const originalRequest = error.config as (AxiosRequestConfig & { _retry?: boolean }) | undefined;
+    // A wrong password at sign-in is also a 401; that one is for the form to show.
+    const signingIn = /\/auth\/(login|refresh|logout|register|forgot-password|reset-password)$/.test(originalRequest?.url || '');
 
-    // Handle 401 Unauthorized
-    if (error.response?.status === 401 && !originalRequest._retry) {
+    if (error.response?.status === 401 && originalRequest && !originalRequest._retry && !signingIn) {
       originalRequest._retry = true;
-
+      // Another request may have refreshed already while this one was on its way.
+      const sent = String((originalRequest.headers as Record<string, unknown> | undefined)?.Authorization || '').replace('Bearer ', '');
+      const current = localStorage.getItem('accessToken');
       try {
-        // Try to refresh the token
-        const refreshToken = localStorage.getItem('refreshToken');
-        if (refreshToken) {
-          const response = await axios.post(`${API_BASE_URL}/api/v1/auth/refresh`, {
-            refreshToken,
-          });
-
-          const { accessToken, refreshToken: newRefreshToken } = response.data;
-          localStorage.setItem('accessToken', accessToken);
-          localStorage.setItem('refreshToken', newRefreshToken);
-
-          // Retry the original request with new token
-          if (originalRequest.headers) {
-            originalRequest.headers.Authorization = `Bearer ${accessToken}`;
-          }
-          return api(originalRequest);
+        const token = current && sent && current !== sent ? current : await refreshSession();
+        originalRequest.headers = { ...originalRequest.headers, Authorization: `Bearer ${token}` };
+        return await api(originalRequest);
+      } catch (retryError) {
+        const status = (retryError as AxiosError).response?.status;
+        // Only a refused session signs the person out; a lost connection doesn't.
+        if (status === 401 || !localStorage.getItem('refreshToken')) {
+          clearSession();
+          if (typeof window !== 'undefined') window.location.href = '/login';
         }
-      } catch (refreshError) {
-        // Refresh failed, clear tokens and redirect to login
-        localStorage.removeItem('accessToken');
-        localStorage.removeItem('refreshToken');
-        localStorage.removeItem('user');
-        
-        if (typeof window !== 'undefined') {
-          window.location.href = '/login';
-        }
-        return Promise.reject(refreshError);
+        return Promise.reject(retryError);
       }
     }
 
-    // Handle other errors
     return Promise.reject(error);
   }
 );
@@ -172,6 +179,8 @@ export const attendanceApi = {
     api.post('/attendance/clock-in', data),
   clockOut: (data?: Record<string, unknown>) =>
     api.post('/attendance/clock-out', data),
+  getToday: () => api.get('/attendance/today'),
+  getReport: (month?: string) => api.get('/attendance/report', { params: { month } }),
   getMyAttendance: (params?: Record<string, unknown>) =>
     api.get('/attendance/my', { params }),
   bulkUpdate: (data: Record<string, unknown>[]) =>
@@ -220,7 +229,13 @@ export const payrollApi = {
     api.post('/payroll/payslips', data),
   approvePayslip: (id: string) => api.post(`/payroll/payslips/${id}/approve`),
   payPayslip: (id: string) => api.post(`/payroll/payslips/${id}/pay`),
+  getMonthSummary: (month?: string) =>
+    api.get('/payroll/month-summary', { params: { month } }),
+  runPayroll: (month: string) => api.post('/payroll/runs', { month }),
+  downloadPayslipPdf: (id: string) =>
+    api.get(`/payroll/payslips/${id}/pdf`, { responseType: 'blob' }),
 };
+
 
 // Performance API
 export const performanceApi = {
@@ -233,14 +248,27 @@ export const performanceApi = {
     api.post('/performance/reviews', data),
   updateReview: (id: string, data: Record<string, unknown>) =>
     api.put(`/performance/reviews/${id}`, data),
-  submitReview: (id: string) =>
-    api.post(`/performance/reviews/${id}/submit`),
+  submitReview: (id: string, data: Record<string, unknown>) =>
+    api.post(`/performance/reviews/${id}/submit`, data),
   acknowledgeReview: (id: string, data?: Record<string, unknown>) =>
     api.post(`/performance/reviews/${id}/acknowledge`, data),
   finalizeReview: (id: string) =>
     api.post(`/performance/reviews/${id}/finalize`),
   getGoals: (employeeId: string) => api.get(`/performance/goals/${employeeId}`),
   getStats: () => api.get('/performance/stats'),
+  getOverview: () => api.get('/performance/overview'),
+  // Reviews I have been asked to write
+  getPendingReviews: () => api.get('/performance/pending-reviews'),
+  listGoals: (params?: Record<string, unknown>) => api.get('/performance/goals', { params }),
+  createGoal: (data: Record<string, unknown>) => api.post('/performance/goals', data),
+  updateGoal: (id: string, data: Record<string, unknown>) => api.put(`/performance/goals/${id}`, data),
+  deleteGoal: (id: string) => api.delete(`/performance/goals/${id}`),
+  getFeedbackToAnswer: () => api.get('/performance/feedback/to-answer'),
+  getFeedbackReceived: () => api.get('/performance/feedback/received'),
+  getFeedbackRequests: () => api.get('/performance/feedback'),
+  requestFeedback: (data: Record<string, unknown>) => api.post('/performance/feedback', data),
+  submitFeedback: (id: string, data: Record<string, unknown>) => api.post(`/performance/feedback/${id}/submit`, data),
+  cancelFeedback: (id: string) => api.post(`/performance/feedback/${id}/cancel`),
 };
 
 // Documents API
@@ -259,13 +287,16 @@ export const documentsApi = {
   update: (id: string, data: Record<string, unknown>) =>
     api.put(`/documents/${id}`, data),
   delete: (id: string) => api.delete(`/documents/${id}`),
-  getMy: () => api.get('/documents/my'),
+  getMy: (params?: Record<string, unknown>) => api.get('/documents/my', { params }),
   getExpiring: (days?: number) =>
     api.get('/documents/reports/expiring', { params: { days } }),
+  getStats: () => api.get('/documents/reports/stats'),
+  downloadFile: (id: string) => api.get(`/documents/${id}/file`, { responseType: 'blob' }),
 };
 
 // Assets API
 export const assetsApi = {
+  getMy: () => api.get('/assets/my'),
   getCategories: () => api.get('/assets/categories'),
   createCategory: (data: Record<string, unknown>) =>
     api.post('/assets/categories', data),
@@ -283,6 +314,7 @@ export const assetsApi = {
     api.post(`/assets/${id}/maintenance`, data),
   retire: (id: string, data?: Record<string, unknown>) =>
     api.post(`/assets/${id}/retire`, data),
+  getStats: () => api.get('/assets/reports/stats'),
 };
 
 // Import API
@@ -312,6 +344,8 @@ export const tenantsApi = {
   addAdmin: (id: string, data: { email: string; firstName: string; lastName: string; password: string }) =>
     api.post(`/tenants/${id}/admins`, data),
   removeAdmin: (id: string, userId: string) => api.delete(`/tenants/${id}/admins/${userId}`),
+  getCurrent: () => api.get('/tenants/current'),
+  updateCurrentSettings: (data: Record<string, unknown>) => api.put('/tenants/current/settings', data),
 };
 
 // Analytics API
@@ -350,6 +384,7 @@ export const announcementsApi = {
     api.get('/announcements/calendar/holidays', { params }),
   createHoliday: (data: Record<string, unknown>) =>
     api.post('/announcements/calendar/holidays', data),
+  deleteHoliday: (id: string) => api.delete(`/announcements/calendar/holidays/${id}`),
 };
 
 // Workflows API
@@ -373,12 +408,14 @@ export const workflowsApi = {
 export const auditApi = {
   getLogs: (params?: Record<string, unknown>) =>
     api.get('/audit', { params }),
+  getSummary: (days?: number) => api.get('/audit/reports/summary', { params: { days } }),
   getSecurityReport: (params?: Record<string, unknown>) =>
     api.get('/audit/reports/security', { params }),
   getNotifications: (params?: Record<string, unknown>) =>
     api.get('/audit/notifications', { params }),
   markNotificationRead: (id: string) =>
     api.post(`/audit/notifications/${id}/read`),
+  getUnreadCount: () => api.get('/audit/notifications/unread-count'),
   markAllNotificationsRead: () =>
     api.post('/audit/notifications/read-all'),
   exportLogs: (params?: Record<string, unknown>) =>

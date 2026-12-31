@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { Fragment, useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import {
   Building2,
@@ -43,7 +43,12 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select';
+import { ConfirmDialog } from '@/components/confirm-dialog';
+import { EmployeeSelect, EmployeeOption } from '@/components/employee-select';
 import { departmentsApi } from '@/lib/api';
+import { fetchAll } from '@/lib/csv';
+import { apiError } from '@/lib/errors';
+import { useAuthStore } from '@/store/auth.store';
 
 interface Department {
   id: string;
@@ -70,6 +75,12 @@ const NO_PARENT = 'none';
 
 export default function DepartmentsPage() {
   const queryClient = useQueryClient();
+  const { hasPermission } = useAuthStore();
+  const canEdit = hasPermission('departments:update');
+  const canDelete = hasPermission('departments:delete');
+  const [editing, setEditing] = useState<Department | null>(null);
+  const [deleting, setDeleting] = useState<Department | null>(null);
+  const [head, setHead] = useState<EmployeeOption | null>(null);
   const [search, setSearch] = useState('');
   const [isAddOpen, setIsAddOpen] = useState(false);
   const [expandedDepts, setExpandedDepts] = useState<Set<string>>(new Set());
@@ -83,25 +94,27 @@ export default function DepartmentsPage() {
   });
 
   // Fetch departments
-  const { data, isLoading } = useQuery({
-    queryKey: ['departments'],
-    queryFn: () => departmentsApi.getAll(),
+  const { data, isLoading, isError } = useQuery({
+    queryKey: ['departments', 'all'],
+    queryFn: () => fetchAll<Department>((page) => departmentsApi.getAll({ page, limit: 100 })),
   });
 
-  const departments: Department[] = data?.data?.data || [];
+  const departments: Department[] = data || [];
 
-  // Create department mutation
-  const createMutation = useMutation({
-    mutationFn: (data: any) => departmentsApi.create(data),
+  // Adds a department, or saves the one being edited
+  const saveMutation = useMutation({
+    mutationFn: () => {
+      const body = { name: formData.name, description: formData.description, parentId: formData.parentId, headId: head?.id || '' };
+      return editing
+        ? departmentsApi.update(editing.id, body)
+        : departmentsApi.create({ ...body, code: formData.code, parentId: body.parentId || undefined, headId: body.headId || undefined });
+    },
     onSuccess: () => {
-      toast.success('Department created successfully');
+      toast.success(editing ? 'Department saved' : 'Department created successfully');
       queryClient.invalidateQueries({ queryKey: ['departments'] });
-      setIsAddOpen(false);
-      resetForm();
+      closeForm();
     },
-    onError: () => {
-      toast.error('Failed to create department');
-    },
+    onError: (error) => toast.error(apiError(error, editing ? 'The department could not be saved' : 'Failed to create department')),
   });
 
   // Delete department mutation
@@ -110,11 +123,26 @@ export default function DepartmentsPage() {
     onSuccess: () => {
       toast.success('Department deleted successfully');
       queryClient.invalidateQueries({ queryKey: ['departments'] });
+      setDeleting(null);
     },
-    onError: () => {
-      toast.error('Failed to delete department');
+    onError: (error) => {
+      toast.error(apiError(error, 'Failed to delete department'));
+      setDeleting(null);
     },
   });
+
+  const closeForm = () => {
+    setIsAddOpen(false);
+    setEditing(null);
+    setHead(null);
+    resetForm();
+  };
+  const startEdit = (dept: Department) => {
+    setFormData({ name: dept.name, code: dept.code, description: dept.description || '', parentId: dept.parentId || '' });
+    setHead(dept.head || null);
+    setEditing(dept);
+    setIsAddOpen(true);
+  };
 
   const resetForm = () => {
     setFormData({
@@ -127,7 +155,7 @@ export default function DepartmentsPage() {
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    createMutation.mutate({ ...formData, parentId: formData.parentId || undefined });
+    saveMutation.mutate();
   };
 
   const toggleExpand = (id: string) => {
@@ -142,14 +170,18 @@ export default function DepartmentsPage() {
     });
   };
 
-  // Build department tree
-  const buildTree = (depts: Department[], parentId: string | null = null): Department[] => {
-    return depts
-      .filter((d) => (d.parentId ?? null) === parentId)
-      .map((dept) => ({
-        ...dept,
-        children: buildTree(depts, dept.id),
-      }));
+  // Build department tree. A department whose parent is missing, hidden or part of a loop is
+  // shown at the top rather than dropped.
+  const buildTree = (depts: Department[]): Department[] => {
+    const placed = new Set<string>();
+    const place = (dept: Department): Department => {
+      placed.add(dept.id);
+      return { ...dept, children: depts.filter((d) => d.parentId === dept.id && !placed.has(d.id)).map(place) };
+    };
+    const ids = new Set(depts.map((d) => d.id));
+    const tops = depts.filter((d) => !d.parentId || !ids.has(d.parentId)).map(place);
+    for (const dept of depts) if (!placed.has(dept.id)) tops.push(place(dept));
+    return tops;
   };
 
   const departmentTree = buildTree(departments);
@@ -172,8 +204,8 @@ export default function DepartmentsPage() {
     const isExpanded = expandedDepts.has(dept.id);
 
     return (
-      <>
-        <tr key={dept.id}>
+      <Fragment key={dept.id}>
+        <tr>
           <td>
             <div className="flex items-center gap-2" style={{ paddingLeft: `${level * 24}px` }}>
               {hasChildren ? (
@@ -214,30 +246,33 @@ export default function DepartmentsPage() {
             </div>
           </td>
           <td>
-            <DropdownMenu>
-              <DropdownMenuTrigger asChild>
-                <Button variant="ghost" size="sm">
-                  <MoreVertical className="h-4 w-4" />
-                </Button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="end">
-                <DropdownMenuItem>
-                  <Edit className="h-4 w-4 mr-2" />
-                  Edit
-                </DropdownMenuItem>
-                <DropdownMenuItem
-                  className="text-red-600"
-                  onClick={() => deleteMutation.mutate(dept.id)}
-                >
-                  <Trash2 className="h-4 w-4 mr-2" />
-                  Delete
-                </DropdownMenuItem>
-              </DropdownMenuContent>
-            </DropdownMenu>
+            {(canEdit || canDelete) && (
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <Button variant="ghost" size="sm" aria-label={`Actions for ${dept.name}`}>
+                    <MoreVertical className="h-4 w-4" />
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end">
+                  {canEdit && (
+                    <DropdownMenuItem onClick={() => startEdit(dept)}>
+                      <Edit className="h-4 w-4 mr-2" />
+                      Edit
+                    </DropdownMenuItem>
+                  )}
+                  {canDelete && (
+                    <DropdownMenuItem className="text-red-600" onClick={() => setDeleting(dept)}>
+                      <Trash2 className="h-4 w-4 mr-2" />
+                      Delete
+                    </DropdownMenuItem>
+                  )}
+                </DropdownMenuContent>
+              </DropdownMenu>
+            )}
           </td>
         </tr>
         {hasChildren && isExpanded && dept.children?.map((child) => renderDepartmentRow(child, level + 1))}
-      </>
+      </Fragment>
     );
   };
 
@@ -286,26 +321,28 @@ export default function DepartmentsPage() {
         {/* Main Content */}
         <Card>
           <CardHeader className="border-b">
-            <div className="flex items-center justify-between">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
                 <CardTitle>Department Structure</CardTitle>
                 <CardDescription>
                   View and manage organizational hierarchy
                 </CardDescription>
               </div>
-              <Dialog open={isAddOpen} onOpenChange={setIsAddOpen}>
-                <DialogTrigger asChild>
-                  <Button>
-                    <Plus className="h-4 w-4 mr-2" />
-                    Add Department
-                  </Button>
-                </DialogTrigger>
+              <Dialog open={isAddOpen} onOpenChange={(open) => (open ? setIsAddOpen(true) : closeForm())}>
+                {hasPermission('departments:create') && (
+                  <DialogTrigger asChild>
+                    <Button>
+                      <Plus className="h-4 w-4 mr-2" />
+                      Add Department
+                    </Button>
+                  </DialogTrigger>
+                )}
                 <DialogContent>
                   <form onSubmit={handleSubmit}>
                     <DialogHeader>
-                      <DialogTitle>Add New Department</DialogTitle>
+                      <DialogTitle>{editing ? `Edit ${editing.name}` : 'Add New Department'}</DialogTitle>
                       <DialogDescription>
-                        Create a new department in your organization
+                        {editing ? 'The code stays the same, because imports use it to find the department' : 'Create a new department in your organization'}
                       </DialogDescription>
                     </DialogHeader>
                     <div className="grid gap-4 py-4">
@@ -331,6 +368,7 @@ export default function DepartmentsPage() {
                             setFormData({ ...formData, code: e.target.value.toUpperCase() })
                           }
                           required
+                          disabled={!!editing}
                         />
                       </div>
                       <div className="grid gap-2">
@@ -341,12 +379,12 @@ export default function DepartmentsPage() {
                             setFormData({ ...formData, parentId: value === NO_PARENT ? '' : value })
                           }
                         >
-                          <SelectTrigger>
+                          <SelectTrigger id="parentId">
                             <SelectValue placeholder="Select parent (optional)" />
                           </SelectTrigger>
                           <SelectContent>
                             <SelectItem value={NO_PARENT}>No Parent</SelectItem>
-                            {departments.map((dept) => (
+                            {departments.filter((dept) => dept.id !== editing?.id).map((dept) => (
                               <SelectItem key={dept.id} value={dept.id}>
                                 {dept.name}
                               </SelectItem>
@@ -354,6 +392,12 @@ export default function DepartmentsPage() {
                           </SelectContent>
                         </Select>
                       </div>
+                      {hasPermission('employees:read') && (
+                        <div className="grid gap-2">
+                          <Label htmlFor="head">Head of department</Label>
+                          <EmployeeSelect id="head" value={head} onChange={setHead} placeholder="Type a name (optional)" />
+                        </div>
+                      )}
                       <div className="grid gap-2">
                         <Label htmlFor="description">Description</Label>
                         <Input
@@ -370,12 +414,12 @@ export default function DepartmentsPage() {
                       <Button
                         type="button"
                         variant="outline"
-                        onClick={() => setIsAddOpen(false)}
+                        onClick={closeForm}
                       >
                         Cancel
                       </Button>
-                      <Button type="submit" disabled={createMutation.isPending}>
-                        {createMutation.isPending ? 'Creating...' : 'Create Department'}
+                      <Button type="submit" disabled={saveMutation.isPending}>
+                        {saveMutation.isPending ? 'Saving...' : editing ? 'Save changes' : 'Create Department'}
                       </Button>
                     </DialogFooter>
                   </form>
@@ -398,7 +442,7 @@ export default function DepartmentsPage() {
             </div>
 
             {/* Table */}
-            <table className="data-table">
+            <div className="overflow-x-auto"><table className="data-table">
               <thead className="table-header">
                 <tr>
                   <th>Department</th>
@@ -419,7 +463,7 @@ export default function DepartmentsPage() {
                 ) : filteredDepartments.length === 0 ? (
                   <tr>
                     <td colSpan={6} className="text-center py-8 text-muted-foreground">
-                      No departments found
+                      {isError ? 'The departments could not be loaded.' : 'No departments found'}
                     </td>
                   </tr>
                 ) : search ? (
@@ -428,7 +472,7 @@ export default function DepartmentsPage() {
                   (filteredDepartments as Department[]).map((dept) => renderDepartmentRow(dept))
                 )}
               </tbody>
-            </table>
+            </table></div>
           </CardContent>
         </Card>
 
@@ -475,6 +519,15 @@ export default function DepartmentsPage() {
           </CardContent>
         </Card>
       </div>
+
+      <ConfirmDialog
+        open={!!deleting}
+        title={deleting ? `Delete ${deleting.name}?` : 'Delete department?'}
+        description="This cannot be undone. A department that still has employees or departments under it cannot be deleted."
+        pending={deleteMutation.isPending}
+        onConfirm={() => deleting && deleteMutation.mutate(deleting.id)}
+        onClose={() => setDeleting(null)}
+      />
     </div>
   );
 }

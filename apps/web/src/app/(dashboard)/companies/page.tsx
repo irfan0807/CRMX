@@ -12,6 +12,7 @@ import { Label } from '@/components/ui/label';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { tenantsApi } from '@/lib/api';
 import { useAuthStore } from '@/store/auth.store';
+import { apiError } from '@/lib/errors';
 
 const TIERS = ['STARTER', 'PROFESSIONAL', 'ENTERPRISE', 'UNLIMITED'];
 const STATUSES = ['ACTIVE', 'PAST_DUE', 'SUSPENDED', 'CANCELLED'];
@@ -29,8 +30,6 @@ interface Company {
   _count?: { employees: number; users: number; departments: number; admins: number };
 }
 
-type ApiErr = { response?: { data?: { error?: string; message?: string } } };
-const errText = (e: unknown, fallback: string) => (e as ApiErr).response?.data?.error || (e as ApiErr).response?.data?.message || fallback;
 
 function Admins({ company }: { company: Company }) {
   const queryClient = useQueryClient();
@@ -44,12 +43,12 @@ function Admins({ company }: { company: Company }) {
   const add = useMutation({
     mutationFn: () => tenantsApi.addAdmin(company._id, form),
     onSuccess: () => { toast.success('Admin added. Share the sign-in privately with them.'); setForm({ email: '', firstName: '', lastName: '', password: '' }); refresh(); },
-    onError: (e) => toast.error(errText(e, "Couldn't add the admin")),
+    onError: (e) => toast.error(apiError(e, "Couldn't add the admin")),
   });
   const remove = useMutation({
     mutationFn: (userId: string) => tenantsApi.removeAdmin(company._id, userId),
     onSuccess: () => { toast.success('Admin removed and signed out'); refresh(); },
-    onError: (e) => toast.error(errText(e, "Couldn't remove the admin")),
+    onError: (e) => toast.error(apiError(e, "Couldn't remove the admin")),
   });
   return (
     <div className="space-y-3 border-t pt-3">
@@ -98,12 +97,12 @@ function CompanyCard({ company }: { company: Company }) {
         ...extra,
       }),
     onSuccess: () => { toast.success('Saved'); queryClient.invalidateQueries({ queryKey: ['tenants'] }); },
-    onError: (e) => toast.error(errText(e, "Couldn't save")),
+    onError: (e) => toast.error(apiError(e, "Couldn't save")),
   });
   const switchOn = useMutation({
     mutationFn: (isActive: boolean) => tenantsApi.update(company._id, { isActive }),
     onSuccess: (_r, isActive) => { toast.success(isActive ? 'Switched back on' : 'Switched off: everyone there is signed out'); queryClient.invalidateQueries({ queryKey: ['tenants'] }); },
-    onError: (e) => toast.error(errText(e, "Couldn't change it")),
+    onError: (e) => toast.error(apiError(e, "Couldn't change it")),
   });
   const used = company._count?.employees ?? 0;
   const limit = company.maxEmployees ?? 0;
@@ -210,7 +209,7 @@ export default function CompaniesPage() {
       setCreating(false);
       queryClient.invalidateQueries({ queryKey: ['tenants'] });
     },
-    onError: (e) => toast.error(errText(e, "Couldn't create the company")),
+    onError: (e) => toast.error(apiError(e, "Couldn't create the company")),
   });
 
   if (!hasPermission('tenants:manage')) {

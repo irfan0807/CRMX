@@ -1,3 +1,4 @@
+import { randomBytes } from 'crypto';
 import bcrypt from 'bcryptjs';
 import { connectDB, disconnectDB } from './connection';
 import {
@@ -15,6 +16,10 @@ import {
 } from './models';
 
 async function main() {
+  // Demo people and an owner account have no place on a customer server.
+  if (process.env.NODE_ENV === 'production') {
+    throw new Error('Refusing to seed demo data with NODE_ENV=production. Use the API create-platform-owner script.');
+  }
   console.log('🌱 Starting database seed...\n');
 
   await connectDB();
@@ -29,9 +34,9 @@ async function main() {
       settings: {
         theme: 'light',
         language: 'en',
-        timezone: 'UTC',
-        dateFormat: 'YYYY-MM-DD',
-        currency: 'USD',
+        timezone: 'Asia/Kolkata',
+        dateFormat: 'DD-MM-YYYY',
+        currency: 'INR',
       },
       plan: 'ENTERPRISE',
       isActive: true,
@@ -62,7 +67,7 @@ async function main() {
         'analytics:read', 'analytics:manage',
         'workflows:read', 'workflows:manage',
         'announcements:manage', 'policies:manage', 'holidays:manage',
-        'audit:read',
+        'audit:read', 'settings:manage',
         'tenants:read', 'tenants:manage',
       ],
       isSystem: true,
@@ -80,13 +85,13 @@ async function main() {
         'employees:read', 'employees:write',
         'departments:read', 'departments:write',
         'attendance:read', 'attendance:write', 'attendance:approve',
-        'leaves:read', 'leaves:write', 'leaves:approve',
+        'leaves:read', 'leaves:write', 'leaves:approve', 'leaves:manage',
         'payroll:read', 'payroll:write',
-        'performance:read', 'performance:write',
-        'documents:read', 'documents:write',
+        'performance:read', 'performance:write', 'performance:manage',
+        'documents:read', 'documents:write', 'documents:manage',
         'assets:read',
         'analytics:read',
-        'announcements:manage',
+        'announcements:manage', 'holidays:manage',
       ],
       isSystem: true,
     },
@@ -175,7 +180,7 @@ async function main() {
     { upsert: true, new: true }
   );
 
-  const ctoDesig = await Designation.findOneAndUpdate(
+  await Designation.findOneAndUpdate(
     { tenantId: tenant._id, code: 'CTO' },
     {
       tenantId: tenant._id,
@@ -259,7 +264,14 @@ async function main() {
   console.log('✅ Asset categories created');
 
   // Hash password
-  const passwordHash = await bcrypt.hash('Admin@123', 12);
+  // The demo accounts' password comes from SEED_ADMIN_PASSWORD; without it a random one is made
+  // and shown once. There is no built-in password.
+  const chosen = process.env.SEED_ADMIN_PASSWORD;
+  if (chosen !== undefined && chosen.length < 8) {
+    throw new Error('SEED_ADMIN_PASSWORD needs at least 8 characters');
+  }
+  const adminPassword = chosen || `${randomBytes(12).toString('base64url')}a1!A`;
+  const passwordHash = await bcrypt.hash(adminPassword, 12);
 
   // Create admin employee
   let adminEmployee = await Employee.findOne({ tenantId: tenant._id, email: 'admin@demo.crmx.com' });
@@ -279,6 +291,7 @@ async function main() {
 
   // Create admin user
   let adminUser = await User.findOne({ tenantId: tenant._id, email: 'admin@demo.crmx.com' });
+  const adminExisted = Boolean(adminUser);
   if (!adminUser) {
     adminUser = await User.create({
       tenantId: tenant._id,
@@ -294,7 +307,8 @@ async function main() {
   }
   console.log('✅ Admin user created');
   console.log('   📧 Email: admin@demo.crmx.com');
-  console.log('   🔑 Password: Admin@123');
+  if (adminExisted) console.log('   🔑 Password: unchanged (the account already existed)');
+  else console.log(chosen ? '   🔑 Password: from SEED_ADMIN_PASSWORD' : `   🔑 Password (shown once): ${adminPassword}`);
 
   // Create sample employees
   const sampleEmployees = [
@@ -367,7 +381,7 @@ async function main() {
       tenantId: tenant._id,
       payFrequency: 'MONTHLY',
       payDay: 25,
-      currency: 'USD',
+      currency: 'INR',
       overtimeMultiplier: 1.5,
       workingDaysPerWeek: 5,
       workingHoursPerDay: 8,

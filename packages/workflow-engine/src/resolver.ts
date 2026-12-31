@@ -5,7 +5,6 @@
 
 import { 
   ApproverConfig, 
-  ApproverType, 
   PendingApprover,
   WorkflowStep,
 } from './types';
