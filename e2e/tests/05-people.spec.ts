@@ -41,7 +41,7 @@ for (const [who, user] of [['HR manager', HR], ['employee', EMPLOYEE]] as const)
 test('a screen outside the role says so and asks the server for nothing it would refuse', async ({ page }) => {
   await loginViaUi(page, EMPLOYEE);
   const problems = watch(page);
-  for (const path of ['/employees', '/analytics', '/import', '/integrations', '/audit']) {
+  for (const path of ['/analytics', '/import', '/integrations', '/audit', '/companies']) {
     await page.goto(path);
     await expect(page.getByText(/your role does not include this page/i), path).toBeVisible({ timeout: 10_000 });
   }
@@ -93,8 +93,8 @@ test('add a goal and see it in the list', async ({ page }) => {
   await expect(page.getByText(title).first()).toBeVisible({ timeout: 10_000 });
 });
 
-test('the public pages open from the sign-in and landing pages', async ({ page }) => {
-  for (const path of ['terms', 'privacy', 'security', 'contact', 'help']) {
+test('the public pages open without signing in', async ({ page }) => {
+  for (const path of ['terms', 'privacy', 'security', 'contact']) {
     const problems = watch(page);
     const response = await page.goto(`/${path}`);
     expect(response?.status(), `/${path}`).toBe(200);

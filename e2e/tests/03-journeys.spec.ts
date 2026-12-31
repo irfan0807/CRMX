@@ -121,10 +121,9 @@ test.describe('import', () => {
     await loginViaUi(page);
     const problems = watch(page);
     await page.locator('a[href="/import"]').first().click();
-    await page.getByRole('tab', { name: 'Templates' }).click();
-    const btn = page.getByRole('button', { name: /download template/i }).first();
-    await btn.click();
-    await page.waitForTimeout(1500);
+    const download = page.waitForEvent('download', { timeout: 15_000 });
+    await page.getByRole('button', { name: /download a blank template/i }).click();
+    expect((await download).suggestedFilename()).toMatch(/\.(csv|xlsx)$/);
     console.log('IMPORT PROBLEMS', JSON.stringify(problems));
     expect(problems.filter((p) => p.kind.startsWith('HTTP'))).toEqual([]);
   });
