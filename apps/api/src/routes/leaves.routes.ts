@@ -5,7 +5,9 @@ import { db, paginate } from '../config/database';
 import { validate } from '../middleware/validate';
 import { authenticate, requirePermissions, AuthRequest, hasFullAccess, hasPermission } from '../middleware/auth';
 import { NotFoundError, BadRequestError, ForbiddenError, ConflictError } from '../middleware/errorHandler';
-import { countLeaveDays, ensureBalance, reportIds } from '../services/leave-days';
+import { balancesFor, countLeaveDays, ensureBalance, reportIds } from '../services/leave-days';
+import { applyLeaveDecision, balanceKey } from '../services/leave-decision';
+import { ownAndTeamIds } from '../services/access-scope';
 
 
 const LEAVE_POPULATE = [
@@ -15,13 +17,6 @@ const LEAVE_POPULATE = [
 const router: ReturnType<typeof Router> = Router();
 
 router.use(authenticate);
-
-/** The caller plus everyone who reports to them. */
-async function visibleEmployeeIds(req: AuthRequest): Promise<string[]> {
-  if (!req.user!.employeeId) return [];
-  const reports = await reportIds(req.user!.tenantId, req.user!.employeeId);
-  return [String(req.user!.employeeId), ...reports];
-}
 
 /** Whether the caller may approve or reject this employee's leave. */
 async function assertCanDecide(req: AuthRequest, leave: any) {
@@ -34,12 +29,6 @@ async function assertCanDecide(req: AuthRequest, leave: any) {
     throw new ForbiddenError("Only the employee's manager or HR can decide this request");
   }
 }
-
-const balanceKey = (leave: any) => ({
-  employeeId: leave.employeeId,
-  leaveTypeId: leave.leaveTypeId,
-  year: dayjs(leave.startDate).year(),
-});
 
 // ============ Leave Types ============
 
@@ -164,7 +153,7 @@ router.get(
 
     // HR and admins see the whole company; a manager sees their own team and themselves.
     if (!hasFullAccess(req, 'leaves')) {
-      const visible = await visibleEmployeeIds(req);
+      const visible = await ownAndTeamIds(req);
       if (employeeId && !visible.includes(String(employeeId))) throw new ForbiddenError('You can only see leave for yourself and your team');
       filter.employeeId = employeeId ? employeeId : { $in: visible };
     } else if (employeeId) {
@@ -217,7 +206,7 @@ router.get('/my', async (req: AuthRequest, res) => {
 
   const result = await paginate(
     db.LeaveRequest,
-    { employeeId: req.user!.employeeId },
+    { tenantId: req.user!.tenantId, employeeId: req.user!.employeeId },
     page,
     limit,
     { sort: { createdAt: -1 }, populate: LEAVE_POPULATE }
@@ -242,12 +231,7 @@ router.get('/my/balances', async (req: AuthRequest, res) => {
 
   const year = parseInt(req.query.year as string) || new Date().getFullYear();
 
-  const balances = await db.LeaveBalance.find({
-    employeeId: req.user!.employeeId,
-    year,
-  }).populate('leaveTypeId');
-
-  res.json(balances);
+  res.json(await balancesFor(req.user!.tenantId, req.user!.employeeId, year));
 });
 
 /**
@@ -266,12 +250,7 @@ router.get('/balances', async (req: AuthRequest, res) => {
 
   const year = parseInt(req.query.year as string) || new Date().getFullYear();
 
-  const balances = await db.LeaveBalance.find({
-    employeeId: req.user!.employeeId,
-    year,
-  }).populate('leaveTypeId');
-
-  res.json(balances);
+  res.json(await balancesFor(req.user!.tenantId, req.user!.employeeId, year));
 });
 
 router.get('/requests', async (req: AuthRequest, res) => {
@@ -516,28 +495,9 @@ async function decideLeave(req: AuthRequest, decision: 'APPROVED' | 'REJECTED') 
   }
   await assertCanDecide(req, leave);
 
-  // Only one decision wins, even when two approvers click at the same moment.
-  const updated = await db.LeaveRequest.findOneAndUpdate(
-    { _id: leave._id, tenantId: req.user!.tenantId, status: 'PENDING' },
-    {
-      status: decision,
-      approverId: req.user!.id,
-      approverComment: req.body.comment,
-      approvedAt: new Date(),
-    },
-    { new: true },
-  ).populate('leaveTypeId');
-
-  if (!updated) {
-    throw new ConflictError(`This request was already ${String(leave.status).toLowerCase()}`);
-  }
-
-  const days = Number(leave.totalDays);
-  await db.LeaveBalance.updateOne(
-    balanceKey(leave),
-    { $inc: decision === 'APPROVED' ? { used: days, pending: -days } : { pending: -days } },
-  );
-  return updated;
+  return applyLeaveDecision({
+    tenantId: req.user!.tenantId, leaveId: leave._id, decision, approverId: req.user!.id, comment: req.body.comment,
+  });
 }
 
 router.post(
@@ -604,24 +564,37 @@ router.post(
  *     security:
  *       - bearerAuth: []
  */
-router.get('/calendar/view', requirePermissions('leaves:read'), async (req: AuthRequest, res) => {
+router.get('/calendar/view', async (req: AuthRequest, res) => {
   const startDate = req.query.startDate as string || dayjs().startOf('month').format('YYYY-MM-DD');
   const endDate = req.query.endDate as string || dayjs().endOf('month').format('YYYY-MM-DD');
+  if (!dayjs(startDate).isValid() || !dayjs(endDate).isValid()) throw new BadRequestError('Invalid date');
+
+  // HR sees every request in full. Everyone else sees their own and their team's in full, and, with
+  // leaves:read, who else is away and when: not why, not which kind of leave, and not unapproved requests.
+  const everything = hasFullAccess(req, 'leaves') || hasPermission(req, 'leaves:read-all');
+  const full = everything ? [] : await ownAndTeamIds(req);
+  const who: Record<string, any>[] = everything ? [{}] : [{ employeeId: { $in: full }, status: { $in: ['APPROVED', 'PENDING'] } }];
+  if (!everything && hasPermission(req, 'leaves:read')) who.push({ status: 'APPROVED' });
 
   const leaves = await db.LeaveRequest.find({
     tenantId: req.user!.tenantId,
     status: { $in: ['APPROVED', 'PENDING'] },
-    $or: [
-      { startDate: { $gte: new Date(startDate), $lte: new Date(endDate) } },
-      { endDate: { $gte: new Date(startDate), $lte: new Date(endDate) } },
-      { startDate: { $lte: new Date(startDate) }, endDate: { $gte: new Date(endDate) } },
-    ],
+    startDate: { $lte: new Date(endDate) },
+    endDate: { $gte: new Date(startDate) },
+    $or: who,
   })
     .populate('employeeId', 'firstName lastName avatar departmentId')
     .populate('leaveTypeId', 'name color')
-    .sort({ startDate: 1 });
+    .sort({ startDate: 1 })
+    .lean();
 
-  res.json(leaves);
+  res.json(leaves.map((l: any) => {
+    if (everything || full.includes(String(l.employeeId?._id))) return l;
+    return {
+      _id: l._id, employeeId: l.employeeId, startDate: l.startDate, endDate: l.endDate,
+      totalDays: l.totalDays, isHalfDay: l.isHalfDay, status: l.status,
+    };
+  }));
 });
 
 export default router;

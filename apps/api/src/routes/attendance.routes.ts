@@ -1,15 +1,22 @@
 import { Router } from 'express';
 import { body, query } from 'express-validator';
 import dayjs from 'dayjs';
+import { Types } from 'mongoose';
 import { tenantToday } from '../services/tenant-time';
 import { db, paginate } from '../config/database';
 import { validate } from '../middleware/validate';
 import { authenticate, requirePermissions, AuthRequest } from '../middleware/auth';
-import { NotFoundError, BadRequestError } from '../middleware/errorHandler';
+import { BadRequestError, ForbiddenError } from '../middleware/errorHandler';
+import { ownAndTeamIds, seesWholeCompany } from '../services/access-scope';
 
 const router: ReturnType<typeof Router> = Router();
 
 router.use(authenticate);
+
+const STATUSES = ['PRESENT', 'ABSENT', 'HALF_DAY', 'LATE', 'EARLY_LEAVE', 'ON_LEAVE', 'HOLIDAY', 'WEEKEND', 'WORK_FROM_HOME'];
+
+/** HR sees the whole company; everyone else with attendance:read sees themselves and their team. */
+const seesEveryone = (req: AuthRequest) => seesWholeCompany(req, 'attendance', 'attendance:update');
 
 /**
  * @swagger
@@ -40,7 +47,13 @@ router.get(
       tenantId: req.user!.tenantId,
     };
 
-    if (employeeId) filter.employeeId = employeeId;
+    if (seesEveryone(req)) {
+      if (employeeId) filter.employeeId = employeeId;
+    } else {
+      const visible = await ownAndTeamIds(req);
+      if (employeeId && !visible.includes(String(employeeId))) throw new ForbiddenError('You can only see attendance for yourself and your team');
+      filter.employeeId = employeeId || { $in: visible };
+    }
     if (status) filter.status = status;
     if (startDate || endDate) {
       filter.date = {};
@@ -89,6 +102,7 @@ router.get('/my', async (req: AuthRequest, res) => {
   const endDate = req.query.endDate as string || dayjs().endOf('month').format('YYYY-MM-DD');
 
   const filter = {
+    tenantId: req.user!.tenantId,
     employeeId: req.user!.employeeId,
     date: {
       $gte: new Date(startDate),
@@ -106,6 +120,84 @@ router.get('/my', async (req: AuthRequest, res) => {
 
   res.json(result);
 });
+
+/**
+ * @swagger
+ * /attendance/today:
+ *   get:
+ *     tags: [Attendance]
+ *     summary: Today's date at the company, and my own record for it
+ *     security:
+ *       - bearerAuth: []
+ */
+router.get('/today', async (req: AuthRequest, res) => {
+  const date = await tenantToday(req.user!.tenantId);
+  const record = req.user!.employeeId
+    ? await db.AttendanceRecord.findOne({ tenantId: req.user!.tenantId, employeeId: req.user!.employeeId, date: new Date(date) })
+    : null;
+  res.json({ date, hasEmployeeProfile: Boolean(req.user!.employeeId), record });
+});
+
+/**
+ * @swagger
+ * /attendance/report:
+ *   get:
+ *     tags: [Attendance]
+ *     summary: One month of attendance by day, department and person, for the people the caller may see
+ *     security:
+ *       - bearerAuth: []
+ */
+router.get(
+  '/report',
+  requirePermissions('attendance:read'),
+  validate([query('month').optional().matches(/^\d{4}-(0[1-9]|1[0-2])$/)]),
+  async (req: AuthRequest, res) => {
+    const month = (req.query.month as string) || (await tenantToday(req.user!.tenantId)).slice(0, 7);
+    const start = new Date(`${month}-01`);
+    const end = new Date(Date.UTC(start.getUTCFullYear(), start.getUTCMonth() + 1, 1));
+    const match: any = {
+      tenantId: new Types.ObjectId(req.user!.tenantId),
+      date: { $gte: start, $lt: end },
+      // Days nobody was expected to come in say nothing about attendance.
+      status: { $nin: ['HOLIDAY', 'WEEKEND', 'ON_LEAVE'] },
+    };
+    if (!seesEveryone(req)) match.employeeId = { $in: (await ownAndTeamIds(req)).map((id) => new Types.ObjectId(id)) };
+
+    const came = { $sum: { $cond: [{ $eq: ['$status', 'ABSENT'] }, 0, 1] } };
+    const [byDay, byPerson] = await Promise.all([
+      db.AttendanceRecord.aggregate([
+        { $match: match },
+        { $group: { _id: { $dateToString: { format: '%Y-%m-%d', date: '$date' } }, records: { $sum: 1 }, came } },
+        { $sort: { _id: 1 } },
+      ]),
+      db.AttendanceRecord.aggregate([
+        { $match: match },
+        { $group: { _id: '$employeeId', records: { $sum: 1 }, came, late: { $sum: { $cond: [{ $eq: ['$status', 'LATE'] }, 1, 0] } } } },
+        { $lookup: { from: 'employees', localField: '_id', foreignField: '_id', as: 'e' } },
+        { $unwind: '$e' },
+        { $match: { 'e.deletedAt': null } },
+        { $lookup: { from: 'departments', localField: 'e.departmentId', foreignField: '_id', as: 'd' } },
+        { $project: { records: 1, came: 1, late: 1, name: { $concat: ['$e.firstName', ' ', '$e.lastName'] }, department: { $ifNull: [{ $first: '$d.name' }, 'No department'] } } },
+        { $sort: { name: 1 } },
+      ]),
+    ]);
+
+    const departments = new Map<string, { records: number; came: number }>();
+    for (const p of byPerson) {
+      const d = departments.get(p.department) || { records: 0, came: 0 };
+      departments.set(p.department, { records: d.records + p.records, came: d.came + p.came });
+    }
+    const rate = (r: { records: number; came: number }) => Math.round((r.came / r.records) * 1000) / 10;
+    const person = (p: any) => ({ id: String(p._id), name: p.name, department: p.department });
+    res.json({
+      month,
+      days: byDay.map((d: any) => ({ date: d._id, records: d.records, rate: rate(d) })),
+      departments: [...departments].map(([name, d]) => ({ name, rate: rate(d) })).sort((a, b) => b.rate - a.rate),
+      late: byPerson.filter((p: any) => p.late > 0).sort((a: any, b: any) => b.late - a.late).slice(0, 10).map((p: any) => ({ ...person(p), late: p.late })),
+      fullAttendance: byPerson.filter((p: any) => p.came === p.records).map((p: any) => ({ ...person(p), days: p.records })),
+    });
+  },
+);
 
 /**
  * @swagger
@@ -251,7 +343,7 @@ router.post(
   validate([
     body('employeeId').notEmpty(),
     body('date').isISO8601(),
-    body('status').isIn(['PRESENT', 'ABSENT', 'HALF_DAY', 'LATE', 'EARLY_LEAVE', 'ON_LEAVE', 'HOLIDAY', 'WEEKEND', 'WORK_FROM_HOME']),
+    body('status').isIn(STATUSES),
     body('clockIn').optional().isISO8601(),
     body('clockOut').optional().isISO8601(),
     body('workHours').optional().isFloat({ min: 0, max: 24 }),
@@ -296,6 +388,17 @@ router.post(
   },
 );
 
+/** What is wrong with one row of a bulk upload, or an empty string. The same rules as a single record. */
+function bulkRowProblem(r: any): string {
+  const badDate = (v: unknown) => Number.isNaN(new Date(v as any).getTime());
+  if (!r.date || badDate(r.date)) return 'Invalid date';
+  if (!STATUSES.includes(r.status)) return `Invalid status. Use one of ${STATUSES.join(', ')}`;
+  if ((r.clockIn && badDate(r.clockIn)) || (r.clockOut && badDate(r.clockOut))) return 'Invalid clock-in or clock-out time';
+  const hours = [r.workHours, r.overtime ?? r.overtimeHours];
+  if (hours.some((h) => h !== undefined && h !== null && !(Number(h) >= 0 && Number(h) <= 24))) return 'Hours must be between 0 and 24';
+  return '';
+}
+
 /**
  * @swagger
  * /attendance/bulk:
@@ -319,6 +422,7 @@ router.post(
     const ownEmployees = await db.Employee.find({
       _id: { $in: requestedIds },
       tenantId: req.user!.tenantId,
+      deletedAt: null,
     }).select('_id').lean();
     const allowed = new Set(ownEmployees.map((e: any) => String(e._id)));
 
@@ -326,6 +430,12 @@ router.post(
       if (!allowed.has(String(record.employeeId))) {
         results.failed++;
         results.errors.push({ employeeId: record.employeeId, date: record.date, error: 'Employee not found' });
+        continue;
+      }
+      const problem = bulkRowProblem(record);
+      if (problem) {
+        results.failed++;
+        results.errors.push({ employeeId: record.employeeId, date: record.date, error: problem });
         continue;
       }
       try {
@@ -348,7 +458,7 @@ router.post(
               source: 'MANUAL',
             },
           },
-          { upsert: true, new: true }
+          { upsert: true, new: true, runValidators: true }
         );
         results.success++;
       } catch (error: any) {
@@ -389,8 +499,12 @@ router.get('/summary', requirePermissions('attendance:read'), async (req: AuthRe
 
   // If departmentId is specified, we need to find employees first
   if (departmentId) {
-    const employees = await db.Employee.find({ departmentId }).select('_id');
+    const employees = await db.Employee.find({ tenantId: req.user!.tenantId, departmentId }).select('_id');
     filter.employeeId = { $in: employees.map((e: any) => e._id) };
+  }
+  if (!seesEveryone(req)) {
+    const visible = await ownAndTeamIds(req);
+    filter.employeeId = { $in: departmentId ? filter.employeeId.$in.filter((id: any) => visible.includes(String(id))) : visible };
   }
 
   const [totalRecords, statusCounts, avgWorkHoursResult] = await Promise.all([

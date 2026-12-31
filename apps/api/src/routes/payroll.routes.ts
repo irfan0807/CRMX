@@ -5,9 +5,10 @@ import dayjs from 'dayjs';
 import { db, paginate } from '../config/database';
 import { validate } from '../middleware/validate';
 import { authenticate, requirePermissions, AuthRequest, hasPermission } from '../middleware/auth';
-import { NotFoundError, BadRequestError, ForbiddenError, ConflictError } from '../middleware/errorHandler';
+import { NotFoundError, BadRequestError, ConflictError } from '../middleware/errorHandler';
 import { calculatePayslip } from '../services/payroll-calc';
 import { buildPayslipPdf } from '../services/payslip-pdf';
+import { setSalary } from '../services/salary';
 
 const router: ReturnType<typeof Router> = Router();
 
@@ -177,37 +178,12 @@ router.post(
       effectiveTo,
     } = req.body;
 
-    // Verify employee exists
-    const employee = await db.Employee.findOne({
-      _id: employeeId,
-      tenantId: req.user!.tenantId,
-    });
-
-    if (!employee) {
-      throw new NotFoundError('Employee not found');
-    }
-
-    // End the previous salary record the day before the new one starts
-    await db.SalaryRecord.updateMany(
-      {
-        tenantId: req.user!.tenantId,
-        employeeId,
-        effectiveFrom: { $lt: new Date(effectiveFrom) },
-        $or: [{ effectiveTo: null }, { effectiveTo: { $gte: new Date(effectiveFrom) } }],
-      },
-      {
-        effectiveTo: dayjs(effectiveFrom).subtract(1, 'day').toDate(),
-        status: 'SUPERSEDED',
-      }
-    );
-    const payrollConfig: any = await db.PayrollConfig.findOne({ tenantId: req.user!.tenantId }).select('currency').lean();
-
-    const salaryRecord = await db.SalaryRecord.create({
+    const salaryRecord = await setSalary({
       tenantId: req.user!.tenantId,
       employeeId,
       basicSalary,
-      currency: req.body.currency || payrollConfig?.currency || 'INR',
-      components: components || [],
+      components,
+      currency: req.body.currency,
       effectiveFrom: new Date(effectiveFrom),
       effectiveTo: effectiveTo ? new Date(effectiveTo) : null,
     });
@@ -235,6 +211,27 @@ router.post(
 );
 
 // ============ Payslips ============
+
+/** A live payslip that already pays this person for any day of the period. */
+function overlappingPayslip(tenantId: string, employeeId: unknown, start: Date, end: Date, savedBefore?: unknown) {
+  return db.Payslip.findOne({
+    tenantId,
+    employeeId: employeeId as any,
+    status: { $ne: 'CANCELLED' },
+    payPeriodStart: { $lte: end },
+    payPeriodEnd: { $gte: start },
+    ...(savedBefore ? { _id: { $lt: savedBefore as any } } : {}),
+  }).select('_id status payPeriodStart payPeriodEnd').lean();
+}
+const overlapMessage = (p: any) =>
+  `This person already has a payslip for ${dayjs(p.payPeriodStart).format('D MMM YYYY')} to ${dayjs(p.payPeriodEnd).format('D MMM YYYY')} (${String(p.status).toLowerCase()})`;
+
+/** Own payslips are shown once they are paid; drafts and approvals are for people with payroll access. */
+function mayOpenPayslip(req: AuthRequest, payslip: any): boolean {
+  if (hasPermission(req, 'payroll:read')) return true;
+  const owner = String(payslip.employeeId?._id ?? payslip.employeeId);
+  return Boolean(req.user!.employeeId) && owner === String(req.user!.employeeId) && payslip.status === 'PAID';
+}
 
 /**
  * @swagger
@@ -373,15 +370,9 @@ router.post(
       throw new NotFoundError('Employee not found');
     }
 
-    const existing = await db.Payslip.findOne({
-      tenantId,
-      employeeId,
-      payPeriodStart: new Date(payPeriodStart),
-      payPeriodEnd: new Date(payPeriodEnd),
-      status: { $ne: 'CANCELLED' },
-    }).select('_id status');
+    const existing = await overlappingPayslip(tenantId, employeeId, new Date(payPeriodStart), new Date(payPeriodEnd));
     if (existing) {
-      throw new ConflictError(`A payslip for this period already exists (${existing.status})`);
+      throw new ConflictError(overlapMessage(existing));
     }
 
     const oneTime = (req.body.oneTimeEarnings || []).map((e: any) => ({ name: String(e.name).trim(), amount: Number(e.amount) }));
@@ -412,6 +403,12 @@ router.post(
     } catch (e: any) {
       if (e?.code === 11000) throw new ConflictError('A payslip for this period already exists');
       throw e;
+    }
+    // Two requests for overlapping periods at the same moment: the one saved first stays.
+    const clash = await overlappingPayslip(tenantId, employeeId, new Date(payPeriodStart), new Date(payPeriodEnd), payslip._id);
+    if (clash) {
+      await db.Payslip.deleteOne({ _id: payslip._id });
+      throw new ConflictError(overlapMessage(clash));
     }
 
     // Populate employee data
@@ -445,6 +442,7 @@ router.get('/payslips/my', async (req: AuthRequest, res) => {
   }
 
   const filter = {
+    tenantId: req.user!.tenantId,
     employeeId: req.user!.employeeId,
     status: 'PAID',
   };
@@ -484,14 +482,8 @@ router.get('/payslips/:id', async (req: AuthRequest, res) => {
     },
   ]);
 
-  if (!payslip) {
+  if (!payslip || !mayOpenPayslip(req, payslip)) {
     throw new NotFoundError('Payslip not found');
-  }
-
-  // Only allow access to own payslip or with permission
-  const payslipEmployeeId = (payslip.employeeId as any)?._id?.toString() || payslip.employeeId?.toString();
-  if (payslipEmployeeId !== String(req.user!.employeeId) && !hasPermission(req, 'payroll:read')) {
-    throw new ForbiddenError('Not authorized to view this payslip');
   }
 
   res.json(payslip);
@@ -582,35 +574,44 @@ router.post(
   validate([body('month').matches(/^\d{4}-(0[1-9]|1[0-2])$/)]),
   async (req: AuthRequest, res) => {
     const tenantId = req.user!.tenantId;
-    const start = dayjs(`${req.body.month}-01`).startOf('month');
-    const end = start.endOf('month');
-    if (start.isAfter(dayjs().add(1, 'month'))) {
+    // Pay periods are calendar dates at UTC midnight, the same as single payslips use.
+    const [year, monthNo] = String(req.body.month).split('-').map(Number);
+    const start = new Date(Date.UTC(year, monthNo - 1, 1));
+    const end = new Date(Date.UTC(year, monthNo, 0));
+    if (dayjs(start).isAfter(dayjs().add(1, 'month'))) {
       throw new BadRequestError('Payroll can be run at most one month ahead');
     }
 
-    const employees = await db.Employee.find({ tenantId, deletedAt: null, hireDate: { $lte: end.toDate() } }).lean();
+    const employees = await db.Employee.find({ tenantId, deletedAt: null, hireDate: { $lte: new Date(end.getTime() + 86_399_999) } }).lean();
     const existing = await db.Payslip.find({
       tenantId,
-      payPeriodStart: start.toDate(),
-      payPeriodEnd: { $gte: start.toDate(), $lte: end.toDate() },
+      payPeriodStart: { $lte: new Date(end.getTime() + 86_399_999) },
+      payPeriodEnd: { $gte: start },
       status: { $ne: 'CANCELLED' },
-    }).select('employeeId').lean();
-    const done = new Set(existing.map((p) => String(p.employeeId)));
+    }).select('employeeId payPeriodStart payPeriodEnd status').lean();
+    const done = new Map(existing.map((p) => [String(p.employeeId), p]));
+    const day = (d: Date) => dayjs(d).format('YYYY-MM-DD');
 
     let created = 0;
     let alreadyDone = 0;
     let notOnRoll = 0;
     const failed: { employeeNumber: string; reason: string }[] = [];
     for (const employee of employees) {
-      if (done.has(String(employee._id))) { alreadyDone += 1; continue; }
+      const slip = done.get(String(employee._id));
+      if (slip) {
+        // Paid for the whole month already, or for some other days in it that someone must sort out by hand.
+        if (new Date(slip.payPeriodStart) <= start && day(slip.payPeriodEnd) >= day(end)) alreadyDone += 1;
+        else failed.push({ employeeNumber: employee.employeeNumber, reason: overlapMessage(slip) });
+        continue;
+      }
       try {
-        const calc = await calculatePayslip(tenantId, employee, start.toDate(), end.toDate(), []);
+        const calc = await calculatePayslip(tenantId, employee, start, end, []);
         if (!calc) { notOnRoll += 1; continue; }
         await db.Payslip.create({
           tenantId,
           employeeId: employee._id,
-          payPeriodStart: start.toDate(),
-          payPeriodEnd: end.toDate(),
+          payPeriodStart: start,
+          payPeriodEnd: end,
           basicSalary: calc.basic,
           grossSalary: calc.gross,
           netSalary: calc.net,
@@ -646,10 +647,7 @@ router.post(
 router.get('/payslips/:id/pdf', async (req: AuthRequest, res) => {
   if (!Types.ObjectId.isValid(req.params.id)) throw new NotFoundError('Payslip not found');
   const payslip = await db.Payslip.findOne({ _id: req.params.id, tenantId: req.user!.tenantId }).lean();
-  if (!payslip) throw new NotFoundError('Payslip not found');
-  if (String(payslip.employeeId) !== String(req.user!.employeeId) && !hasPermission(req, 'payroll:read')) {
-    throw new ForbiddenError('Not authorized to view this payslip');
-  }
+  if (!payslip || !mayOpenPayslip(req, payslip)) throw new NotFoundError('Payslip not found');
   const [employee, tenant] = await Promise.all([
     db.Employee.findOne({ _id: payslip.employeeId, tenantId: req.user!.tenantId })
       .populate([{ path: 'departmentId', select: 'name' }, { path: 'designationId', select: 'title' }])

@@ -1,18 +1,11 @@
 import { Router } from 'express';
 import { body, query } from 'express-validator';
-import { Types } from 'mongoose';
-import {
-  Workflow,
-  WorkflowApproval,
-  Notification,
-  LeaveRequest,
-  SalaryRecord,
-  Asset,
-} from '@super-crm/database';
+import { Workflow, WorkflowApproval, Notification } from '@super-crm/database';
 import { paginate } from '../config/database';
 import { validate } from '../middleware/validate';
-import { authenticate, requirePermissions, AuthRequest } from '../middleware/auth';
-import { NotFoundError, BadRequestError } from '../middleware/errorHandler';
+import { authenticate, requirePermissions, hasPermission, AuthRequest } from '../middleware/auth';
+import { NotFoundError, BadRequestError, ConflictError } from '../middleware/errorHandler';
+import { assertWorkflowAllowed, assertApprovalsCount, runWorkflowAction } from '../services/workflow-actions';
 
 const router: ReturnType<typeof Router> = Router();
 
@@ -81,6 +74,7 @@ router.get('/pending', async (req: AuthRequest, res) => {
   }).distinct('_id');
 
   const pendingApprovals = await WorkflowApproval.find({
+    tenantId: req.user!.tenantId,
     approverId: req.user!.id,
     status: 'PENDING',
     workflowId: { $in: pendingWorkflowIds },
@@ -109,7 +103,7 @@ router.get('/my', async (req: AuthRequest, res) => {
 
   const result = await paginate(
     Workflow,
-    { initiatorId: req.user!.id },
+    { tenantId: req.user!.tenantId, initiatorId: req.user!.id },
     page,
     limit,
     {
@@ -142,7 +136,11 @@ router.get('/:id', async (req: AuthRequest, res) => {
     .populate({ path: 'initiator', select: 'firstName lastName email' })
     .populate(APPROVAL_TIMELINE);
 
-  if (!workflow) {
+  // Requests can hold pay and leave details: only the people in them, and whoever oversees workflows, see them.
+  const involved = workflow && (String(workflow.initiatorId) === req.user!.id
+    || (workflow.approvals || []).some((a) => String(a.approverId) === req.user!.id)
+    || hasPermission(req, 'workflows:read'));
+  if (!workflow || !involved) {
     throw new NotFoundError('Workflow not found');
   }
 
@@ -174,7 +172,10 @@ router.post(
       'CUSTOM',
     ]),
     body('title').notEmpty().trim(),
-    body('approvers').isArray({ min: 1 }),
+    body('approvers').isArray({ min: 1, max: 20 }),
+    body('approvers.*.userId').isMongoId(),
+    body('entityId').optional({ values: 'null' }).isString(),
+    body('data').optional({ values: 'null' }).isObject(),
   ]),
   async (req: AuthRequest, res) => {
     const {
@@ -189,6 +190,12 @@ router.post(
     } = req.body;
 
     const sequential = isSequential ?? true;
+
+    await assertWorkflowAllowed(
+      { type, title, tenantId: req.user!.tenantId, initiatorId: req.user!.id, entityId, data },
+      approvers.map((a: any) => String(a.userId)),
+      { id: req.user!.id, employeeId: req.user!.employeeId, permissions: req.user!.role.permissions },
+    );
 
     const workflow = await Workflow.create({
       tenantId: req.user!.tenantId,
@@ -274,21 +281,36 @@ router.post(
       throw new BadRequestError('No pending approval found for this user');
     }
 
-    await WorkflowApproval.updateOne(
-      { _id: pendingApproval._id },
-      { status: 'APPROVED', comment: req.body.comment, decidedAt: new Date() },
-    );
-
-    // Check if all approvals are complete
     const remainingApprovals = approvals.filter(
       (a) => String(a._id) !== String(pendingApproval._id) && a.status !== 'APPROVED',
     );
+    const last = remainingApprovals.length === 0;
+    if (last) {
+      const approvedBy = approvals.filter((a) => a.status === 'APPROVED').map((a) => String(a.approverId));
+      await assertApprovalsCount(workflow.toObject(), [...approvedBy, req.user!.id]);
+    }
 
-    if (remainingApprovals.length === 0) {
-      await Workflow.updateOne(
-        { _id: workflow._id },
+    // Recorded once, even when Approve is pressed twice.
+    const recorded = await WorkflowApproval.updateOne(
+      { _id: pendingApproval._id, status: 'PENDING' },
+      { status: 'APPROVED', comment: req.body.comment, decidedAt: new Date() },
+    );
+    if (!recorded.modifiedCount) throw new ConflictError('This step was already decided');
+
+    if (last) {
+      const finished = await Workflow.updateOne(
+        { _id: workflow._id, status: 'PENDING' },
         { status: 'APPROVED', completedAt: new Date() },
       );
+      if (!finished.modifiedCount) throw new ConflictError('This request was already decided');
+      try {
+        await runWorkflowAction(workflow.toObject(), req.user!.id, req.body.comment);
+      } catch (error) {
+        // The change could not be made, so the request goes back to waiting for this approval.
+        await Workflow.updateOne({ _id: workflow._id }, { status: 'PENDING', $unset: { completedAt: 1 } });
+        await WorkflowApproval.updateOne({ _id: pendingApproval._id }, { status: 'PENDING', $unset: { decidedAt: 1, comment: 1 } });
+        throw error;
+      }
 
       await Notification.create({
         tenantId: req.user!.tenantId,
@@ -302,8 +324,6 @@ router.post(
           channels: ['in_app', 'email'],
         },
       });
-
-      await executeWorkflowAction(workflow.toObject());
     } else if (workflow.isSequential) {
       // Move to next step
       const nextApproval = remainingApprovals.find((a) => a.status === 'WAITING');
@@ -431,47 +451,5 @@ router.post('/:id/cancel', async (req: AuthRequest, res) => {
 
   res.json({ message: 'Workflow cancelled successfully' });
 });
-
-// Helper function to execute workflow actions once fully approved
-async function executeWorkflowAction(workflow: any) {
-  const data = (workflow.data ?? {}) as Record<string, any>;
-
-  switch (workflow.type) {
-    case 'LEAVE_REQUEST':
-      if (workflow.entityId) {
-        await LeaveRequest.updateOne({ _id: workflow.entityId }, { status: 'APPROVED' });
-      }
-      break;
-
-    case 'SALARY_CHANGE':
-      if (data.employeeId && data.newSalary) {
-        await SalaryRecord.updateMany(
-          { employeeId: data.employeeId, status: 'ACTIVE' },
-          { status: 'SUPERSEDED', effectiveTo: new Date() },
-        );
-
-        await SalaryRecord.create({
-          tenantId: workflow.tenantId,
-          employeeId: data.employeeId,
-          basicSalary: data.newSalary,
-          effectiveFrom: new Date(),
-          status: 'ACTIVE',
-          reason: `Approved via workflow: ${workflow.title}`,
-        });
-      }
-      break;
-
-    case 'ASSET_REQUEST':
-      if (data.assetId && data.employeeId) {
-        await Asset.updateOne(
-          { _id: data.assetId },
-          { assignedToId: data.employeeId, assignedAt: new Date(), status: 'ASSIGNED' },
-        );
-      }
-      break;
-
-    // Add more workflow actions as needed
-  }
-}
 
 export default router;

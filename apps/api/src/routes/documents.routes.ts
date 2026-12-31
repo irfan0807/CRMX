@@ -1,4 +1,4 @@
-import { Router } from 'express';
+import { NextFunction, Response, Router } from 'express';
 import { body, query } from 'express-validator';
 import multer from 'multer';
 import fs from 'fs';
@@ -9,8 +9,10 @@ import { DocumentModel, Employee, AuditLog } from '@super-crm/database';
 import { paginate } from '../config/database';
 import { validate } from '../middleware/validate';
 import { authenticate, requirePermissions, hasPermission, AuthRequest } from '../middleware/auth';
-import { NotFoundError, BadRequestError } from '../middleware/errorHandler';
+import { NotFoundError, BadRequestError, ForbiddenError } from '../middleware/errorHandler';
 import { config } from '../config';
+import { assertInCompany } from '../services/access-scope';
+import { visibleDocuments, mayChangeDocument, forClient, discardUploads } from '../services/document-access';
 
 const router: ReturnType<typeof Router> = Router();
 
@@ -57,6 +59,19 @@ const upload = multer({
   },
 });
 
+/** When an upload is refused after its file has arrived, the file isn't kept. */
+const discardWhenRefused = (req: any, res: Response, next: NextFunction) => {
+  res.on('finish', () => { if (res.statusCode >= 400) discardUploads(req); });
+  next();
+};
+
+/** Files for someone else's record need documents write or manage, and that person must work here. */
+async function assertMayFileFor(req: AuthRequest, employeeId: unknown) {
+  if (!employeeId || String(employeeId) === String(req.user!.employeeId)) return;
+  if (!hasPermission(req, 'documents:create')) throw new ForbiddenError('You can only add documents to your own record');
+  await assertInCompany(Employee, req.user!.tenantId, employeeId, 'Employee');
+}
+
 /**
  * @swagger
  * /documents:
@@ -92,6 +107,8 @@ router.get(
       where.$or = [{ name: pattern }, { description: pattern }];
     }
 
+    where.$and = [visibleDocuments(req)];
+
     const result = await paginate(DocumentModel, where, page, limit, {
       sort: { createdAt: -1 },
       populate: [
@@ -100,7 +117,7 @@ router.get(
       ],
     });
 
-    res.json(result);
+    res.json({ ...result, data: result.data.map(forClient) });
   },
 );
 
@@ -132,7 +149,7 @@ router.get('/my', async (req: AuthRequest, res) => {
 
   const result = await paginate(DocumentModel, where, page, limit, { sort: { createdAt: -1 } });
 
-  res.json(result);
+  res.json({ ...result, data: result.data.map(forClient) });
 });
 
 /**
@@ -144,20 +161,15 @@ router.get('/my', async (req: AuthRequest, res) => {
  *     security:
  *       - bearerAuth: []
  */
-// Download the stored file. Owner, or documents:read; confidential files need documents:manage.
+// Download the stored file. The same people who may see the document may download it.
 router.get('/:id/file', async (req: AuthRequest, res) => {
   const document = await DocumentModel.findOne({
     _id: req.params.id,
     tenantId: req.user!.tenantId,
     status: 'ACTIVE',
+    ...visibleDocuments(req),
   });
   if (!document) {
-    throw new NotFoundError('Document not found');
-  }
-
-  const isOwner = !!req.user!.employeeId && String(document.employeeId) === req.user!.employeeId;
-  const allowed = isOwner || hasPermission(req, document.isConfidential ? 'documents:manage' : 'documents:read');
-  if (!allowed) {
     throw new NotFoundError('Document not found');
   }
 
@@ -176,6 +188,8 @@ router.get('/:id', async (req: AuthRequest, res) => {
   const document = await DocumentModel.findOne({
     _id: req.params.id,
     tenantId: req.user!.tenantId,
+    status: 'ACTIVE',
+    ...visibleDocuments(req),
   })
     .populate({ path: 'employee', select: 'firstName lastName' })
     .populate({ path: 'uploadedBy', select: 'firstName lastName' });
@@ -184,15 +198,7 @@ router.get('/:id', async (req: AuthRequest, res) => {
     throw new NotFoundError('Document not found');
   }
 
-  // Check access
-  const isOwner = String(document.employeeId) === req.user!.employeeId;
-  const canSee = hasPermission(req, 'documents:read');
-
-  if (!isOwner && !canSee) {
-    throw new BadRequestError('Not authorized to view this document');
-  }
-
-  res.json(document);
+  res.json(forClient(document));
 });
 
 /**
@@ -206,6 +212,7 @@ router.get('/:id', async (req: AuthRequest, res) => {
  */
 router.post(
   '/',
+  discardWhenRefused,
   upload.single('file'),
   validate([
     body('name').notEmpty().trim(),
@@ -242,18 +249,11 @@ router.post(
 
     const targetEmployeeId = employeeId || req.user!.employeeId;
 
-    // Verify employee if specified
-    if (employeeId) {
-      const employee = await Employee.findOne({ _id: employeeId, tenantId: req.user!.tenantId });
+    await assertMayFileFor(req, employeeId);
 
-      if (!employee) {
-        throw new NotFoundError('Employee not found');
-      }
-
-      // Check permission if uploading for another employee
-      if (employeeId !== req.user!.employeeId && !hasPermission(req, 'documents:manage')) {
-        throw new BadRequestError('Not authorized to upload for this employee');
-      }
+    let tagList: string[] = [];
+    if (tags) {
+      try { tagList = [].concat(Array.isArray(tags) ? tags : JSON.parse(tags)).map(String); } catch { tagList = String(tags).split(',').map((t) => t.trim()).filter(Boolean); }
     }
 
     const document = await DocumentModel.create({
@@ -271,7 +271,7 @@ router.post(
       entityId,
       expiryDate: expiryDate ? new Date(expiryDate) : undefined,
       isConfidential: isConfidential === 'true',
-      tags: tags ? JSON.parse(tags) : [],
+      tags: tagList,
       uploadedById: req.user!.id,
       status: 'ACTIVE',
     });
@@ -289,7 +289,7 @@ router.post(
 
     const created = await DocumentModel.findById(document._id).populate({ path: 'employee', select: 'firstName lastName' });
 
-    res.status(201).json(created);
+    res.status(201).json(forClient(created));
   },
 );
 
@@ -324,21 +324,19 @@ router.put(
     const document = await DocumentModel.findOne({
       _id: req.params.id,
       tenantId: req.user!.tenantId,
+      status: 'ACTIVE',
+      ...visibleDocuments(req),
     });
 
     if (!document) {
       throw new NotFoundError('Document not found');
     }
 
-    // Check access
-    const isOwner = String(document.employeeId) === req.user!.employeeId;
-    const canSee = hasPermission(req, 'documents:manage');
-
-    if (!isOwner && !canSee) {
-      throw new BadRequestError('Not authorized to update this document');
+    if (!mayChangeDocument(req, document, 'update')) {
+      throw new ForbiddenError('Not authorized to update this document');
     }
 
-    const { name, description, category, expiryDate, isConfidential, tags, status } = req.body;
+    const { name, description, category, expiryDate, isConfidential, tags } = req.body;
 
     const updated = await DocumentModel.findByIdAndUpdate(
       req.params.id,
@@ -349,12 +347,11 @@ router.put(
         expiryDate: expiryDate ? new Date(expiryDate) : undefined,
         isConfidential,
         tags,
-        status,
       },
       { new: true, runValidators: true },
     );
 
-    res.json(updated);
+    res.json(forClient(updated));
   },
 );
 
@@ -371,18 +368,16 @@ router.delete('/:id', async (req: AuthRequest, res) => {
   const document = await DocumentModel.findOne({
     _id: req.params.id,
     tenantId: req.user!.tenantId,
+    status: 'ACTIVE',
+    ...visibleDocuments(req),
   });
 
   if (!document) {
     throw new NotFoundError('Document not found');
   }
 
-  // Check access
-  const isOwner = String(document.employeeId) === req.user!.employeeId;
-  const canSee = hasPermission(req, 'documents:manage');
-
-  if (!isOwner && !canSee) {
-    throw new BadRequestError('Not authorized to delete this document');
+  if (!mayChangeDocument(req, document, 'delete')) {
+    throw new ForbiddenError('Not authorized to delete this document');
   }
 
   // Soft delete
@@ -413,6 +408,7 @@ router.delete('/:id', async (req: AuthRequest, res) => {
  */
 router.post(
   '/bulk',
+  discardWhenRefused,
   upload.array('files', 10),
   validate([
     body('employeeId').optional(),
@@ -438,6 +434,7 @@ router.post(
 
     const { employeeId, category, entityType, entityId } = req.body;
     const targetEmployeeId = employeeId || req.user!.employeeId;
+    await assertMayFileFor(req, employeeId);
 
     const documents = await Promise.all(
       files.map((file) =>
@@ -459,7 +456,7 @@ router.post(
       ),
     );
 
-    res.status(201).json(documents);
+    res.status(201).json(documents.map(forClient));
   },
 );
 
@@ -485,11 +482,12 @@ router.get('/reports/expiring', requirePermissions('documents:read'), async (req
       $lte: expiryDate,
       $gte: new Date(),
     },
+    ...visibleDocuments(req),
   })
     .populate({ path: 'employee', select: 'firstName lastName email' })
     .sort({ expiryDate: 1 });
 
-  res.json(documents);
+  res.json(documents.map(forClient));
 });
 
 /**
@@ -503,7 +501,7 @@ router.get('/reports/expiring', requirePermissions('documents:read'), async (req
  */
 router.get('/reports/stats', requirePermissions('documents:read'), async (req: AuthRequest, res) => {
   const tenantId = new Types.ObjectId(req.user!.tenantId);
-  const active = { tenantId, status: 'ACTIVE' };
+  const active: Record<string, any> = { tenantId, status: 'ACTIVE', ...visibleDocuments(req) };
 
   const totalDocuments = await DocumentModel.countDocuments(active);
 

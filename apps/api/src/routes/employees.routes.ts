@@ -1,12 +1,15 @@
 import { Router } from 'express';
 import { body, query } from 'express-validator';
 import { Types } from 'mongoose';
-import { Employee, Department, DocumentModel, SalaryRecord, LeaveBalance, AuditLog, User, Session } from '@super-crm/database';
+import { Employee, Department, Designation, DocumentModel, SalaryRecord, LeaveBalance, AuditLog, User, Session } from '@super-crm/database';
 import { paginate } from '../config/database';
 import { validate } from '../middleware/validate';
-import { authenticate, requirePermissions, AuthRequest, hasFullAccess, hasPermission } from '../middleware/auth';
+import { authenticate, requirePermissions, AuthRequest } from '../middleware/auth';
 import { NotFoundError, BadRequestError } from '../middleware/errorHandler';
 import { assertSeats, EMPLOYED_STATUSES } from '../services/tenant-access';
+import { forViewer } from '../services/employee-view';
+import { assertInCompany, assertNoLoop, ownAndTeamIds, seesWholeCompany } from '../services/access-scope';
+import { forClient, visibleDocuments } from '../services/document-access';
 
 const router: ReturnType<typeof Router> = Router();
 
@@ -26,21 +29,6 @@ const UPDATABLE_FIELDS = [
 const DATE_FIELDS = ['dateOfBirth', 'hireDate', 'probationEndDate', 'confirmationDate', 'terminationDate', 'lastWorkingDay'] as const;
 
 const SEPARATED = ['TERMINATED', 'RESIGNED', 'RETIRED', 'DECEASED'];
-
-// Bank details, PAN and tax choices are seen only by the person, HR with full employee access,
-// and people with payroll access. Pay is seen only by the person and people with payroll access.
-const PRIVATE_FIELDS = ['bankName', 'bankAccountNumber', 'bankRoutingNumber', 'bankIban', 'bankSwift', 'taxId', 'taxFilingStatus', 'taxRegime', 'taxDeclarations'];
-function forViewer(req: AuthRequest, doc: any) {
-  if (!doc) return doc;
-  const out = typeof doc.toJSON === 'function' ? doc.toJSON() : { ...doc };
-  const self = Boolean(req.user!.employeeId) && String(req.user!.employeeId) === String(out._id ?? out.id);
-  const payroll = hasPermission(req, 'payroll:read');
-  if (!self && !payroll && !hasFullAccess(req, 'employees')) {
-    for (const f of PRIVATE_FIELDS) delete out[f];
-  }
-  if (!self && !payroll) delete out.salaryRecords;
-  return out;
-}
 
 /** Signs out and blocks the sign-in of an employee who has left. */
 async function revokeAccess(tenantId: any, employeeId: any) {
@@ -92,20 +80,19 @@ router.get(
     if (departmentId) where.departmentId = departmentId;
     if (status) where.status = status;
     if (search) {
-      const pattern = new RegExp(escapeRegex(search as string), 'i');
-      where.$or = [
-        { firstName: pattern },
-        { lastName: pattern },
-        { email: pattern },
-        { employeeNumber: pattern },
-      ];
+      // Every word has to match something, so "john smith" finds John Smith.
+      const words = String(search).trim().split(/\s+/).slice(0, 6);
+      where.$and = words.map((word) => {
+        const pattern = new RegExp(escapeRegex(word), 'i');
+        return { $or: [{ firstName: pattern }, { lastName: pattern }, { email: pattern }, { employeeNumber: pattern }] };
+      });
     }
 
     const result = await paginate(Employee, where, page, limit, {
       sort: { createdAt: -1 },
       populate: [
         { path: 'department', select: 'name code' },
-        { path: 'designation', select: 'name' },
+        { path: 'designation', select: 'name title' },
         { path: 'manager', select: 'firstName lastName' },
       ],
     });
@@ -218,6 +205,8 @@ router.post(
     if (!department) {
       throw new BadRequestError('Invalid department');
     }
+    await assertInCompany(Employee, req.user!.tenantId, managerId, 'Manager', { deletedAt: null });
+    await assertInCompany(Designation, req.user!.tenantId, designationId, 'Designation');
 
     await assertSeats(String(req.user!.tenantId));
 
@@ -235,8 +224,8 @@ router.post(
       maritalStatus,
       nationality,
       departmentId,
-      designationId,
-      managerId,
+      designationId: designationId || undefined,
+      managerId: managerId || undefined,
       employmentType: employmentType || 'FULL_TIME',
       status: 'ACTIVE',
       hireDate: new Date(hireDate),
@@ -267,7 +256,7 @@ router.post(
       .populate('designation')
       .populate({ path: 'manager', select: 'firstName lastName' });
 
-    res.status(201).json(created);
+    res.status(201).json(forViewer(req, created));
   },
 );
 
@@ -309,10 +298,13 @@ router.put(
     if (updateData.managerId && String(updateData.managerId) === String(employee._id)) {
       throw new BadRequestError('An employee cannot be their own manager');
     }
-    for (const [field, Model] of [['managerId', Employee], ['departmentId', Department]] as const) {
-      if (updateData[field] && !(await (Model as any).exists({ _id: updateData[field], tenantId: req.user!.tenantId }))) {
-        throw new BadRequestError(`${field} not found`);
-      }
+    await assertInCompany(Employee, req.user!.tenantId, updateData.managerId, 'Manager', { deletedAt: null });
+    await assertInCompany(Department, req.user!.tenantId, updateData.departmentId, 'Department');
+    await assertInCompany(Designation, req.user!.tenantId, updateData.designationId, 'Designation');
+    for (const field of ['managerId', 'designationId'] as const) if (updateData[field] === '') updateData[field] = null;
+    if (updateData.managerId) {
+      await assertNoLoop(Employee, req.user!.tenantId, employee._id, updateData.managerId, 'managerId',
+        'This manager reports to the employee, directly or through others');
     }
     // Bringing someone back from a leaver status takes a seat on the plan again.
     if (updateData.status && (EMPLOYED_STATUSES as readonly string[]).includes(updateData.status) && !(EMPLOYED_STATUSES as readonly string[]).includes(employee.status)) {
@@ -390,14 +382,12 @@ router.delete('/:id', requirePermissions('employees:delete'), async (req: AuthRe
  *     security:
  *       - bearerAuth: []
  */
-router.get('/:id/documents', requirePermissions('employees:read'), async (req: AuthRequest, res) => {
+router.get('/:id/documents', selfOr('employees:read'), async (req: AuthRequest, res) => {
   const documents = await DocumentModel.find({
-    employeeId: req.params.id,
-    tenantId: req.user!.tenantId,
-    deletedAt: null,
+    $and: [{ employeeId: req.params.id, tenantId: req.user!.tenantId, status: 'ACTIVE' }, visibleDocuments(req)],
   }).sort({ createdAt: -1 });
 
-  res.json(documents);
+  res.json(documents.map(forClient));
 });
 
 /**
@@ -427,7 +417,10 @@ router.get('/:id/salary-history', requirePermissions('payroll:read'), async (req
  *     security:
  *       - bearerAuth: []
  */
-router.get('/:id/leave-balances', requirePermissions('leaves:read'), async (req: AuthRequest, res) => {
+router.get('/:id/leave-balances', selfOr('leaves:read'), async (req: AuthRequest, res) => {
+  if (!seesWholeCompany(req, 'leaves') && !(await ownAndTeamIds(req)).includes(req.params.id)) {
+    throw new NotFoundError('Employee not found');
+  }
   const year = parseInt(req.query.year as string) || new Date().getFullYear();
 
   const balances = await LeaveBalance.find({
@@ -449,25 +442,28 @@ router.get('/:id/leave-balances', requirePermissions('leaves:read'), async (req:
  *       - bearerAuth: []
  */
 router.get('/:id/org-chart', requirePermissions('employees:read'), async (req: AuthRequest, res) => {
+  // The chart shows who sits where and nothing else about them.
+  const CARD = 'firstName lastName displayName email avatar employeeNumber status departmentId designationId managerId';
   const employee = await Employee.findOne({
     _id: req.params.id,
     tenantId: req.user!.tenantId,
     deletedAt: null,
   })
-    .populate('department')
-    .populate('designation')
+    .select(CARD)
+    .populate({ path: 'department', select: 'name code' })
+    .populate({ path: 'designation', select: 'name title' })
     .populate({
       path: 'manager',
       select: 'firstName lastName avatar designationId',
-      populate: { path: 'designation', select: 'name' },
+      populate: { path: 'designation', select: 'name title' },
     })
     .populate({
       path: 'directReports',
       match: { deletedAt: null },
-      select: 'firstName lastName avatar designationId',
+      select: 'firstName lastName avatar designationId managerId',
       populate: [
-        { path: 'designation', select: 'name' },
-        { path: 'directReports', match: { deletedAt: null }, select: 'firstName lastName' },
+        { path: 'designation', select: 'name title' },
+        { path: 'directReports', match: { deletedAt: null }, select: 'firstName lastName managerId' },
       ],
     });
 
