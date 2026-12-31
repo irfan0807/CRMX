@@ -10,7 +10,6 @@ import rateLimit from 'express-rate-limit';
 import swaggerUi from 'swagger-ui-express';
 
 import { config } from './config';
-import { logger } from './utils/logger';
 import { errorHandler } from './middleware/errorHandler';
 import { requestLogger } from './middleware/requestLogger';
 import { swaggerSpec } from './config/swagger';
@@ -37,8 +36,9 @@ import aiRoutes from './routes/ai.routes';
 
 const app: ReturnType<typeof express> = express();
 
-// Trust proxy for rate limiting behind reverse proxy
-app.set('trust proxy', 1);
+// The visitor's address, used by the sign-in limits, is read from X-Forwarded-For only when TRUST_PROXY
+// says a proxy sits in front. Otherwise anyone could write that header and dodge the limits.
+app.set('trust proxy', config.trustProxy);
 
 // Security middleware
 app.use(helmet());

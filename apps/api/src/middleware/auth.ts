@@ -4,6 +4,7 @@ import { config } from '../config';
 import { db } from '../config/database';
 import { UnauthorizedError, ForbiddenError } from './errorHandler';
 import { tenantAccess } from '../services/tenant-access';
+import { sessionIsOpen } from '../services/sessions';
 
 export interface AuthRequest extends Request {
   user?: {
@@ -18,7 +19,15 @@ export interface AuthRequest extends Request {
       permissions: string[];
     };
     employeeId?: string;
+    sessionId?: string;
   };
+}
+
+/** The claims of a sign-in token. Refresh tokens only work at /auth/refresh. */
+function readAccessToken(token: string): any {
+  const claims = jwt.verify(token, config.jwt.secret) as any;
+  if (claims.typ !== 'access' || !claims.sid) throw new UnauthorizedError('Please sign in again');
+  return claims;
 }
 
 export const authenticate = async (
@@ -35,9 +44,15 @@ export const authenticate = async (
 
     const token = authHeader.split(' ')[1];
     
-    const decoded = jwt.verify(token, config.jwt.secret) as any;
+    const decoded = readAccessToken(token);
 
-    const user = await db.User.findById(decoded.sub).populate('roleId');
+    const [user, open] = await Promise.all([
+      db.User.findById(decoded.sub).populate('roleId'),
+      sessionIsOpen(decoded.sid, decoded.sub),
+    ]);
+
+    // Signing out, a password change or losing access ends the session, and its tokens with it.
+    if (!open) throw new UnauthorizedError('Session ended. Please sign in again');
 
     if (!user || user.status !== 'ACTIVE' || user.deletedAt) {
       throw new UnauthorizedError('User not found or inactive');
@@ -69,16 +84,17 @@ export const authenticate = async (
         permissions: role.permissions as string[],
       },
       employeeId: user.employeeId?.toString() || undefined,
+      sessionId: String(decoded.sid),
     };
 
     next();
   } catch (error) {
     if (error instanceof UnauthorizedError || error instanceof ForbiddenError) {
       next(error);
-    } else if (error instanceof jwt.JsonWebTokenError) {
-      next(new UnauthorizedError('Invalid token'));
     } else if (error instanceof jwt.TokenExpiredError) {
       next(new UnauthorizedError('Token expired'));
+    } else if (error instanceof jwt.JsonWebTokenError) {
+      next(new UnauthorizedError('Invalid token'));
     } else {
       next(error);
     }
@@ -193,7 +209,8 @@ export const optionalAuth = async (
     }
 
     const token = authHeader.split(' ')[1];
-    const decoded = jwt.verify(token, config.jwt.secret) as any;
+    const decoded = readAccessToken(token);
+    if (!(await sessionIsOpen(decoded.sid, decoded.sub))) return next();
 
     const user = await db.User.findById(decoded.sub).populate('roleId');
 

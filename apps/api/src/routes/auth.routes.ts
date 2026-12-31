@@ -12,6 +12,8 @@ import { validate } from '../middleware/validate';
 import { authenticate, AuthRequest } from '../middleware/auth';
 import { AppError, BadRequestError, UnauthorizedError } from '../middleware/errorHandler';
 import { tenantAccess, assertTenantAccess } from '../services/tenant-access';
+import { startSession, renewSession, endSession, endAllSessions } from '../services/sessions';
+import { releaseDeletedEmail } from '../services/deleted-users';
 
 const router: ReturnType<typeof Router> = Router();
 
@@ -102,33 +104,7 @@ router.post(
     const role = user.roleId as any;
     const tenant = user.tenantId as any;
 
-    // Generate tokens
-    const payload = {
-      sub: user._id.toString(),
-      email: user.email,
-      tenantId: tenant._id.toString(),
-      role: role.name,
-    };
-
-    const accessToken = jwt.sign(payload, config.jwt.secret, {
-      expiresIn: config.jwt.expiresIn,
-      jwtid: randomUUID(), // keeps tokens unique when one user signs in twice in the same second
-    } as jwt.SignOptions);
-
-    const refreshToken = jwt.sign(payload, config.jwt.secret, {
-      expiresIn: config.jwt.refreshExpiresIn,
-      jwtid: randomUUID(), // keeps tokens unique when one user signs in twice in the same second
-    } as jwt.SignOptions);
-
-    // Create session
-    await db.Session.create({
-      userId: user._id,
-      token: accessToken,
-      refreshToken,
-      ipAddress: req.ip,
-      userAgent: req.headers['user-agent'],
-      expiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000),
-    });
+    const { accessToken, refreshToken } = await startSession({ _id: user._id, email: user.email, tenantId: tenant._id }, role.name, req);
 
     // Update last login
     await db.User.updateOne(
@@ -218,6 +194,7 @@ router.post(
     const tenantId = tenant._id;
 
     // Check existing user
+    await releaseDeletedEmail(tenantId, email);
     const existingUser = await db.User.findOne({ email, tenantId });
 
     if (existingUser) {
@@ -301,36 +278,10 @@ router.post(
       }
       const role = user.roleId as any;
 
-      const payload = {
-        sub: user._id.toString(),
-        email: user.email,
-        tenantId: user.tenantId.toString(),
-        role: role.name,
-      };
+      const tokens = await renewSession(session._id, refreshToken, user, role.name);
+      if (!tokens) throw new UnauthorizedError('Invalid refresh token');
 
-      const newAccessToken = jwt.sign(payload, config.jwt.secret, {
-        expiresIn: config.jwt.expiresIn,
-      jwtid: randomUUID(), // keeps tokens unique when one user signs in twice in the same second
-      } as jwt.SignOptions);
-
-      const newRefreshToken = jwt.sign(payload, config.jwt.secret, {
-        expiresIn: config.jwt.refreshExpiresIn,
-      jwtid: randomUUID(), // keeps tokens unique when one user signs in twice in the same second
-      } as jwt.SignOptions);
-
-      await db.Session.updateOne(
-        { _id: session._id },
-        {
-          token: newAccessToken,
-          refreshToken: newRefreshToken,
-          expiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000),
-        }
-      );
-
-      res.json({
-        accessToken: newAccessToken,
-        refreshToken: newRefreshToken,
-      });
+      res.json(tokens);
     } catch (error) {
       throw new UnauthorizedError('Invalid refresh token');
     }
@@ -347,12 +298,7 @@ router.post(
  *       - bearerAuth: []
  */
 router.post('/logout', authenticate, async (req: AuthRequest, res) => {
-  const token = req.headers.authorization?.replace('Bearer ', '');
-
-  await db.Session.deleteMany({
-    userId: req.user!.id,
-    token,
-  });
+  await endSession(req.user!.sessionId, req.user!.id);
 
   await db.AuditLog.create({
     tenantId: req.user!.tenantId,
@@ -380,6 +326,7 @@ router.get('/me', authenticate, async (req: AuthRequest, res) => {
     .populate('tenantId')
     .populate({
       path: 'employeeId',
+      match: { tenantId: req.user!.tenantId },
       populate: [
         { path: 'departmentId' },
         { path: 'designationId' },
@@ -594,7 +541,7 @@ router.post(
       }
     );
 
-    await db.Session.deleteMany({ userId: user._id });
+    await endAllSessions(user._id);
 
     await db.AuditLog.create({
       tenantId: user.tenantId,
@@ -648,29 +595,8 @@ router.post(
     );
 
     // Sign out every other device, then give this one fresh tokens.
-    await db.Session.deleteMany({ userId: user._id });
-    const payload = {
-      sub: user._id.toString(),
-      email: user.email,
-      tenantId: String(user.tenantId),
-      role: req.user!.role.name,
-    };
-    const accessToken = jwt.sign(payload, config.jwt.secret, {
-      expiresIn: config.jwt.expiresIn,
-      jwtid: randomUUID(),
-    } as jwt.SignOptions);
-    const refreshToken = jwt.sign(payload, config.jwt.secret, {
-      expiresIn: config.jwt.refreshExpiresIn,
-      jwtid: randomUUID(),
-    } as jwt.SignOptions);
-    await db.Session.create({
-      userId: user._id,
-      token: accessToken,
-      refreshToken,
-      ipAddress: req.ip,
-      userAgent: req.headers['user-agent'],
-      expiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000),
-    });
+    await endAllSessions(user._id);
+    const { accessToken, refreshToken } = await startSession(user, req.user!.role.name, req);
 
     await db.AuditLog.create({
       tenantId: user.tenantId,

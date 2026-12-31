@@ -19,7 +19,20 @@ if (process.env.NODE_ENV === 'production') {
   }
 }
 
+/**
+ * TRUST_PROXY: the number of proxies in front of the API (1 behind Caddy, Nginx or a host such as
+ * Render), or their addresses, comma separated. Unset or 0 when the API is reached directly.
+ */
+function readTrustProxy(): number | string[] | false {
+  const value = (process.env.TRUST_PROXY || '').trim();
+  if (!value || value === '0' || value === 'false') return false;
+  if (value === 'true') return 1;
+  return /^\d+$/.test(value) ? parseInt(value, 10) : value.split(',').map((v) => v.trim()).filter(Boolean);
+}
+
 export const config = {
+  trustProxy: readTrustProxy(),
+
   // Server
   port: parseInt(process.env.PORT || '4000', 10),
   nodeEnv: process.env.NODE_ENV || 'development',

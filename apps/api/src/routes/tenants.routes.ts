@@ -4,8 +4,10 @@ import { Tenant, Role, User, Employee, Department, AuditLog, Session } from '@su
 import { forgetTenantAccess, seatsInUse } from '../services/tenant-access';
 import { paginate } from '../config/database';
 import { validate } from '../middleware/validate';
-import { hashPassword, verifyPassword } from '../services/password';
+import { hashPassword } from '../services/password';
 import { authenticate, requirePermissions, requirePlatformAdmin, isPlatformAdmin, hasPermission, AuthRequest } from '../middleware/auth';
+import { assertMayGrant } from '../services/role-grants';
+import { releaseDeletedEmail } from '../services/deleted-users';
 import { config } from '../config';
 import { NotFoundError, BadRequestError, ForbiddenError } from '../middleware/errorHandler';
 
@@ -22,6 +24,11 @@ const PLATFORM_FIELDS = ['subscriptionTier', 'subscriptionStatus', 'maxEmployees
 
 // Fields a client may change on a role. isSystem and tenantId are never accepted.
 const ROLE_UPDATABLE_FIELDS = ['name', 'description', 'permissions'] as const;
+
+/** A web domain such as acme.co.in: not an email address, a link or a single word. */
+const DOMAIN_RE = /^(?=.{4,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
+const domainRule = () => body('domain').optional({ values: 'falsy' }).isString().trim().toLowerCase()
+  .matches(DOMAIN_RE).withMessage('Enter a domain such as acme.com, without @ or https://');
 
 /** Picks only the allowed keys from a request body. */
 function pick(source: Record<string, any>, fields: readonly string[]): Record<string, any> {
@@ -59,13 +66,6 @@ function defaultRoles(tenantId: any) {
     },
     { tenantId, name: 'Employee', permissions: ['read:self', 'update:self', 'leaves:create'], isSystem: true },
   ];
-}
-
-/** A customer admin may not hand any role the platform owner's tenant permissions. */
-function assertNoPlatformPermissions(req: AuthRequest, permissions: unknown) {
-  if (Array.isArray(permissions) && permissions.some((p) => String(p).startsWith('tenants:')) && !isPlatformAdmin(req)) {
-    throw new ForbiddenError('Tenant permissions can only be granted by the platform owner');
-  }
 }
 
 async function tenantCounts(tenantId: string) {
@@ -158,16 +158,18 @@ router.post(
   validate([
     body('name').notEmpty().trim(),
     body('slug').notEmpty().trim().toLowerCase(),
-    body('domain').optional().trim(),
+    domainRule(),
     body('subscriptionTier').optional().isIn(['STARTER', 'PROFESSIONAL', 'ENTERPRISE', 'UNLIMITED']),
     body('maxEmployees').optional().isInt({ min: 1 }),
     body('maxAdmins').optional().isInt({ min: 1 }),
   ]),
   async (req: AuthRequest, res) => {
-    const { name, slug, domain, subscriptionTier, settings, maxEmployees, maxAdmins, billingEmail, firstAdmin } = req.body;
+    const { name, slug, subscriptionTier, settings, maxEmployees, maxAdmins, billingEmail, firstAdmin } = req.body;
     if (firstAdmin && (!firstAdmin.email || !firstAdmin.firstName || !firstAdmin.lastName || String(firstAdmin.password || '').length < 8)) {
       throw new BadRequestError('The first admin needs an email, first and last name, and a password of at least 8 characters');
     }
+
+    const domain = req.body.domain || undefined;
 
     const existingSlug = await Tenant.findOne({ slug });
     if (existingSlug) {
@@ -237,6 +239,7 @@ router.put(
   validate([
     body('name').optional().trim(),
     body('logo').optional(),
+    domainRule(),
     body('settings').optional(),
     body('subscriptionTier').optional().isIn(['STARTER', 'PROFESSIONAL', 'ENTERPRISE', 'UNLIMITED']),
     body('subscriptionStatus').optional().isIn(['ACTIVE', 'PAST_DUE', 'CANCELLED', 'SUSPENDED']),
@@ -252,7 +255,10 @@ router.put(
     }
 
     const changes: Record<string, any> = pick(req.body, TENANT_UPDATABLE_FIELDS);
-    if (!isPlatformAdmin(req)) delete changes.domain; // the sign-in domain is set by the platform owner
+    if (!isPlatformAdmin(req) || !changes.domain) delete changes.domain; // the sign-in domain is set by the platform owner
+    if (changes.domain && (await Tenant.exists({ domain: changes.domain, _id: { $ne: tenant._id } }))) {
+      throw new BadRequestError('Domain already exists');
+    }
     const platformChanges = pick(req.body, PLATFORM_FIELDS);
     if (Object.keys(platformChanges).length) {
       if (!isPlatformAdmin(req)) throw new ForbiddenError('Only the CRMX platform owner can change the plan or switch a company off');
@@ -317,6 +323,7 @@ router.post(
     if (admins >= (tenant.maxAdmins || 5)) throw new BadRequestError('Admin limit reached for this tenant');
 
     const { email, password, firstName, lastName } = req.body;
+    await releaseDeletedEmail(tenant._id, email);
     const existing = await User.findOne({ email, tenantId: tenant._id });
     const passwordHash = await hashPassword(password, config.security.bcryptRounds);
     const user = existing
@@ -417,7 +424,7 @@ router.get('/current/roles', async (req: AuthRequest, res) => {
   const roles = await Role.find({ tenantId: req.user!.tenantId }).sort({ name: 1 }).lean();
 
   const userCounts = await User.aggregate([
-    { $match: { tenantId: req.user!.tenantId } },
+    { $match: { tenantId: req.user!.tenantId, deletedAt: null } },
     { $group: { _id: '$roleId', count: { $sum: 1 } } },
   ]);
   const countByRole = new Map(userCounts.map((c) => [String(c._id), c.count]));
@@ -449,7 +456,7 @@ router.post(
   ]),
   async (req: AuthRequest, res) => {
     const { name, description, permissions } = req.body;
-    assertNoPlatformPermissions(req, permissions);
+    assertMayGrant(req, permissions);
 
     const existing = await Role.findOne({ name, tenantId: req.user!.tenantId });
 
@@ -488,7 +495,7 @@ router.put(
       throw new NotFoundError('Role not found');
     }
 
-    assertNoPlatformPermissions(req, req.body.permissions);
+    assertMayGrant(req, req.body.permissions);
 
     if (role.isSystem && req.body.name && req.body.name !== role.name) {
       throw new BadRequestError('Cannot rename system role');
@@ -527,7 +534,7 @@ router.delete(
       throw new BadRequestError('Cannot delete system role');
     }
 
-    const assignedUsers = await User.countDocuments({ roleId: role._id });
+    const assignedUsers = await User.countDocuments({ roleId: role._id, deletedAt: null });
     if (assignedUsers > 0) {
       throw new BadRequestError('Cannot delete role with assigned users');
     }

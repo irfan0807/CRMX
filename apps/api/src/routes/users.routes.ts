@@ -1,12 +1,17 @@
 import { Router } from 'express';
 import { body, query } from 'express-validator';
-import { hashPassword, verifyPassword } from '../services/password';
-import { User, Role, Session, AuditLog } from '@super-crm/database';
+import { hashPassword } from '../services/password';
+import { User, Role, Employee, AuditLog } from '@super-crm/database';
 import { paginate } from '../config/database';
 import { config } from '../config';
 import { validate } from '../middleware/validate';
 import { authenticate, requirePermissions, AuthRequest } from '../middleware/auth';
 import { NotFoundError, BadRequestError } from '../middleware/errorHandler';
+import { assertInCompany } from '../services/access-scope';
+import { archivedEmail, releaseDeletedEmail } from '../services/deleted-users';
+import { forViewer } from '../services/employee-view';
+import { assertMayGrant } from '../services/role-grants';
+import { endAllSessions } from '../services/sessions';
 
 const router: ReturnType<typeof Router> = Router();
 
@@ -125,7 +130,9 @@ router.get('/:id', requirePermissions('users:read'), async (req: AuthRequest, re
     throw new NotFoundError('User not found');
   }
 
-  res.json(user);
+  const out: any = user.toJSON();
+  out.employee = forViewer(req, out.employee);
+  res.json(out);
 });
 
 /**
@@ -181,6 +188,7 @@ router.post(
   async (req: AuthRequest, res) => {
     const { email, password, firstName, lastName, roleId, phone, employeeId, status } = req.body;
 
+    await releaseDeletedEmail(req.user!.tenantId, email);
     const existing = await User.findOne({ email, tenantId: req.user!.tenantId });
 
     if (existing) {
@@ -192,6 +200,8 @@ router.post(
     if (!role) {
       throw new BadRequestError('Invalid role');
     }
+    assertMayGrant(req, role.permissions);
+    await assertInCompany(Employee, req.user!.tenantId, employeeId, 'Employee', { deletedAt: null });
 
     const passwordHash = await hashPassword(password, config.security.bcryptRounds);
 
@@ -203,7 +213,7 @@ router.post(
       lastName,
       phone,
       roleId,
-      employeeId,
+      employeeId: employeeId || undefined,
       status: status || 'ACTIVE',
     });
 
@@ -258,6 +268,14 @@ router.put(
       if (req.body[field] !== undefined) updateData[field] = req.body[field];
     }
 
+    if (updateData.roleId !== undefined && String(updateData.roleId) !== String(user.roleId)) {
+      await assertInCompany(Role, req.user!.tenantId, updateData.roleId || 'none', 'Role');
+      const role = await Role.findById(updateData.roleId).select('permissions').lean();
+      assertMayGrant(req, role!.permissions);
+    }
+    if (updateData.employeeId === '') updateData.employeeId = null;
+    await assertInCompany(Employee, req.user!.tenantId, updateData.employeeId, 'Employee', { deletedAt: null });
+
     if (req.body.password) {
       updateData.passwordHash = await hashPassword(req.body.password, config.security.bcryptRounds);
       updateData.passwordChangedAt = new Date();
@@ -275,6 +293,9 @@ router.put(
     const updated = await User.findByIdAndUpdate(req.params.id, updateData, { new: true, runValidators: true })
       .select(SENSITIVE_FIELDS)
       .populate('role');
+
+    // A new password, or an account that is no longer active, signs the person out everywhere.
+    if (updateData.passwordHash || (updateData.status && updateData.status !== 'ACTIVE')) await endAllSessions(user._id);
 
     await AuditLog.create({
       tenantId: req.user!.tenantId,
@@ -311,9 +332,10 @@ router.delete('/:id', requirePermissions('users:delete'), async (req: AuthReques
     throw new NotFoundError('User not found');
   }
 
-  await User.updateOne({ _id: user._id }, { deletedAt: new Date() });
+  // The address is freed, so the same person can be added again later.
+  await User.updateOne({ _id: user._id }, { deletedAt: new Date(), email: archivedEmail(user.email, user._id) });
 
-  await Session.deleteMany({ userId: user._id });
+  await endAllSessions(user._id);
 
   await AuditLog.create({
     tenantId: req.user!.tenantId,
@@ -355,6 +377,7 @@ router.patch(
       { status: req.body.status },
       { new: true },
     ).select('email status');
+    if (req.body.status !== 'ACTIVE') await endAllSessions(user._id);
 
     res.json({ id: String(updated?._id), email: updated?.email, status: updated?.status });
   },
