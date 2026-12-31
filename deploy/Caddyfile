@@ -8,9 +8,9 @@
 		Strict-Transport-Security "max-age=31536000; includeSubDomains"
 		-Server
 	}
-	# Uploads can be up to 10 MB.
+	# Documents can be up to 50 MB.
 	request_body {
-		max_size 12MB
+		max_size 52MB
 	}
 	@api path /api/* /health
 	handle @api {

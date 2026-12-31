@@ -6,7 +6,15 @@ RUN corepack enable && corepack prepare pnpm@8.14.0 --activate
 WORKDIR /repo
 COPY . .
 ARG NEXT_PUBLIC_API_URL=""
-ENV NEXT_PUBLIC_API_URL=${NEXT_PUBLIC_API_URL} NEXT_TELEMETRY_DISABLED=1
+# Your own documents and support address, shown on the public pages. Left empty, the pages say they are not set.
+ARG NEXT_PUBLIC_TERMS_URL=""
+ARG NEXT_PUBLIC_PRIVACY_URL=""
+ARG NEXT_PUBLIC_SUPPORT_EMAIL=""
+ENV NEXT_PUBLIC_API_URL=${NEXT_PUBLIC_API_URL} \
+    NEXT_PUBLIC_TERMS_URL=${NEXT_PUBLIC_TERMS_URL} \
+    NEXT_PUBLIC_PRIVACY_URL=${NEXT_PUBLIC_PRIVACY_URL} \
+    NEXT_PUBLIC_SUPPORT_EMAIL=${NEXT_PUBLIC_SUPPORT_EMAIL} \
+    NEXT_TELEMETRY_DISABLED=1
 RUN pnpm install --frozen-lockfile
 RUN pnpm --filter "@super-crm/web..." build
 

@@ -48,6 +48,8 @@ services:
       ENCRYPTION_KEY: ${ENCRYPTION_KEY:?set ENCRYPTION_KEY in .env}
       CORS_ORIGINS: https://${DOMAIN}
       APP_URL: https://${DOMAIN}
+      # Caddy is the one proxy in front of the API, so sign-in limits count each visitor and not Caddy.
+      TRUST_PROXY: 1
       AI_SERVICE_URL: http://ai-service:8000
       AI_SERVICE_KEY: ${AI_SERVICE_KEY:?set AI_SERVICE_KEY in .env}
       SMTP_HOST: ${SMTP_HOST:-}
@@ -68,6 +70,9 @@ services:
       dockerfile: apps/web/Dockerfile
       args:
         NEXT_PUBLIC_API_URL: ""
+        NEXT_PUBLIC_TERMS_URL: ${NEXT_PUBLIC_TERMS_URL:-}
+        NEXT_PUBLIC_PRIVACY_URL: ${NEXT_PUBLIC_PRIVACY_URL:-}
+        NEXT_PUBLIC_SUPPORT_EMAIL: ${NEXT_PUBLIC_SUPPORT_EMAIL:-}
     restart: unless-stopped
     depends_on:
       - api
