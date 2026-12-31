@@ -243,6 +243,66 @@ class QueryService:
         }
         return await self._run_all(db, jobs)
 
+    async def get_headcount_movement(self, db: AsyncIOMotorDatabase, tenant_id: str, months: int = 6) -> Dict[str, Any]:
+        """Joiners and leavers over the last months, and how many people are serving notice."""
+        tid = _to_object_id(tenant_id)
+        now = datetime.now(timezone.utc)
+        staff = {"tenantId": tid, "deletedAt": None}
+        employed = {"$nin": ["TERMINATED", "RESIGNED", "RETIRED", "DECEASED"]}
+        window = {"$gte": now - timedelta(days=30 * months), "$lte": now}
+        year = {"$gte": now - timedelta(days=365), "$lte": now}
+        employees = db["employees"]
+        return {
+            "employed": await employees.count_documents({**staff, "status": employed}),
+            "joined": await employees.count_documents({**staff, "hireDate": window}),
+            "left": await employees.count_documents({**staff, "terminationDate": window}),
+            "left_last_year": await employees.count_documents({**staff, "terminationDate": year}),
+            "on_notice": await employees.count_documents({**staff, "status": "NOTICE_PERIOD"}),
+            "months": months,
+        }
+
+    async def get_weekday_absence(self, db: AsyncIOMotorDatabase, tenant_id: str, days: int = 90) -> List[Dict[str, Any]]:
+        """Share of expected working days that were absences or late arrivals, by day of the week."""
+        rows = await self._aggregate(db, "attendancerecords", [
+            {"$match": {
+                "tenantId": _to_object_id(tenant_id),
+                "date": {"$gte": datetime.now(timezone.utc) - timedelta(days=days)},
+                "status": {"$nin": ["HOLIDAY", "WEEKEND", "ON_LEAVE"]},
+            }},
+            {"$group": {
+                "_id": {"$isoDayOfWeek": "$date"},
+                "records": {"$sum": 1},
+                "absent": {"$sum": {"$cond": [{"$eq": ["$status", "ABSENT"]}, 1, 0]}},
+                "late": {"$sum": {"$cond": [{"$eq": ["$status", "LATE"]}, 1, 0]}},
+            }},
+            {"$sort": {"_id": 1}},
+        ])
+        names = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
+        return [{"day": names[r["_id"] - 1], "records": r["records"], "absent": r["absent"], "late": r["late"]} for r in rows]
+
+    async def get_performance_outlook(self, db: AsyncIOMotorDatabase, tenant_id: str) -> Dict[str, int]:
+        """Counts from each person's latest review rating, and how it moved from the one before."""
+        rows = await self._aggregate(db, "performancereviews", [
+            {"$match": {
+                "tenantId": _to_object_id(tenant_id),
+                "status": {"$in": ["SUBMITTED", "ACKNOWLEDGED", "COMPLETED"]},
+                "overallRating": {"$gt": 0},
+            }},
+            {"$sort": {"submittedAt": -1, "_id": -1}},
+            {"$group": {"_id": "$employeeId", "ratings": {"$push": "$overallRating"}}},
+            {"$lookup": {"from": "employees", "localField": "_id", "foreignField": "_id", "as": "e"}},
+            {"$match": {"e": {"$elemMatch": {"deletedAt": None, "status": {"$nin": ["TERMINATED", "RESIGNED", "RETIRED", "DECEASED"]}}}}},
+            {"$project": {"_id": 0, "ratings": {"$slice": ["$ratings", 2]}}},
+        ])
+        ratings = [r["ratings"] for r in rows]
+        return {
+            "employees_reviewed": len(ratings),
+            "expected_high_performers": sum(1 for r in ratings if r[0] >= 4),
+            "expected_improvement_needed": sum(1 for r in ratings if r[0] < 2.5),
+            "trending_up_count": sum(1 for r in ratings if len(r) > 1 and r[0] > r[1]),
+            "trending_down_count": sum(1 for r in ratings if len(r) > 1 and r[0] < r[1]),
+        }
+
 
 # Singleton instance
 query_service = QueryService()
