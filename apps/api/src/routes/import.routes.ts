@@ -684,10 +684,6 @@ function parseTime(value: any): Date | null {
   return null;
 }
 
-function generateEmployeeNumber(): string {
-  return `EMP${Date.now().toString(36).toUpperCase()}`;
-}
-
 /**
  * @swagger
  * /import/jobs:

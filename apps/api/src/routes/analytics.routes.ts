@@ -4,10 +4,14 @@ import { body, query } from 'express-validator';
 import { db, paginate } from '../config/database';
 import { validate } from '../middleware/validate';
 import { authenticate, requirePermissions, AuthRequest } from '../middleware/auth';
-import { NotFoundError, BadRequestError } from '../middleware/errorHandler';
-import { config } from '../config';
+import { tenantToday } from '../services/tenant-time';
+import { answerQuestion, headcountByDepartment } from '../services/analytics-answers';
 
 const router: ReturnType<typeof Router> = Router();
+
+// Money and people counts leave out deleted records; dates are whole days in UTC, as attendance,
+// hire dates and pay periods are stored.
+const yearRange = (year: number) => ({ $gte: new Date(Date.UTC(year, 0, 1)), $lt: new Date(Date.UTC(year + 1, 0, 1)) });
 
 router.use(authenticate);
 
@@ -25,7 +29,7 @@ router.get('/dashboard', requirePermissions('analytics:read'), async (req: AuthR
 
   // Employee statistics using aggregation
   const employeeStats = await db.Employee.aggregate([
-    { $match: { tenantId } },
+    { $match: { tenantId, deletedAt: null } },
     { $group: { _id: '$status', count: { $sum: 1 } } },
   ]);
 
@@ -34,7 +38,7 @@ router.get('/dashboard', requirePermissions('analytics:read'), async (req: AuthR
 
   // Department distribution
   const departmentDistribution = await db.Employee.aggregate([
-    { $match: { tenantId, status: 'ACTIVE' } },
+    { $match: { tenantId, status: 'ACTIVE', deletedAt: null } },
     { $group: { _id: '$departmentId', count: { $sum: 1 } } },
   ]);
 
@@ -54,11 +58,9 @@ router.get('/dashboard', requirePermissions('analytics:read'), async (req: AuthR
   }));
 
   // Today's attendance
-  const today = new Date();
-  today.setHours(0, 0, 0, 0);
-
-  const tomorrow = new Date(today);
-  tomorrow.setDate(tomorrow.getDate() + 1);
+  // The day it is at the company, not on the server
+  const today = new Date(await tenantToday(req.user!.tenantId));
+  const tomorrow = new Date(today.getTime() + 86400000);
   const todayAttendance = await db.AttendanceRecord.aggregate([
     { $match: { tenantId, date: { $gte: today, $lt: tomorrow } } },
     { $group: { _id: '$status', count: { $sum: 1 } } },
@@ -88,15 +90,16 @@ router.get('/dashboard', requirePermissions('analytics:read'), async (req: AuthR
 
   const recentHires = await db.Employee.countDocuments({
     tenantId,
+    deletedAt: null,
     hireDate: { $gte: thirtyDaysAgo },
   });
 
   // Upcoming birthdays (next 7 days)
-  const nextWeek = new Date();
-  nextWeek.setDate(nextWeek.getDate() + 7);
+  const nextWeek = new Date(today.getTime() + 7 * 86400000);
 
   const allActiveEmployees = await db.Employee.find({
     tenantId,
+    deletedAt: null,
     status: 'ACTIVE',
     dateOfBirth: { $ne: null },
   })
@@ -107,8 +110,10 @@ router.get('/dashboard', requirePermissions('analytics:read'), async (req: AuthR
     .filter((e: any) => {
       if (!e.dateOfBirth) return false;
       const bday = new Date(e.dateOfBirth);
-      const thisYearBday = new Date(today.getFullYear(), bday.getMonth(), bday.getDate());
-      return thisYearBday >= today && thisYearBday <= nextWeek;
+      // Next year's too, so a birthday on 2 January shows in the last days of December.
+      return [today.getUTCFullYear(), today.getUTCFullYear() + 1]
+        .map((y) => new Date(Date.UTC(y, bday.getUTCMonth(), bday.getUTCDate())))
+        .some((d) => d >= today && d <= nextWeek);
     })
     .slice(0, 5)
     .map((e: any) => ({
@@ -229,23 +234,23 @@ router.get('/hr', requirePermissions('analytics:read'), async (req: AuthRequest,
 
   // Gender distribution
   const genderDistribution = await db.Employee.aggregate([
-    { $match: { tenantId, status: 'ACTIVE' } },
+    { $match: { tenantId, status: 'ACTIVE', deletedAt: null } },
     { $group: { _id: '$gender', count: { $sum: 1 } } },
   ]);
 
   // Age distribution
   const employees = await db.Employee.find({
     tenantId,
+    deletedAt: null,
     status: 'ACTIVE',
     dateOfBirth: { $ne: null },
   }).select('dateOfBirth');
 
   const ageGroups: Record<string, number> = { '18-25': 0, '26-35': 0, '36-45': 0, '46-55': 0, '55+': 0 };
-  const currentYear = new Date().getFullYear();
 
   employees.forEach((e: any) => {
     if (!e.dateOfBirth) return;
-    const age = currentYear - e.dateOfBirth.getFullYear();
+    const age = Math.floor((Date.now() - e.dateOfBirth.getTime()) / (365.25 * 86400000));
     if (age <= 25) ageGroups['18-25']++;
     else if (age <= 35) ageGroups['26-35']++;
     else if (age <= 45) ageGroups['36-45']++;
@@ -257,6 +262,7 @@ router.get('/hr', requirePermissions('analytics:read'), async (req: AuthRequest,
   const tenureGroups: Record<string, number> = { '<1 year': 0, '1-2 years': 0, '2-5 years': 0, '5-10 years': 0, '10+ years': 0 };
   const allEmployees = await db.Employee.find({
     tenantId,
+    deletedAt: null,
     status: 'ACTIVE',
     hireDate: { $ne: null },
   }).select('hireDate');
@@ -276,10 +282,8 @@ router.get('/hr', requirePermissions('analytics:read'), async (req: AuthRequest,
     {
       $match: {
         tenantId,
-        hireDate: {
-          $gte: new Date(`${year}-01-01`),
-          $lte: new Date(`${year}-12-31`),
-        },
+        deletedAt: null,
+        hireDate: yearRange(year),
       },
     },
     {
@@ -300,20 +304,35 @@ router.get('/hr', requirePermissions('analytics:read'), async (req: AuthRequest,
   // Turnover data
   const terminations = await db.Employee.countDocuments({
     tenantId,
-    status: 'TERMINATED',
-    terminationDate: {
-      $gte: new Date(`${year}-01-01`),
-      $lte: new Date(`${year}-12-31`),
-    },
+    terminationDate: yearRange(year),
   });
 
-  const avgHeadcount = allEmployees.length;
-  const turnoverRate = avgHeadcount > 0 ? ((terminations / avgHeadcount) * 100).toFixed(2) : 0;
+  // Leavers against everyone employed at some point this year, so it can't pass 100%
+  const base = allEmployees.length + terminations;
+  const turnoverRate = base > 0 ? Number(((terminations / base) * 100).toFixed(2)) : 0;
+
+  const tenures = allEmployees.map((e: any) => (Date.now() - e.hireDate.getTime()) / (365.25 * 86400000)).filter((y) => y >= 0);
+  const averageTenureYears = tenures.length ? Math.round((tenures.reduce((a, b) => a + b, 0) / tenures.length) * 10) / 10 : null;
+
+  // People employed at the end of each of the last 12 months, from hire and leaving dates
+  const people = await db.Employee.find({ tenantId, deletedAt: null, hireDate: { $ne: null } }).select('hireDate terminationDate').lean();
+  const now = new Date();
+  const headcount = Array.from({ length: 12 }, (_, i) => {
+    const end = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 11 + i + 1, 1));
+    const at = i === 11 ? now : end;
+    return {
+      month: new Date(end.getTime() - 1).toISOString().slice(0, 7),
+      count: people.filter((e: any) => e.hireDate < at && (!e.terminationDate || e.terminationDate >= at)).length,
+    };
+  });
 
   res.json({
     genderDistribution,
     ageDistribution: ageGroups,
     tenureDistribution: tenureGroups,
+    averageTenureYears,
+    headcount,
+    departments: await headcountByDepartment(tenantId),
     hiringTrend,
     turnover: {
       terminations,
@@ -334,11 +353,12 @@ router.get('/hr', requirePermissions('analytics:read'), async (req: AuthRequest,
  */
 router.get('/attendance', requirePermissions('analytics:read'), async (req: AuthRequest, res) => {
   const tenantId = new Types.ObjectId(req.user!.tenantId);
-  const month = parseInt(req.query.month as string) || new Date().getMonth() + 1;
-  const year = parseInt(req.query.year as string) || new Date().getFullYear();
+  const today = await tenantToday(req.user!.tenantId);
+  const month = parseInt(req.query.month as string) || Number(today.slice(5, 7));
+  const year = parseInt(req.query.year as string) || Number(today.slice(0, 4));
 
-  const startDate = new Date(year, month - 1, 1);
-  const endDate = new Date(year, month, 0);
+  const startDate = new Date(Date.UTC(year, month - 1, 1));
+  const endDate = new Date(Date.UTC(year, month, 1) - 1);
 
   // Daily attendance summary using aggregation
   const dailyAttendance = await db.AttendanceRecord.aggregate([
@@ -394,7 +414,7 @@ router.get('/attendance', requirePermissions('analytics:read'), async (req: Auth
       $group: {
         _id: '$department.name',
         present: {
-          $sum: { $cond: [{ $eq: ['$status', 'PRESENT'] }, 1, 0] },
+          $sum: { $cond: [{ $in: ['$status', ['PRESENT', 'LATE', 'EARLY_LEAVE', 'HALF_DAY', 'WORK_FROM_HOME']] }, 1, 0] },
         },
         absent: {
           $sum: { $cond: [{ $eq: ['$status', 'ABSENT'] }, 1, 0] },
@@ -408,14 +428,14 @@ router.get('/attendance', requirePermissions('analytics:read'), async (req: Auth
   const lateArrivals = await db.AttendanceRecord.countDocuments({
     tenantId,
     date: { $gte: startDate, $lte: endDate },
-    isLate: true,
+    status: 'LATE',
   });
 
   // Early departures
   const earlyDepartures = await db.AttendanceRecord.countDocuments({
     tenantId,
     date: { $gte: startDate, $lte: endDate },
-    isEarlyDeparture: true,
+    status: 'EARLY_LEAVE',
   });
 
   // Average work hours
@@ -446,7 +466,7 @@ router.get('/attendance', requirePermissions('analytics:read'), async (req: Auth
     {
       $group: {
         _id: null,
-        totalOvertime: { $sum: '$overtimeHours' },
+        totalOvertime: { $sum: '$overtime' },
       },
     },
   ]);
@@ -463,7 +483,7 @@ router.get('/attendance', requirePermissions('analytics:read'), async (req: Auth
     summary: {
       lateArrivals,
       earlyDepartures,
-      avgWorkHours: avgWorkHoursResult.length > 0 ? avgWorkHoursResult[0].avgWorkHours?.toFixed(2) : 0,
+      avgWorkHours: avgWorkHoursResult.length > 0 ? Number(avgWorkHoursResult[0].avgWorkHours.toFixed(2)) : 0,
       totalOvertime: totalOvertimeResult.length > 0 ? totalOvertimeResult[0].totalOvertime : 0,
     },
   });
@@ -488,10 +508,7 @@ router.get('/payroll', requirePermissions('analytics:read'), async (req: AuthReq
       $match: {
         tenantId,
         status: 'PAID',
-        payPeriodStart: {
-          $gte: new Date(`${year}-01-01`),
-          $lte: new Date(`${year}-12-31`),
-        },
+        payPeriodStart: yearRange(year),
       },
     },
     {
@@ -521,10 +538,7 @@ router.get('/payroll', requirePermissions('analytics:read'), async (req: AuthReq
       $match: {
         tenantId,
         status: 'PAID',
-        payDate: {
-          $gte: new Date(`${year}-01-01`),
-          $lte: new Date(`${year}-12-31`),
-        },
+        payPeriodStart: yearRange(year),
       },
     },
     {
@@ -548,8 +562,9 @@ router.get('/payroll', requirePermissions('analytics:read'), async (req: AuthReq
     {
       $group: {
         _id: '$department.name',
-        totalGross: { $sum: '$netPay' },
-        avgSalary: { $avg: '$netPay' },
+        totalGross: { $sum: '$grossSalary' },
+        totalNet: { $sum: '$netSalary' },
+        avgSalary: { $avg: '$grossSalary' },
         headcount: { $addToSet: '$employeeId' },
       },
     },
@@ -557,6 +572,7 @@ router.get('/payroll', requirePermissions('analytics:read'), async (req: AuthReq
       $project: {
         departmentName: '$_id',
         totalGross: 1,
+        totalNet: 1,
         avgSalary: 1,
         headcount: { $size: '$headcount' },
       },
@@ -593,10 +609,7 @@ router.get('/payroll', requirePermissions('analytics:read'), async (req: AuthReq
       $match: {
         tenantId,
         status: 'PAID',
-        payPeriodStart: {
-          $gte: new Date(`${year}-01-01`),
-          $lte: new Date(`${year}-12-31`),
-        },
+        payPeriodStart: yearRange(year),
       },
     },
     {
@@ -646,14 +659,15 @@ async function generateInsights(tenantId: Types.ObjectId) {
   // High turnover alert
   const terminations = await db.Employee.countDocuments({
     tenantId,
-    status: 'TERMINATED',
     terminationDate: {
+      $lte: new Date(),
       $gte: new Date(Date.now() - 90 * 24 * 60 * 60 * 1000),
     },
   });
 
   const totalEmployees = await db.Employee.countDocuments({
     tenantId,
+    deletedAt: null,
     status: 'ACTIVE',
   });
 
@@ -730,47 +744,13 @@ async function generateInsights(tenantId: Types.ObjectId) {
 router.post(
   '/ai/query',
   requirePermissions('analytics:read'),
-  validate([body('query').notEmpty()]),
+  validate([body('query').isString().trim().isLength({ min: 1, max: 500 })]),
   async (req: AuthRequest, res) => {
     const { query } = req.body;
     const tenantId = new Types.ObjectId(req.user!.tenantId);
 
-    // Simple query parsing (in production, this would use NLP/LLM)
-    let result: any = null;
-    const lowerQuery = query.toLowerCase();
-
-    if (lowerQuery.includes('employee') && lowerQuery.includes('count')) {
-      result = await db.Employee.countDocuments({
-        tenantId,
-        status: 'ACTIVE',
-      });
-    } else if (lowerQuery.includes('attendance') && lowerQuery.includes('today')) {
-      const today = new Date();
-      today.setHours(0, 0, 0, 0);
-      result = await db.AttendanceRecord.aggregate([
-        { $match: { tenantId, date: today } },
-        { $group: { _id: '$status', count: { $sum: 1 } } },
-      ]);
-    } else if (lowerQuery.includes('leave') && lowerQuery.includes('pending')) {
-      result = await db.LeaveRequest.countDocuments({
-        tenantId,
-        status: 'PENDING',
-      });
-    } else if (lowerQuery.includes('department')) {
-      result = await db.Employee.aggregate([
-        { $match: { tenantId, status: 'ACTIVE' } },
-        { $group: { _id: '$departmentId', count: { $sum: 1 } } },
-      ]);
-    } else {
-      result = {
-        message: 'Query not understood. Try asking about employee count, attendance today, pending leaves, or department distribution.',
-      };
-    }
-
-    res.json({
-      query,
-      result,
-    });
+    const { answer, data, understood } = await answerQuestion(tenantId, String(query));
+    res.json({ query, answer, understood, result: data ?? null });
   },
 );
 
@@ -789,25 +769,24 @@ router.post(
   async (req: AuthRequest, res) => {
     const tenantId = new Types.ObjectId(req.user!.tenantId);
 
+    const today = await tenantToday(req.user!.tenantId);
+    const year = Number(today.slice(0, 4));
+
     // Gather all metrics
     const employeeCount = await db.Employee.countDocuments({
       tenantId,
+      deletedAt: null,
       status: 'ACTIVE',
     });
 
-    const departmentStats = await db.Employee.aggregate([
-      { $match: { tenantId, status: 'ACTIVE' } },
-      { $group: { _id: '$departmentId', count: { $sum: 1 } } },
-    ]);
+    const departmentStats = (await headcountByDepartment(tenantId)).map((d) => ({ department: d.label, count: d.value }));
 
     const payrollTotal = await db.Payslip.aggregate([
       {
         $match: {
           tenantId,
           status: 'PAID',
-          payPeriodStart: {
-            $gte: new Date(new Date().getFullYear(), 0, 1),
-          },
+          payPeriodStart: yearRange(year),
         },
       },
       {
@@ -818,19 +797,17 @@ router.post(
       },
     ]);
 
-    // Return snapshot data without persisting (no AnalyticsSnapshot model)
-    const snapshot = {
-      id: `snapshot_${Date.now()}`,
+    const snapshot = await db.AnalyticsSnapshot.create({
       tenantId,
-      period: new Date().toISOString().substring(0, 7), // YYYY-MM
+      period: today.slice(0, 7),
       metrics: {
         employeeCount,
         departmentStats,
         ytdPayroll: payrollTotal.length > 0 ? payrollTotal[0].totalNet : 0,
         snapshotDate: new Date(),
       },
-      createdAt: new Date(),
-    };
+      createdById: req.user!.id,
+    } as any);
 
     res.status(201).json(snapshot);
   },
@@ -845,19 +822,19 @@ router.post(
  *     security:
  *       - bearerAuth: []
  */
-router.get('/snapshots', requirePermissions('analytics:read'), async (req: AuthRequest, res) => {
-  // Return empty data since AnalyticsSnapshot model doesn't exist
-  res.json({
-    data: [],
-    meta: {
-      total: 0,
-      page: 1,
-      limit: 12,
-      totalPages: 0,
-      hasNext: false,
-      hasPrev: false,
-    },
-  });
-});
+router.get(
+  '/snapshots',
+  requirePermissions('analytics:read'),
+  validate([query('page').optional().isInt({ min: 1 }), query('limit').optional().isInt({ min: 1, max: 100 })]),
+  async (req: AuthRequest, res) => {
+    res.json(await paginate(
+      db.AnalyticsSnapshot,
+      { tenantId: req.user!.tenantId },
+      Number(req.query.page) || 1,
+      Number(req.query.limit) || 12,
+      { sort: { createdAt: -1 } },
+    ));
+  },
+);
 
 export default router;

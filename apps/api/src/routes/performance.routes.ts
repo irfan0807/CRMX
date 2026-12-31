@@ -2,14 +2,19 @@ import { Router } from 'express';
 import { body, query } from 'express-validator';
 import { Types } from 'mongoose';
 import { PerformanceReview, Employee, Notification } from '@super-crm/database';
-import { paginate } from '../config/database';
+import { db, paginate } from '../config/database';
 import { validate } from '../middleware/validate';
 import { authenticate, requirePermissions, hasPermission, AuthRequest } from '../middleware/auth';
-import { NotFoundError, BadRequestError } from '../middleware/errorHandler';
+import { NotFoundError, BadRequestError, ConflictError, ForbiddenError } from '../middleware/errorHandler';
+import { assertInCompany, ownAndTeamIds, seesWholeCompany } from '../services/access-scope';
+import goalRoutes from './goals.routes';
+import feedbackRoutes from './feedback.routes';
 
 const router: ReturnType<typeof Router> = Router();
 
 router.use(authenticate);
+router.use('/goals', goalRoutes);
+router.use('/feedback', feedbackRoutes);
 
 const EMPLOYEE_SUMMARY = {
   path: 'employee',
@@ -21,6 +26,70 @@ const EMPLOYEE_SUMMARY = {
 };
 
 const REVIEWER_SUMMARY = { path: 'reviewer', select: 'firstName lastName' };
+
+/**
+ * Reviews hold ratings and private comments. HR sees the whole company's; everyone else sees their
+ * own, the ones they are writing, and their team's.
+ */
+async function visibleReviews(req: AuthRequest): Promise<Record<string, any>> {
+  if (seesWholeCompany(req, 'performance')) return {};
+  const me = req.user!.employeeId;
+  if (!me) return { _id: null };
+  const ids = (await ownAndTeamIds(req)).map((id) => new Types.ObjectId(id));
+  return { $or: [{ employeeId: { $in: ids } }, { reviewerId: new Types.ObjectId(me) }] };
+}
+
+/**
+ * @swagger
+ * /performance/overview:
+ *   get:
+ *     tags: [Performance]
+ *     summary: Figures for the top of the performance screen, for the people the caller may see
+ *     security:
+ *       - bearerAuth: []
+ */
+router.get('/overview', async (req: AuthRequest, res) => {
+  const tenantId = new Types.ObjectId(req.user!.tenantId);
+  const scope = await visibleReviews(req);
+  const goalScope = seesWholeCompany(req, 'performance')
+    ? {}
+    : { employeeId: { $in: (await ownAndTeamIds(req)).map((id) => new Types.ObjectId(id)) } };
+  const yearStart = new Date(Date.UTC(new Date().getUTCFullYear(), 0, 1));
+  const [pendingReviews, activeGoals, completedGoals, rated] = await Promise.all([
+    PerformanceReview.countDocuments({ tenantId, ...scope, status: { $in: ['PENDING', 'IN_PROGRESS'] } }),
+    db.Goal.countDocuments({ tenantId, ...goalScope, status: { $in: ['NOT_STARTED', 'IN_PROGRESS'] } }),
+    db.Goal.countDocuments({ tenantId, ...goalScope, status: 'COMPLETED' }),
+    PerformanceReview.aggregate([
+      { $match: { tenantId, ...scope, status: { $in: ['SUBMITTED', 'ACKNOWLEDGED', 'COMPLETED'] }, overallRating: { $gt: 0 }, submittedAt: { $gte: yearStart } } },
+      { $group: { _id: '$employeeId', rating: { $avg: '$overallRating' }, reviews: { $sum: 1 } } },
+      { $sort: { rating: -1, reviews: -1, _id: 1 } },
+    ]),
+  ]);
+  const reviews = rated.reduce((n: number, r: any) => n + r.reviews, 0);
+  const total = rated.reduce((n: number, r: any) => n + r.rating * r.reviews, 0);
+
+  // A ranking of colleagues is for managers and HR, not for everyone.
+  let topPerformers: unknown[] = [];
+  if (hasPermission(req, 'performance:read')) {
+    const top = rated.slice(0, 3);
+    const people = await Employee.find({ _id: { $in: top.map((r: any) => r._id) }, tenantId, deletedAt: null })
+      .select('firstName lastName designationId')
+      .populate({ path: 'designation', select: 'title' });
+    topPerformers = top.flatMap((r: any) => {
+      const person: any = people.find((x) => String(x._id) === String(r._id));
+      return person ? [{ id: String(r._id), firstName: person.firstName, lastName: person.lastName, title: person.designation?.title ?? null, rating: Math.round(r.rating * 10) / 10, reviews: r.reviews }] : [];
+    });
+  }
+
+  res.json({
+    pendingReviews,
+    activeGoals,
+    completedGoals,
+    averageRating: reviews ? Math.round((total / reviews) * 10) / 10 : null,
+    ratedReviews: reviews,
+    topPerformers,
+  });
+});
 
 /**
  * @swagger
@@ -51,6 +120,7 @@ router.get(
     if (status) where.status = status;
     if (reviewType) where.reviewType = reviewType;
     if (period) where.reviewPeriod = period;
+    Object.assign(where, await visibleReviews(req));
 
     const result = await paginate(PerformanceReview, where, page, limit, {
       sort: { createdAt: -1 },
@@ -80,7 +150,7 @@ router.get('/my-reviews', async (req: AuthRequest, res) => {
 
   const result = await paginate(
     PerformanceReview,
-    { employeeId: req.user!.employeeId },
+    { tenantId: req.user!.tenantId, employeeId: req.user!.employeeId },
     page,
     limit,
     { sort: { createdAt: -1 }, populate: REVIEWER_SUMMARY },
@@ -104,6 +174,7 @@ router.get('/pending-reviews', async (req: AuthRequest, res) => {
   }
 
   const reviews = await PerformanceReview.find({
+    tenantId: req.user!.tenantId,
     reviewerId: req.user!.employeeId,
     status: { $in: ['PENDING', 'IN_PROGRESS'] },
   })
@@ -126,6 +197,7 @@ router.get('/reviews/:id', async (req: AuthRequest, res) => {
   const review = await PerformanceReview.findOne({
     _id: req.params.id,
     tenantId: req.user!.tenantId,
+    ...(await visibleReviews(req)),
   })
     .populate({
       path: 'employee',
@@ -140,15 +212,6 @@ router.get('/reviews/:id', async (req: AuthRequest, res) => {
 
   if (!review) {
     throw new NotFoundError('Performance review not found');
-  }
-
-  // Allow access to employee, reviewer, or with permission
-  const isEmployee = String(review.employeeId) === req.user!.employeeId;
-  const isReviewer = String(review.reviewerId) === req.user!.employeeId;
-  const canSee = hasPermission(req, 'performance:read');
-
-  if (!isEmployee && !isReviewer && !canSee) {
-    throw new BadRequestError('Not authorized to view this review');
   }
 
   res.json(review);
@@ -184,11 +247,12 @@ router.post(
       competencies,
     } = req.body;
 
-    const employee = await Employee.findOne({ _id: employeeId, tenantId: req.user!.tenantId });
+    const employee = await Employee.findOne({ _id: employeeId, tenantId: req.user!.tenantId, deletedAt: null });
 
     if (!employee) {
       throw new NotFoundError('Employee not found');
     }
+    await assertInCompany(Employee, req.user!.tenantId, reviewerId, 'Reviewer', { deletedAt: null });
 
     const existing = await PerformanceReview.findOne({
       employeeId,
@@ -214,7 +278,7 @@ router.post(
     });
 
     // Notify reviewer
-    const reviewer = await Employee.findById(reviewerId).populate('user');
+    const reviewer = await Employee.findOne({ _id: reviewerId, tenantId: req.user!.tenantId }).populate('user');
 
     if (reviewer?.user) {
       await Notification.create({
@@ -266,6 +330,11 @@ router.put('/reviews/:id', async (req: AuthRequest, res) => {
     throw new BadRequestError('Not authorized to update this review');
   }
 
+  // Once submitted, a review is what the employee saw and signed off; it no longer changes.
+  if (!['PENDING', 'IN_PROGRESS'].includes(review.status)) {
+    throw new ConflictError(`This review is ${review.status.toLowerCase()} and can no longer be edited`);
+  }
+
   const {
     goals,
     competencies,
@@ -275,6 +344,14 @@ router.put('/reviews/:id', async (req: AuthRequest, res) => {
     overallRating,
     status,
   } = req.body;
+  // Submitting, acknowledging and completing have their own steps.
+  if (status !== undefined && !['PENDING', 'IN_PROGRESS', 'CANCELLED'].includes(status)) {
+    throw new BadRequestError('Use submit, acknowledge or finalize to move a review on');
+  }
+  if (status === 'CANCELLED' && !canSee) throw new BadRequestError('Only HR can cancel a review');
+  if (overallRating !== undefined && overallRating !== null && overallRating !== '' && !(Number(overallRating) >= 1 && Number(overallRating) <= 5)) {
+    throw new BadRequestError('Rating must be between 1 and 5');
+  }
 
   const updatedReview = await PerformanceReview.findByIdAndUpdate(
     req.params.id,
@@ -466,6 +543,7 @@ router.get('/stats', requirePermissions('performance:read'), async (req: AuthReq
   };
 
   if (period) where.reviewPeriod = period;
+  Object.assign(where, await visibleReviews(req));
 
   let reviews = await PerformanceReview.find(where)
     .select('overallRating employeeId')
@@ -511,16 +589,14 @@ router.get('/stats', requirePermissions('performance:read'), async (req: AuthReq
  *       - bearerAuth: []
  */
 router.get('/goals/:employeeId', async (req: AuthRequest, res) => {
-  const isOwnProfile = req.params.employeeId === req.user!.employeeId;
-  const canSee = hasPermission(req, 'performance:read');
-
-  if (!isOwnProfile && !canSee) {
-    throw new BadRequestError('Not authorized to view goals');
+  const scope = await visibleReviews(req);
+  // Someone reviewing this person may see the goals in that review; anyone else needs them on their team.
+  if (Object.keys(scope).length && !(await ownAndTeamIds(req)).includes(req.params.employeeId)
+    && !(req.user!.employeeId && (await PerformanceReview.exists({ tenantId: req.user!.tenantId, employeeId: req.params.employeeId, reviewerId: req.user!.employeeId })))) {
+    throw new ForbiddenError('You can only see your own and your team\'s goals');
   }
-
   const reviews = await PerformanceReview.find({
-    employeeId: req.params.employeeId,
-    tenantId: req.user!.tenantId,
+    $and: [{ employeeId: req.params.employeeId, tenantId: req.user!.tenantId }, scope],
   })
     .select('reviewPeriod goals status')
     .sort({ createdAt: -1 });

@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { body, query } from 'express-validator';
+import { body } from 'express-validator';
 import axios from 'axios';
 import { randomUUID } from 'crypto';
 import { Types } from 'mongoose';
@@ -217,7 +217,8 @@ router.post(
  */
 router.post(
   '/analyze/performance',
-  requirePermissions('performance:read'),
+  // reads reviews across the company, so it needs more than access to one's own team
+  requirePermissions('performance:manage', 'performance:read-all', 'analytics:read'),
   validate([
     body('question').notEmpty().trim(),
     body('employeeId').optional().isMongoId(),
